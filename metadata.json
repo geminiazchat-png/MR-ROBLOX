@@ -1,0 +1,6 @@
+{
+  "name": "ROBLOX CHAT",
+  "description": "ROBLOX CHAT — Canlı mesajlaşma, səsli zənglər, kamera və qalereya paylaşımı, qrup söhbətləri və Roblox AI köməkçisi.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

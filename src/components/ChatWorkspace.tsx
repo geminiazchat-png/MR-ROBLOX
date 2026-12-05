@@ -1,0 +1,1858 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  Bell,
+  Camera,
+  Image as ImageIcon,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Mic,
+  Moon,
+  Phone,
+  PhoneOff,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Square,
+  Sun,
+  User,
+  Users,
+  Video,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { ASSETS, apiFetch, formatDuration, formatTime, uploadMediaFile } from '../api';
+import { requestMediaStream, startUniversalVoiceRecorder, VoiceRecorderController } from '../media';
+import {
+  ActiveChatTarget,
+  AppNotification,
+  ChatMessage,
+  GroupChat,
+  PublicUser,
+  UserMe,
+} from '../types';
+import { AdminModal } from './AdminModal';
+import { Avatar } from './Avatar';
+import { ActiveCallSession, CallOverlay } from './CallOverlay';
+import { CameraModal } from './CameraModal';
+import { ChatMessageBubble } from './ChatMessageBubble';
+import { ProfileModal } from './ProfileModal';
+import { SpotlightTour } from './SpotlightTour';
+import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+
+interface ChatWorkspaceProps {
+  initialMe: UserMe;
+  onMeChange: (user: UserMe) => void;
+  onLoggedOut: () => void;
+}
+
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+};
+
+function makeDmRoomKey(a: string, b: string) {
+  return a < b ? `dm:${a}:${b}` : `dm:${b}:${a}`;
+}
+
+export function ChatWorkspace({
+  initialMe,
+  onMeChange,
+  onLoggedOut,
+}: ChatWorkspaceProps) {
+  const [me, setMe] = useState<UserMe>(initialMe);
+  const [users, setUsers] = useState<PublicUser[]>([]);
+  const [groups, setGroups] = useState<GroupChat[]>([]);
+  const [onlineIds, setOnlineIds] = useState<string[]>([]);
+  const [lastMessages, setLastMessages] = useState<Record<string, ChatMessage>>({});
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [pendingPhoneRequest, setPendingPhoneRequest] = useState(false);
+  const [adminPendingCount, setAdminPendingCount] = useState(0);
+
+  const [activeTarget, setActiveTarget] = useState<ActiveChatTarget>(null);
+  const [messagesByRoom, setMessagesByRoom] = useState<Record<string, ChatMessage[]>>({});
+  const [typingByRoom, setTypingByRoom] = useState<Record<string, string>>({});
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  // Modals & Popovers & First-login Spotlight Tour
+  const [showProfile, setShowProfile] = useState(false);
+  const [tourPasswordLen, setTourPasswordLen] = useState(0);
+  const [tourReadyToSave, setTourReadyToSave] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [cameraModal, setCameraModal] = useState<
+    | { mode: 'chat' }
+    | { mode: 'avatar'; onCaptured: (url: string) => void }
+    | null
+  >(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ title: string; body: string } | null>(null);
+
+  // Composer state
+  const [textInput, setTextInput] = useState('');
+  const [sendingText, setSendingText] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [recordingAudio, setRecordingAudio] = useState(false);
+  const [audioSeconds, setAudioSeconds] = useState(0);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const voiceControllerRef = useRef<VoiceRecorderController | null>(null);
+  const audioTimerRef = useRef<number | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const typingTimeoutRef = useRef<number | null>(null);
+
+  // WebSocket & Direct WebRTC Voice/Video Call refs
+  const wsRef = useRef<WebSocket | null>(null);
+  const [callState, setCallState] = useState<ActiveCallSession | null>(null);
+  const callStateRef = useRef<ActiveCallSession | null>(null);
+  callStateRef.current = callState;
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
+  const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const pendingOfferRef = useRef<{
+    fromUserId: string;
+    offer: RTCSessionDescriptionInit;
+    isVideo: boolean;
+  } | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+
+  // Group Voice/Video Room state (mesh audio/video)
+  const [groupVoiceRooms, setGroupVoiceRooms] = useState<Record<string, string[]>>({});
+  const [groupVideoUsers, setGroupVideoUsers] = useState<Record<string, string[]>>({});
+  const [joinedVoiceGroupId, setJoinedVoiceGroupId] = useState<string | null>(null);
+  const [joinedGroupWithVideo, setJoinedGroupWithVideo] = useState(false);
+  const [groupLocalStream, setGroupLocalStream] = useState<MediaStream | null>(null);
+  const [groupRemoteStreams, setGroupRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const joinedVoiceGroupRef = useRef<string | null>(null);
+  joinedVoiceGroupRef.current = joinedVoiceGroupId;
+  const groupStreamRef = useRef<MediaStream | null>(null);
+  const groupPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const groupAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  const usersMap = useMemo(() => {
+    const map = new Map<string, PublicUser>();
+    for (const u of users) map.set(u.id, u);
+    return map;
+  }, [users]);
+
+  const activeRoomKey = useMemo(() => {
+    if (activeTarget?.kind === 'dm') return makeDmRoomKey(me.id, activeTarget.userId);
+    if (activeTarget?.kind === 'group') return `group:${activeTarget.groupId}`;
+    return null;
+  }, [activeTarget, me.id]);
+
+  const showToast = useCallback((title: string, body: string) => {
+    setToast({ title, body });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.title === title && prev?.body === body ? null : prev));
+    }, 5000);
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const data = await apiFetch<{
+        me: UserMe;
+        users: PublicUser[];
+        groups: GroupChat[];
+        lastMessages: Record<string, ChatMessage>;
+        onlineUserIds: string[];
+        notifications: AppNotification[];
+        pendingPhoneRequest: boolean;
+        adminPendingRequestsCount: number;
+      }>('/api/chat/bootstrap');
+      setMe(data.me);
+      onMeChange(data.me);
+      setUsers(data.users);
+      setGroups(data.groups);
+      setLastMessages(data.lastMessages);
+      setOnlineIds(data.onlineUserIds);
+      setNotifications(data.notifications);
+      setPendingPhoneRequest(data.pendingPhoneRequest);
+      setAdminPendingCount(data.adminPendingRequestsCount);
+      setActiveTarget((cur) => {
+        if (cur) return cur;
+        if (data.groups.length > 0) return { kind: 'group', groupId: data.groups[0].id };
+        const firstOther = data.users.find((u) => u.id !== data.me.id);
+        if (firstOther) return { kind: 'dm', userId: firstOther.id };
+        return null;
+      });
+    } catch {
+      // Ignored
+    }
+  }, [onMeChange]);
+
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
+  // Fetch messages when activeRoomKey changes
+  useEffect(() => {
+    if (!activeRoomKey) return;
+    let active = true;
+    apiFetch<{ messages: ChatMessage[] }>(
+      `/api/chat/messages?roomKey=${encodeURIComponent(activeRoomKey)}`,
+    )
+      .then((res) => {
+        if (active) {
+          setMessagesByRoom((prev) => ({ ...prev, [activeRoomKey]: res.messages }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeRoomKey]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeRoomKey, messagesByRoom]);
+
+  // --- CLEANUP DIRECT CALL ---
+  const cleanupDirectCall = useCallback(() => {
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+    }
+    setLocalCallStream(null);
+    setRemoteCallStream(null);
+    pendingOfferRef.current = null;
+    pendingIceRef.current = [];
+    setCallState(null);
+  }, []);
+
+  const createPeerConnection = useCallback(
+    (targetUserId: string) => {
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'call:ice',
+              targetUserId,
+              candidate: ev.candidate,
+            }),
+          );
+        }
+      };
+      pc.ontrack = (ev) => {
+        const stream = ev.streams[0];
+        if (!stream) return;
+        setRemoteCallStream(stream);
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = stream;
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = 1;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          setCallState((prev) =>
+            prev ? { ...prev, status: 'connected', connectedAt: prev.connectedAt || Date.now() } : prev,
+          );
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          cleanupDirectCall();
+        }
+      };
+      pcRef.current = pc;
+      return pc;
+    },
+    [cleanupDirectCall],
+  );
+
+  // --- CLEANUP GROUP VOICE/VIDEO ROOM ---
+  const leaveGroupVoice = useCallback(() => {
+    const gid = joinedVoiceGroupRef.current;
+    if (gid && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'voice:group-leave', groupId: gid }));
+    }
+    for (const pc of groupPeersRef.current.values()) pc.close();
+    groupPeersRef.current.clear();
+    for (const aud of groupAudiosRef.current.values()) {
+      aud.srcObject = null;
+      aud.remove();
+    }
+    groupAudiosRef.current.clear();
+    if (groupStreamRef.current) {
+      groupStreamRef.current.getTracks().forEach((t) => t.stop());
+      groupStreamRef.current = null;
+    }
+    setGroupLocalStream(null);
+    setGroupRemoteStreams({});
+    setJoinedGroupWithVideo(false);
+    setJoinedVoiceGroupId(null);
+  }, []);
+
+  const getOrCreateGroupPeer = useCallback(
+    (groupId: string, peerId: string, initiator: boolean) => {
+      const existing = groupPeersRef.current.get(peerId);
+      if (existing) return existing;
+
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      if (groupStreamRef.current) {
+        for (const track of groupStreamRef.current.getTracks()) {
+          pc.addTrack(track, groupStreamRef.current);
+        }
+      }
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'voice:group-signal',
+              groupId,
+              targetUserId: peerId,
+              signal: { candidate: ev.candidate },
+            }),
+          );
+        }
+      };
+      pc.ontrack = (ev) => {
+        const stream = ev.streams[0];
+        if (!stream) return;
+        setGroupRemoteStreams((prev) => ({ ...prev, [peerId]: stream }));
+        let audio = groupAudiosRef.current.get(peerId);
+        if (!audio) {
+          audio = document.createElement('audio');
+          audio.autoplay = true;
+          audio.setAttribute('playsinline', 'true');
+          groupAudiosRef.current.set(peerId, audio);
+        }
+        audio.srcObject = stream;
+        audio.muted = false;
+        audio.volume = 1;
+        audio.play().catch(() => {});
+      };
+      groupPeersRef.current.set(peerId, pc);
+
+      if (initiator) {
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer))
+          .then(() => {
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(
+                JSON.stringify({
+                  type: 'voice:group-signal',
+                  groupId,
+                  targetUserId: peerId,
+                  signal: { sdp: pc.localDescription },
+                }),
+              );
+            }
+          })
+          .catch(() => {});
+      }
+      return pc;
+    },
+    [],
+  );
+
+  // --- WEBSOCKET CONNECTION ---
+  useEffect(() => {
+    let closed = false;
+    let reconnectTimer: number | null = null;
+
+    function connect() {
+      if (closed) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onmessage = async (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (!data || typeof data.type !== 'string') return;
+
+          if (data.type === 'presence:sync') {
+            setOnlineIds(data.onlineUserIds || []);
+          } else if (data.type === 'directory:users') {
+            setUsers(data.users || []);
+          } else if (data.type === 'group:upsert') {
+            const grp: GroupChat = data.group;
+            setGroups((prev) => {
+              const exists = prev.some((g) => g.id === grp.id);
+              return exists ? prev.map((g) => (g.id === grp.id ? grp : g)) : [grp, ...prev];
+            });
+          } else if (data.type === 'group:removed') {
+            setGroups((prev) => prev.filter((g) => g.id !== data.groupId));
+            setActiveTarget((cur) =>
+              cur?.kind === 'group' && cur.groupId === data.groupId ? null : cur,
+            );
+          } else if (data.type === 'chat:message') {
+            const msg: ChatMessage = data.message;
+            setLastMessages((prev) => ({ ...prev, [msg.roomKey]: msg }));
+            setMessagesByRoom((prev) => {
+              const existing = prev[msg.roomKey] || [];
+              if (existing.some((m) => m.id === msg.id)) return prev;
+              return { ...prev, [msg.roomKey]: [...existing, msg] };
+            });
+          } else if (data.type === 'chat:message-deleted') {
+            const { roomKey, messageId, nextLastMessage } = data as {
+              roomKey: string;
+              messageId: string;
+              nextLastMessage: ChatMessage | null;
+            };
+            setMessagesByRoom((prev) => ({
+              ...prev,
+              [roomKey]: (prev[roomKey] || []).filter((m) => m.id !== messageId),
+            }));
+            setLastMessages((prev) => {
+              const copy = { ...prev };
+              if (nextLastMessage) copy[roomKey] = nextLastMessage;
+              else delete copy[roomKey];
+              return copy;
+            });
+          } else if (data.type === 'chat:typing') {
+            setTypingByRoom((prev) => ({
+              ...prev,
+              [data.roomKey]: data.isTyping ? data.username : '',
+            }));
+          } else if (data.type === 'me:updated') {
+            setMe(data.user);
+            onMeChange(data.user);
+          } else if (data.type === 'admin:phone-request') {
+            setAdminPendingCount((c) => c + 1);
+            if (data.notification) {
+              setNotifications((prev) => [data.notification, ...prev]);
+              showToast(data.notification.title, data.notification.body);
+            }
+          } else if (data.type === 'phone:resolved') {
+            setPendingPhoneRequest(false);
+            if (data.user) {
+              setMe(data.user);
+              onMeChange(data.user);
+            }
+            if (data.notification) {
+              setNotifications((prev) => [data.notification, ...prev]);
+              showToast(data.notification.title, data.notification.body);
+            }
+          } else if (data.type === 'auth:kicked') {
+            sessionStorage.removeItem('rc_tab_alive');
+            onLoggedOut();
+          } else if (data.type === 'call:offer') {
+            if (callStateRef.current) {
+              ws.send(
+                JSON.stringify({
+                  type: 'call:reject',
+                  targetUserId: data.fromUserId,
+                  reason: 'Məşğul',
+                }),
+              );
+              return;
+            }
+            const isVideo = Boolean(data.isVideo);
+            pendingOfferRef.current = {
+              fromUserId: data.fromUserId,
+              offer: data.offer,
+              isVideo,
+            };
+            pendingIceRef.current = [];
+            setCallState({
+              status: 'incoming',
+              peer: data.fromUser,
+              isVideo,
+              muted: false,
+              videoOff: false,
+              connectedAt: null,
+            });
+          } else if (data.type === 'call:answer') {
+            if (pcRef.current && data.answer) {
+              await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
+              for (const c of pendingIceRef.current) {
+                await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+              }
+              pendingIceRef.current = [];
+              setCallState((prev) =>
+                prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : prev,
+              );
+            }
+          } else if (data.type === 'call:ice') {
+            if (data.candidate) {
+              if (pcRef.current && pcRef.current.remoteDescription) {
+                await pcRef.current
+                  .addIceCandidate(new RTCIceCandidate(data.candidate))
+                  .catch(() => {});
+              } else {
+                pendingIceRef.current.push(data.candidate);
+              }
+            }
+          } else if (data.type === 'call:admin-kicked') {
+            cleanupDirectCall();
+            showToast(
+              'Zəngdən çıxarıldınız',
+              `${data.byAdmin || 'Admin'} sizi zəngdən çıxardı.`,
+            );
+          } else if (data.type === 'call:reject' || data.type === 'call:end') {
+            cleanupDirectCall();
+            if (data.type === 'call:reject') {
+              showToast('Zəng cavabsız qaldı', data.reason || 'Qarşı tərəf zəngi rədd etdi.');
+            } else if (data.reason) {
+              showToast('Zəng bitdi', data.reason);
+            }
+          } else if (data.type === 'voice:rooms-sync') {
+            setGroupVoiceRooms(data.rooms || {});
+            setGroupVideoUsers(data.videoRooms || {});
+          } else if (data.type === 'voice:group-state') {
+            const pIds: string[] = data.participantIds || [];
+            setGroupVoiceRooms((prev) => ({
+              ...prev,
+              [data.groupId]: pIds,
+            }));
+            setGroupVideoUsers((prev) => ({
+              ...prev,
+              [data.groupId]: data.videoUserIds || [],
+            }));
+            if (joinedVoiceGroupRef.current === data.groupId) {
+              for (const [peerId, pc] of groupPeersRef.current.entries()) {
+                if (!pIds.includes(peerId)) {
+                  pc.close();
+                  groupPeersRef.current.delete(peerId);
+                  const aud = groupAudiosRef.current.get(peerId);
+                  if (aud) {
+                    aud.srcObject = null;
+                    aud.remove();
+                    groupAudiosRef.current.delete(peerId);
+                  }
+                  setGroupRemoteStreams((prev) => {
+                    const copy = { ...prev };
+                    delete copy[peerId];
+                    return copy;
+                  });
+                }
+              }
+            }
+          } else if (data.type === 'voice:kicked') {
+            if (joinedVoiceGroupRef.current === data.groupId) {
+              leaveGroupVoice();
+            }
+            showToast(
+              'Zəngdən çıxarıldınız',
+              `${data.byAdmin || 'Admin'} sizi canlı otaqdan çıxardı.`,
+            );
+          } else if (data.type === 'voice:group-peers') {
+            for (const peerId of data.peerIds || []) {
+              getOrCreateGroupPeer(data.groupId, peerId, true);
+            }
+          } else if (data.type === 'voice:group-signal') {
+            if (joinedVoiceGroupRef.current !== data.groupId) return;
+            const pc = getOrCreateGroupPeer(data.groupId, data.fromUserId, false);
+            if (data.signal?.sdp) {
+              await pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp));
+              if (data.signal.sdp.type === 'offer') {
+                const ans = await pc.createAnswer();
+                await pc.setLocalDescription(ans);
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'voice:group-signal',
+                      groupId: data.groupId,
+                      targetUserId: data.fromUserId,
+                      signal: { sdp: pc.localDescription },
+                    }),
+                  );
+                }
+              }
+            } else if (data.signal?.candidate) {
+              await pc.addIceCandidate(new RTCIceCandidate(data.signal.candidate)).catch(() => {});
+            }
+          }
+        } catch {
+          // Ignore invalid WS messages
+        }
+      };
+
+      ws.onclose = () => {
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, 2200);
+        }
+      };
+    }
+
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+      cleanupDirectCall();
+      leaveGroupVoice();
+    };
+  }, [cleanupDirectCall, getOrCreateGroupPeer, leaveGroupVoice, onLoggedOut, onMeChange, showToast]);
+
+  // --- DIRECT CALL ACTIONS (VOICE & VIDEO) ---
+  async function startDirectCall(targetUser: PublicUser, isVideo = false) {
+    if (callState) return;
+    let stream: MediaStream;
+    try {
+      stream = await requestMediaStream({ audio: true, video: isVideo });
+    } catch (err: unknown) {
+      showToast(
+        isVideo ? 'Kamera / Mikrofon xətası' : 'Mikrofon xətası',
+        err instanceof Error ? err.message : 'Zəng üçün cihaza qoşulmaq mümkün olmadı.',
+      );
+      return;
+    }
+
+    try {
+      localStreamRef.current = stream;
+      setLocalCallStream(stream);
+      setCallState({
+        status: 'outgoing',
+        peer: targetUser,
+        isVideo,
+        muted: false,
+        videoOff: false,
+        connectedAt: null,
+      });
+
+      const pc = createPeerConnection(targetUser.id);
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
+      }
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'call:offer',
+            targetUserId: targetUser.id,
+            isVideo,
+            offer: pc.localDescription,
+          }),
+        );
+      } else {
+        throw new Error('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
+      }
+    } catch (err: unknown) {
+      cleanupDirectCall();
+      showToast(
+        'Zəng xətası',
+        err instanceof Error ? err.message : 'Zəng başladılarkən xəta baş verdi.',
+      );
+    }
+  }
+
+  async function acceptIncomingCall() {
+    const pending = pendingOfferRef.current;
+    const current = callState;
+    if (!pending || !current) return;
+
+    let stream: MediaStream;
+    try {
+      stream = await requestMediaStream({ audio: true, video: pending.isVideo });
+    } catch (firstErr: unknown) {
+      // If incoming call was video and camera wasn't available, allow answering with audio
+      if (pending.isVideo) {
+        try {
+          stream = await requestMediaStream({ audio: true, video: false });
+        } catch (audioErr: unknown) {
+          rejectIncomingCall();
+          showToast(
+            'Mikrofon xətası',
+            audioErr instanceof Error ? audioErr.message : 'Mikrofona qoşulmaq mümkün olmadı.',
+          );
+          return;
+        }
+      } else {
+        rejectIncomingCall();
+        showToast(
+          'Mikrofon xətası',
+          firstErr instanceof Error ? firstErr.message : 'Mikrofona qoşulmaq mümkün olmadı.',
+        );
+        return;
+      }
+    }
+
+    try {
+      localStreamRef.current = stream;
+      setLocalCallStream(stream);
+      const pc = createPeerConnection(pending.fromUserId);
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
+      }
+      await pc.setRemoteDescription(new RTCSessionDescription(pending.offer));
+      for (const c of pendingIceRef.current) {
+        await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+      pendingIceRef.current = [];
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'call:answer',
+            targetUserId: pending.fromUserId,
+            isVideo: pending.isVideo,
+            answer: pc.localDescription,
+          }),
+        );
+      }
+      setCallState({
+        ...current,
+        status: 'connected',
+        videoOff: stream.getVideoTracks().length === 0,
+        connectedAt: Date.now(),
+      });
+    } catch (err: unknown) {
+      rejectIncomingCall();
+      showToast(
+        'Zəng xətası',
+        err instanceof Error ? err.message : 'Zəngə cavab vermək mümkün olmadı.',
+      );
+    }
+  }
+
+  function rejectIncomingCall() {
+    const targetId = pendingOfferRef.current?.fromUserId || callState?.peer.id;
+    if (targetId && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({ type: 'call:reject', targetUserId: targetId, reason: 'Rədd edildi' }),
+      );
+    }
+    cleanupDirectCall();
+  }
+
+  function hangupCall() {
+    const targetId = callState?.peer.id;
+    if (targetId && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'call:end', targetUserId: targetId }));
+    }
+    cleanupDirectCall();
+  }
+
+  function toggleCallMute() {
+    if (!localStreamRef.current || !callState) return;
+    const nextMuted = !callState.muted;
+    for (const track of localStreamRef.current.getAudioTracks()) {
+      track.enabled = !nextMuted;
+    }
+    setCallState({ ...callState, muted: nextMuted });
+  }
+
+  function toggleCallVideo() {
+    if (!localStreamRef.current || !callState) return;
+    const videoTracks = localStreamRef.current.getVideoTracks();
+    if (videoTracks.length === 0) return;
+    const nextOff = !callState.videoOff;
+    for (const track of videoTracks) {
+      track.enabled = !nextOff;
+    }
+    setCallState({ ...callState, videoOff: nextOff });
+  }
+
+  async function toggleGroupVoice(groupId: string, withVideo = false) {
+    if (joinedVoiceGroupId === groupId) {
+      leaveGroupVoice();
+      return;
+    }
+    if (joinedVoiceGroupId) leaveGroupVoice();
+
+    let stream: MediaStream;
+    try {
+      stream = await requestMediaStream({ audio: true, video: withVideo });
+    } catch (err: unknown) {
+      showToast(
+        withVideo ? 'Kamera / Mikrofon xətası' : 'Mikrofon xətası',
+        err instanceof Error ? err.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
+      );
+      return;
+    }
+
+    groupStreamRef.current = stream;
+    setGroupLocalStream(stream);
+    setJoinedGroupWithVideo(withVideo);
+    setJoinedVoiceGroupId(groupId);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({ type: 'voice:group-join', groupId, isVideo: withVideo }),
+      );
+    }
+  }
+
+  function kickUserFromGroupCall(groupId: string, targetUserId: string) {
+    if (me.role !== 'admin' || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(
+      JSON.stringify({ type: 'voice:admin-kick', groupId, targetUserId }),
+    );
+  }
+
+  // --- MESSAGING & MEDIA ---
+  async function sendChatMessage(
+    type: 'text' | 'image' | 'video' | 'audio',
+    content: string,
+    mediaUrl?: string,
+  ) {
+    if (!activeRoomKey) return;
+    const res = await apiFetch<{ message: ChatMessage }>('/api/chat/messages', {
+      method: 'POST',
+      body: JSON.stringify({ roomKey: activeRoomKey, type, content, mediaUrl }),
+    });
+    setLastMessages((prev) => ({ ...prev, [activeRoomKey]: res.message }));
+    setMessagesByRoom((prev) => {
+      const list = prev[activeRoomKey] || [];
+      if (list.some((m) => m.id === res.message.id)) return prev;
+      return { ...prev, [activeRoomKey]: [...list, res.message] };
+    });
+  }
+
+  async function handleDeleteMessage(messageId: string) {
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        messageId: string;
+        roomKey: string;
+        nextLastMessage: ChatMessage | null;
+      }>(`/api/chat/messages/${encodeURIComponent(messageId)}`, {
+        method: 'DELETE',
+      });
+      setMessagesByRoom((prev) => ({
+        ...prev,
+        [res.roomKey]: (prev[res.roomKey] || []).filter((m) => m.id !== res.messageId),
+      }));
+      setLastMessages((prev) => {
+        const copy = { ...prev };
+        if (res.nextLastMessage) copy[res.roomKey] = res.nextLastMessage;
+        else delete copy[res.roomKey];
+        return copy;
+      });
+    } catch (err: unknown) {
+      showToast(
+        'Silinmədi',
+        err instanceof Error ? err.message : 'Mesaj silinə bilmədi.',
+      );
+    }
+  }
+
+  async function handleTextSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = textInput.trim();
+    if (!clean || !activeRoomKey || sendingText) return;
+    setTextInput('');
+    setSendingText(true);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(
+          JSON.stringify({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: false }),
+        );
+      } catch {
+        // Ignore WS typing notification failure
+      }
+    }
+    try {
+      await sendChatMessage('text', clean);
+    } catch (err: unknown) {
+      setTextInput(clean);
+      showToast(
+        'Mesaj göndərilmədi',
+        err instanceof Error ? err.message : 'Mesaj göndərilərkən xəta baş verdi.',
+      );
+    } finally {
+      setSendingText(false);
+    }
+  }
+
+  function handleTyping(val: string) {
+    setTextInput(val);
+    if (!activeRoomKey || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    try {
+      wsRef.current.send(
+        JSON.stringify({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: val.length > 0 }),
+      );
+    } catch {
+      // Ignore
+    }
+    if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = window.setTimeout(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(
+            JSON.stringify({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: false }),
+          );
+        } catch {
+          // Ignore
+        }
+      }
+    }, 1800);
+  }
+
+  async function handleGalleryPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeRoomKey) return;
+    setUploadingMedia(true);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      const msgType = uploaded.mediaType === 'video' ? 'video' : 'image';
+      await sendChatMessage(msgType, '', uploaded.url);
+    } catch (err: unknown) {
+      showToast('Yükləmə xətası', err instanceof Error ? err.message : 'Fayl göndərilmədi');
+    } finally {
+      setUploadingMedia(false);
+    }
+  }
+
+  async function startVoiceNote() {
+    if (recordingAudio || !activeRoomKey) return;
+    let stream: MediaStream;
+    try {
+      stream = await requestMediaStream({ audio: true });
+    } catch (err: unknown) {
+      showToast(
+        'Mikrofon xətası',
+        err instanceof Error ? err.message : 'Səsli mesaj yazmaq üçün mikrofona qoşulmaq alınmadı.',
+      );
+      return;
+    }
+
+    try {
+      const ctrl = await startUniversalVoiceRecorder(stream);
+      voiceControllerRef.current = ctrl;
+      setRecordingAudio(true);
+      setAudioSeconds(0);
+      if (audioTimerRef.current) window.clearInterval(audioTimerRef.current);
+      audioTimerRef.current = window.setInterval(() => {
+        setAudioSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err: unknown) {
+      stream.getTracks().forEach((t) => t.stop());
+      showToast(
+        'Səs yazma xətası',
+        err instanceof Error ? err.message : 'Brauzer səs yazmanı başlatmaqda çətinlik çəkdi.',
+      );
+    }
+  }
+
+  async function stopAndSendVoiceNote() {
+    if (audioTimerRef.current) {
+      window.clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+    }
+    const ctrl = voiceControllerRef.current;
+    voiceControllerRef.current = null;
+    setRecordingAudio(false);
+    setAudioSeconds(0);
+    if (!ctrl) return;
+
+    setUploadingMedia(true);
+    try {
+      const result = await ctrl.stop();
+      if (!result || result.blob.size < 64) {
+        showToast('Səs yazılmadı', 'Səsli mesaj çox qısa oldu və ya səs siqnalı gəlmədi.');
+        return;
+      }
+      const uploaded = await uploadMediaFile(result.blob, result.filename);
+      await sendChatMessage('audio', '', uploaded.url);
+    } catch (err: unknown) {
+      showToast(
+        'Səsli mesaj xətası',
+        err instanceof Error ? err.message : 'Səsli mesaj göndərilə bilmədi.',
+      );
+    } finally {
+      setUploadingMedia(false);
+    }
+  }
+
+  function cancelVoiceNote() {
+    if (audioTimerRef.current) {
+      window.clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+    }
+    const ctrl = voiceControllerRef.current;
+    voiceControllerRef.current = null;
+    if (ctrl) ctrl.cancel();
+    setRecordingAudio(false);
+    setAudioSeconds(0);
+  }
+
+  async function toggleQuickTheme() {
+    const next = me.themeMode === 'dark' ? 'light' : 'dark';
+    const res = await apiFetch<{ user: UserMe }>('/api/profile/update', {
+      method: 'POST',
+      body: JSON.stringify({ themeMode: next }),
+    }).catch(() => null);
+    if (res?.user) {
+      setMe(res.user);
+      onMeChange(res.user);
+    }
+  }
+
+  async function markNotifsRead() {
+    setShowNotifs((v) => !v);
+    if (notifications.some((n) => !n.isRead)) {
+      await apiFetch('/api/notifications/read', { method: 'POST' }).catch(() => {});
+      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    }
+  }
+
+  async function handleLogout() {
+    cleanupDirectCall();
+    leaveGroupVoice();
+    sessionStorage.removeItem('rc_tab_alive');
+    await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    onLoggedOut();
+  }
+
+  const otherUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return users.filter(
+      (u) => u.id !== me.id && (!q || u.username.toLowerCase().includes(q)),
+    );
+  }, [users, me.id, searchQuery]);
+
+  const filteredGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return groups.filter((g) => !q || g.name.toLowerCase().includes(q));
+  }, [groups, searchQuery]);
+
+  const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
+  const activeDmUser =
+    activeTarget?.kind === 'dm' ? usersMap.get(activeTarget.userId) : undefined;
+  const activeGroup =
+    activeTarget?.kind === 'group'
+      ? groups.find((g) => g.id === activeTarget.groupId)
+      : undefined;
+  const activeMessages = activeRoomKey ? messagesByRoom[activeRoomKey] || [] : [];
+
+  return (
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+      {/* Hidden audio element for 1-on-1 WebRTC voice call */}
+      <audio ref={remoteAudioRef} autoPlay />
+
+      {/* Top Navigation Bar (Strict 3-Zone Contract) */}
+      <header className="z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
+        {/* Zone 1: Brand Title */}
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen((v) => !v)}
+            className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800"
+            aria-label="Menyu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <img
+            src={ASSETS.logo}
+            alt="ROBLOX CHAT"
+            referrerPolicy="no-referrer"
+            className="h-9 w-9 rounded-xl object-cover"
+          />
+          <span className="font-display text-lg font-extrabold tracking-tight whitespace-nowrap">
+            ROBLOX CHAT
+          </span>
+        </div>
+
+        {/* Zone 2: Concise single-line navigation links */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+          <button
+            type="button"
+            onClick={toggleQuickTheme}
+            className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+          >
+            {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
+            {me.themeMode === 'dark' ? 'Açıq rejim' : 'Qaranlıq rejim'}
+          </button>
+        </nav>
+
+        {/* Zone 3: Actions (Notifications + Profile + Admin İDARƏ + Logout) */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            data-tour="profile-btn"
+            onClick={() => setShowProfile(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+          >
+            <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+            <span>Profil</span>
+          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={markNotifsRead}
+              aria-label="Bildirişlər"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
+
+            <AnimatePresence>
+              {showNotifs && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                  className="absolute right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26]"
+                >
+                  <div className="mb-2 flex items-center justify-between px-1">
+                    <span className="text-xs font-bold">Bildirişlər</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowNotifs(false)}
+                      className="text-xs text-slate-400 hover:text-slate-700"
+                    >
+                      Bağla
+                    </button>
+                  </div>
+                  <div className="max-h-72 space-y-2 overflow-y-auto">
+                    {notifications.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-slate-400">
+                        Yeni bildiriş yoxdur
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70"
+                        >
+                          <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
+                          <div className="mt-0.5 text-slate-600 dark:text-slate-300">{n.body}</div>
+                          <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
+                            {formatTime(n.createdAt)}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {me.role === 'admin' && (
+            <motion.button
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
+              type="button"
+              onClick={() => {
+                setShowAdmin(true);
+                setAdminPendingCount(0);
+              }}
+              className="relative inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
+            >
+              <Shield className="h-3.5 w-3.5" />
+              İDARƏ
+              {adminPendingCount > 0 && (
+                <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
+                  {adminPendingCount}
+                </span>
+              )}
+            </motion.button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Çıxış"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Çıxış</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace Split */}
+      <div className="relative flex flex-1 overflow-hidden">
+        {/* Sidebar */}
+        <aside
+          className={`${
+            mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+          } fixed inset-y-16 left-0 z-20 flex w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
+        >
+          {/* Search */}
+          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="İstifadəçi və ya qrup axtar..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-xs outline-none focus:border-blue-600 dark:border-slate-700/80 dark:bg-slate-900"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-5">
+            {/* Groups */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between px-2">
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Qruplar ({filteredGroups.length})
+                </span>
+              </div>
+              {filteredGroups.length === 0 ? (
+                <div className="px-2 py-2 text-[11px] text-slate-400">
+                  {me.role === 'admin'
+                    ? 'İDARƏ bölməsindən qrup yarada bilərsiniz.'
+                    : 'Hələ heç bir qrupa əlavə edilməmisiniz.'}
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {filteredGroups.map((g) => {
+                    const isSelected =
+                      activeTarget?.kind === 'group' && activeTarget.groupId === g.id;
+                    const last = lastMessages[`group:${g.id}`];
+                    const voiceUsers = groupVoiceRooms[g.id] || [];
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTarget({ kind: 'group', groupId: g.id });
+                          setMobileSidebarOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-all ${
+                          isSelected
+                            ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <Avatar src={g.avatarUrl} name={g.name} size="md" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-xs font-bold">{g.name}</span>
+                            {voiceUsers.length > 0 && (
+                              <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-500">
+                                <Volume2 className="h-3 w-3" />
+                                {voiceUsers.length}
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {last
+                              ? last.type === 'text'
+                                ? last.content
+                                : last.type === 'image'
+                                  ? 'Şəkil'
+                                  : last.type === 'video'
+                                    ? 'Video'
+                                    : 'Səsli mesaj'
+                              : `${g.memberIds.length} üzv`}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Direct Message Users */}
+            <div>
+              <div className="mb-1.5 px-2 text-[11px] font-semibold text-slate-400">
+                İstifadəçilər ({otherUsers.length})
+              </div>
+              {otherUsers.length === 0 ? (
+                <div className="px-2 py-2 text-[11px] text-slate-400">
+                  {me.role === 'admin'
+                    ? 'Hələ başqa hesab yoxdur. İDARƏ düyməsindən yeni hesablar yaradın.'
+                    : 'Başqa istifadəçi tapılmadı.'}
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {otherUsers.map((u) => {
+                    const isSelected =
+                      activeTarget?.kind === 'dm' && activeTarget.userId === u.id;
+                    const isOnline = onlineIds.includes(u.id);
+                    const rKey = makeDmRoomKey(me.id, u.id);
+                    const last = lastMessages[rKey];
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTarget({ kind: 'dm', userId: u.id });
+                          setMobileSidebarOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-all ${
+                          isSelected
+                            ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <Avatar
+                          src={u.avatarUrl}
+                          name={u.username}
+                          size="md"
+                          online={isOnline}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="flex items-center gap-1 truncate text-xs font-bold">
+                              <span className="truncate">{u.username}</span>
+                              {isVerifiedAccount(u.username, u.id) && <VerifiedBadge />}
+                            </span>
+                            {last && (
+                              <span className="text-[10px] text-slate-400 font-mono-num">
+                                {formatTime(last.createdAt)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {last
+                              ? last.type === 'text'
+                                ? last.content
+                                : last.type === 'image'
+                                  ? 'Şəkil göndərdi'
+                                  : last.type === 'video'
+                                    ? 'Video göndərdi'
+                                    : 'Səsli mesaj'
+                              : isOnline
+                                ? 'Onlayn'
+                                : 'Oflayn'}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bottom User Card */}
+          <div className="flex items-center justify-between gap-2 border-t border-slate-200 p-3 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowProfile(true)}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800/70"
+            >
+              <Avatar src={me.avatarUrl} name={me.username} size="sm" online={true} />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1 truncate text-xs font-bold">
+                  <span className="truncate">{me.username}</span>
+                  {isVerifiedAccount(me.username, me.id) && <VerifiedBadge />}
+                </div>
+                <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                  {me.activeMsgTheme === 'rainbow'
+                    ? 'Rainbow tema aktiv'
+                    : me.activeMsgTheme === 'gold'
+                      ? 'Live Qızılı aktiv'
+                      : 'Profil və ayarlar'}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowProfile(true)}
+              title="Profil ayarları"
+              className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Stage */}
+        <main className="flex min-w-0 flex-1 flex-col bg-[#F6F7FB] dark:bg-[#0B0F17]">
+          {!activeTarget ? (
+            <div className="flex h-full flex-col items-center justify-center p-6 text-center">
+              <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-[#131A26]">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400">
+                  <MessageSquare className="h-7 w-7" />
+                </div>
+                <h2 className="mt-4 font-display text-lg font-bold">
+                  ROBLOX CHAT-a xoş gəldiniz
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  Yazışmaq və ya səsli zəng etmək üçün sol siyahıdan istifadəçi və ya qrup seçin.
+                </p>
+                {me.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAdmin(true)}
+                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    <Shield className="h-4 w-4" />
+                    İDARƏ bölməsini aç
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex h-full flex-col">
+              {/* Chat Header */}
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3.5 dark:border-slate-800 dark:bg-[#131A26]">
+                {activeTarget.kind === 'dm' && activeDmUser && (
+                  <>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar
+                        src={activeDmUser.avatarUrl}
+                        name={activeDmUser.username}
+                        size="md"
+                        online={onlineIds.includes(activeDmUser.id)}
+                      />
+                      <div className="min-w-0">
+                        <h2 className="flex items-center gap-1 truncate font-display text-sm font-bold">
+                          <span className="truncate">{activeDmUser.username}</span>
+                          {isVerifiedAccount(activeDmUser.username, activeDmUser.id) && (
+                            <VerifiedBadge />
+                          )}
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {activeRoomKey && typingByRoom[activeRoomKey]
+                            ? `${typingByRoom[activeRoomKey]} yazır...`
+                            : onlineIds.includes(activeDmUser.id)
+                              ? 'Onlayn · Canlı söhbət'
+                              : 'Oflayn'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <motion.button
+                        whileHover={{ scale: 1.03 }}
+                        whileTap={{ scale: 0.96 }}
+                        type="button"
+                        disabled={Boolean(callState)}
+                        onClick={() => startDirectCall(activeDmUser, false)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Phone className="h-3.5 w-3.5" />
+                        Səsli zəng
+                      </motion.button>
+                      <motion.button
+                        whileHover={{ scale: 1.03 }}
+                        whileTap={{ scale: 0.96 }}
+                        type="button"
+                        disabled={Boolean(callState)}
+                        onClick={() => startDirectCall(activeDmUser, true)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Video className="h-3.5 w-3.5" />
+                        Görüntülü
+                      </motion.button>
+                    </div>
+                  </>
+                )}
+
+                {activeTarget.kind === 'group' && activeGroup && (
+                  <>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar
+                        src={activeGroup.avatarUrl}
+                        name={activeGroup.name}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <h2 className="truncate font-display text-sm font-bold">
+                          {activeGroup.name}
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {activeRoomKey && typingByRoom[activeRoomKey]
+                            ? `${typingByRoom[activeRoomKey]} yazır...`
+                            : `${activeGroup.memberIds.length} üzv`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {joinedVoiceGroupId === activeGroup.id ? (
+                        <motion.button
+                          whileTap={{ scale: 0.96 }}
+                          type="button"
+                          onClick={() => toggleGroupVoice(activeGroup.id)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-red-700 whitespace-nowrap"
+                        >
+                          <PhoneOff className="h-3.5 w-3.5" />
+                          Zəngdən çıx
+                        </motion.button>
+                      ) : (
+                        <>
+                          <motion.button
+                            whileTap={{ scale: 0.96 }}
+                            type="button"
+                            onClick={() => toggleGroupVoice(activeGroup.id, false)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 whitespace-nowrap"
+                          >
+                            <Users className="h-3.5 w-3.5" />
+                            Səsli otaq ({(groupVoiceRooms[activeGroup.id] || []).length})
+                          </motion.button>
+                          <motion.button
+                            whileTap={{ scale: 0.96 }}
+                            type="button"
+                            onClick={() => toggleGroupVoice(activeGroup.id, true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap"
+                          >
+                            <Video className="h-3.5 w-3.5" />
+                            Görüntülü otaq
+                          </motion.button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Group Voice/Video Room Active Banner + Admin Kick Controls */}
+              {activeGroup && (groupVoiceRooms[activeGroup.id] || []).length > 0 && (
+                <div className="border-b border-emerald-200 bg-emerald-50/80 px-5 py-2.5 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/30 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
+                      <Volume2 className="h-4 w-4 shrink-0" />
+                      <span>Canlı otaq iştirakçıları:</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(groupVoiceRooms[activeGroup.id] || []).map((pid) => {
+                        const pu = usersMap.get(pid);
+                        const uname = pu?.username || 'İstifadəçi';
+                        const hasVid = (groupVideoUsers[activeGroup.id] || []).includes(pid);
+                        return (
+                          <div
+                            key={pid}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300/70 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:border-emerald-800/70 dark:bg-slate-900/80 dark:text-slate-100"
+                          >
+                            {hasVid && <Video className="h-3 w-3 text-blue-500" />}
+                            <span>{uname}</span>
+                            {isVerifiedAccount(uname, pid) && <VerifiedBadge />}
+                            {me.role === 'admin' && pid !== me.id && (
+                              <button
+                                type="button"
+                                onClick={() => kickUserFromGroupCall(activeGroup.id, pid)}
+                                title="Zəngdən at"
+                                className="ml-1 inline-flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-red-700"
+                              >
+                                <PhoneOff className="h-2.5 w-2.5" />
+                                At
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Group Video Grid when joined with video or receiving video */}
+                  {joinedVoiceGroupId === activeGroup.id &&
+                    (joinedGroupWithVideo ||
+                      Object.values(groupRemoteStreams).some(
+                        (s) => s.getVideoTracks().length > 0,
+                      )) && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-1">
+                        {groupLocalStream && joinedGroupWithVideo && (
+                          <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-950 border border-emerald-400/50">
+                            <video
+                              autoPlay
+                              muted
+                              playsInline
+                              ref={(el) => {
+                                if (el && el.srcObject !== groupLocalStream) {
+                                  el.srcObject = groupLocalStream;
+                                }
+                              }}
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute bottom-1 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              Siz
+                            </span>
+                          </div>
+                        )}
+                        {Object.entries(groupRemoteStreams)
+                          .filter(([, stream]) => stream.getVideoTracks().length > 0)
+                          .map(([peerId, stream]) => {
+                            const pu = usersMap.get(peerId);
+                            return (
+                              <div
+                                key={peerId}
+                                className="relative aspect-video overflow-hidden rounded-xl bg-slate-950 border border-slate-700"
+                              >
+                                <video
+                                  autoPlay
+                                  playsInline
+                                  ref={(el) => {
+                                    if (el && el.srcObject !== stream) {
+                                      el.srcObject = stream;
+                                    }
+                                  }}
+                                  className="h-full w-full object-cover"
+                                />
+                                <span className="absolute bottom-1 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                  {pu?.username || 'İstifadəçi'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                </div>
+              )}
+
+              {/* Messages Feed */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2.5">
+                {activeMessages.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center text-center">
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 max-w-sm dark:border-slate-800 dark:bg-[#131A26]">
+                      <h3 className="font-display text-sm font-bold">
+                        Söhbətə başlayın
+                      </h3>
+                      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        Canlı mesaj yazın, qalereya və ya kameradan şəkil-video göndərin, yaxud səsli mesaj paylaşın.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  activeMessages.map((m, idx) => {
+                    const prev = idx > 0 ? activeMessages[idx - 1] : null;
+                    const showHeader = !prev || prev.senderId !== m.senderId;
+                    const isMine = m.senderId === me.id;
+                    return (
+                      <ChatMessageBubble
+                        key={m.id}
+                        message={m}
+                        sender={usersMap.get(m.senderId)}
+                        isMine={isMine}
+                        canDelete={isMine || me.role === 'admin'}
+                        showSenderHeader={showHeader}
+                        onImageClick={(url) => setLightboxUrl(url)}
+                        onDeleteForEveryone={handleDeleteMessage}
+                      />
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Composer */}
+              <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-[#131A26]">
+                {recordingAudio ? (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 dark:border-red-900/50 dark:bg-red-950/30">
+                    <div className="flex items-center gap-2.5 text-xs font-semibold text-red-600 dark:text-red-400">
+                      <span className="h-2.5 w-2.5 rounded-full bg-red-600 animate-pulse" />
+                      <span>Səsli mesaj yazılır...</span>
+                      <span className="font-mono-num">{formatDuration(audioSeconds)}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={cancelVoiceNote}
+                        className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white/70 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        Ləğv et
+                      </button>
+                      <motion.button
+                        whileTap={{ scale: 0.95 }}
+                        type="button"
+                        onClick={stopAndSendVoiceNote}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                        Göndər
+                      </motion.button>
+                    </div>
+                  </div>
+                ) : (
+                  <form onSubmit={handleTextSubmit} className="flex items-center gap-2">
+                    <input
+                      ref={galleryInputRef}
+                      type="file"
+                      accept="image/*,video/*"
+                      className="hidden"
+                      onChange={handleGalleryPick}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => galleryInputRef.current?.click()}
+                      title="Qalereyadan şəkil və ya video"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => setCameraModal({ mode: 'chat' })}
+                      title="Kameradan şəkil və ya video"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <Camera className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={startVoiceNote}
+                      title="Səsli mesaj göndər"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <Mic className="h-4 w-4" />
+                    </button>
+
+                    <input
+                      type="text"
+                      value={textInput}
+                      onChange={(e) => handleTyping(e.target.value)}
+                      placeholder={
+                        uploadingMedia
+                          ? 'Media yüklənir...'
+                          : 'Mesajınızı yazın...'
+                      }
+                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+
+                    <motion.button
+                      whileTap={{ scale: 0.94 }}
+                      type="submit"
+                      disabled={!textInput.trim() || uploadingMedia || sendingText}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      <Send className="h-4 w-4" />
+                      <span className="hidden sm:inline">
+                        {sendingText ? 'Göndərilir...' : 'Göndər'}
+                      </span>
+                    </motion.button>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Live Notification Toast */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.95 }}
+            className="fixed right-4 bottom-4 z-50 max-w-sm rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-[#131A26]"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  {toast.title}
+                </div>
+                <div className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  {toast.body}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Live WebRTC Voice & Video Call Overlay */}
+      <CallOverlay
+        call={callState}
+        localStream={localCallStream}
+        remoteStream={remoteCallStream}
+        onAccept={acceptIncomingCall}
+        onReject={rejectIncomingCall}
+        onHangup={hangupCall}
+        onToggleMute={toggleCallMute}
+        onToggleVideo={toggleCallVideo}
+      />
+
+      {/* Profile & Settings Modal */}
+      <AnimatePresence>
+        {showProfile && (
+          <ProfileModal
+            me={me}
+            pendingPhoneRequest={pendingPhoneRequest}
+            isTourActive={!me.firstLoginCompleted}
+            onPasswordLengthChange={(len) => {
+              setTourPasswordLen(len);
+              if (len < 4) setTourReadyToSave(false);
+            }}
+            onClose={() => {
+              setShowProfile(false);
+              setTourReadyToSave(false);
+              setTourPasswordLen(0);
+            }}
+            onUpdated={(u) => {
+              setMe(u);
+              onMeChange(u);
+            }}
+            onPhoneRequested={() => setPendingPhoneRequest(true)}
+            onOpenCameraForAvatar={(onCaptured) =>
+              setCameraModal({ mode: 'avatar', onCaptured })
+            }
+          />
+        )}
+      </AnimatePresence>
+
+      {/* First-Login Step-by-Step Spotlight Arrow Walkthrough */}
+      {!me.firstLoginCompleted && (
+        <SpotlightTour
+          step={!showProfile ? 1 : !tourReadyToSave ? 2 : 3}
+          passwordLen={tourPasswordLen}
+          onAdvanceToSave={() => setTourReadyToSave(true)}
+        />
+      )}
+
+      {/* Admin Console Modal (İDARƏ) */}
+      <AnimatePresence>
+        {showAdmin && me.role === 'admin' && (
+          <AdminModal
+            me={me}
+            onClose={() => setShowAdmin(false)}
+            onDataChanged={loadBootstrap}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Camera Photo/Video Modal */}
+      <AnimatePresence>
+        {cameraModal && (
+          <CameraModal
+            photoOnly={cameraModal.mode === 'avatar'}
+            onClose={() => setCameraModal(null)}
+            onCaptured={async (url, mediaType) => {
+              if (cameraModal.mode === 'avatar') {
+                cameraModal.onCaptured(url);
+                setCameraModal(null);
+              } else {
+                setCameraModal(null);
+                await sendChatMessage(mediaType, '', url);
+              }
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Image Lightbox */}
+      <AnimatePresence>
+        {lightboxUrl && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setLightboxUrl(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          >
+            <img
+              src={lightboxUrl}
+              alt="Böyüdülmüş şəkil"
+              referrerPolicy="no-referrer"
+              className="max-h-[90vh] max-w-[92vw] rounded-2xl object-contain"
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
