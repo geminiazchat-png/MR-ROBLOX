@@ -10,9 +10,12 @@ import {
   verifyPassword,
 } from './crypto.ts';
 import {
+  ALL_MSG_THEME_IDS,
+  AllowedMsgTheme,
   ChatStore,
   DbUser,
   getPublicUser,
+  LOCKED_MSG_THEME_IDS,
   makeDmRoomKey,
   RealtimeEmitter,
   sanitizeUser,
@@ -368,9 +371,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       let nextMsgTheme = authUser.active_msg_theme;
-      if (activeMsgTheme === 'none' || activeMsgTheme === 'rainbow' || activeMsgTheme === 'gold') {
+      if (
+        typeof activeMsgTheme === 'string' &&
+        ALL_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)
+      ) {
         if (activeMsgTheme === 'none' || unlocked.includes(activeMsgTheme)) {
-          nextMsgTheme = activeMsgTheme;
+          nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
         } else {
           res.status(403).json({ error: 'Bu mesaj teması sizin üçün kilidlidir' });
           return;
@@ -791,6 +797,60 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   );
 
   app.post(
+    '/api/admin/calls/control',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { targetUserId, action, kind, groupId } = req.body ?? {};
+      if (typeof targetUserId !== 'string' || !targetUserId) {
+        res.status(400).json({ error: 'İstifadəçi seçilməyib' });
+        return;
+      }
+      const validActions = ['mute', 'unmute', 'video-off', 'video-on'];
+      if (typeof action !== 'string' || !validActions.includes(action)) {
+        res.status(400).json({ error: 'Yanlış əməliyyat' });
+        return;
+      }
+      if (realtime.controlCallParticipant) {
+        await realtime.controlCallParticipant(
+          authUser.username,
+          targetUserId,
+          action as 'mute' | 'unmute' | 'video-off' | 'video-on',
+          kind === 'group' ? 'group' : 'direct',
+          typeof groupId === 'string' ? groupId : undefined,
+        );
+      }
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/calls/leave',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { directPeerId, groupId } = req.body ?? {};
+      if (typeof directPeerId === 'string' && directPeerId) {
+        await realtime.sendToUser(directPeerId, {
+          type: 'call:end',
+          fromUserId: authUser.id,
+          targetUserId: directPeerId,
+        });
+      }
+      if (typeof groupId === 'string' && groupId) {
+        const members = await store.getRoomParticipantIds(`group:${groupId}`);
+        await realtime.sendToUsers(members, {
+          type: 'voice:group-leave',
+          groupId,
+          fromUserId: authUser.id,
+        });
+      }
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
     '/api/admin/users',
     requireAuth,
     requireAdmin,
@@ -825,7 +885,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       const safeThemes = Array.isArray(unlockedThemes)
-        ? unlockedThemes.filter((t) => t === 'rainbow' || t === 'gold')
+        ? unlockedThemes.filter((t) => LOCKED_MSG_THEME_IDS.includes(t as AllowedMsgTheme))
         : [];
       const safeRole = role === 'admin' ? 'admin' : 'user';
       const userId = `user-${crypto.randomUUID()}`;
@@ -913,15 +973,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       const nextUnlocked = Array.isArray(unlockedThemes)
-        ? Array.from(new Set(unlockedThemes.filter((t) => t === 'rainbow' || t === 'gold')))
+        ? Array.from(
+            new Set(
+              unlockedThemes.filter((t) => LOCKED_MSG_THEME_IDS.includes(t as AllowedMsgTheme)),
+            ),
+          )
         : currentUnlocked;
 
       let nextActiveTheme = target.active_msg_theme;
-      if (activeMsgTheme === 'none' || activeMsgTheme === 'rainbow' || activeMsgTheme === 'gold') {
-        nextActiveTheme =
+      if (
+        typeof activeMsgTheme === 'string' &&
+        ALL_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)
+      ) {
+        nextActiveTheme = (
           activeMsgTheme === 'none' || nextUnlocked.includes(activeMsgTheme)
             ? activeMsgTheme
-            : 'none';
+            : 'none'
+        ) as AllowedMsgTheme;
       } else if (nextActiveTheme !== 'none' && !nextUnlocked.includes(nextActiveTheme)) {
         nextActiveTheme = 'none';
       }

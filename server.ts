@@ -203,6 +203,38 @@ async function startServer() {
         await supabaseRealtime.kickFromCall(authAdminUsername, targetUserId, kind, groupId);
       }
     },
+    async controlCallParticipant(authAdminUsername, targetUserId, action, kind, groupId) {
+      if (kind === 'group' && groupId) {
+        wsSendToUser(targetUserId, {
+          type: 'voice:admin-control',
+          groupId,
+          action,
+          byAdmin: authAdminUsername,
+        });
+        const roomMap = groupVoiceRooms.get(groupId);
+        const memberMeta = roomMap?.get(targetUserId);
+        if (memberMeta && (action === 'video-off' || action === 'video-on')) {
+          memberMeta.isVideo = action === 'video-on';
+          const groupMemberIds = await store.getRoomParticipantIds(`group:${groupId}`);
+          wsSendToUsers(groupMemberIds, getGroupRoomSyncPayload(groupId));
+        }
+      } else {
+        wsSendToUser(targetUserId, {
+          type: 'call:admin-control',
+          action,
+          byAdmin: authAdminUsername,
+        });
+      }
+      if (supabaseRealtime?.controlCallParticipant) {
+        await supabaseRealtime.controlCallParticipant(
+          authAdminUsername,
+          targetUserId,
+          action,
+          kind,
+          groupId,
+        );
+      }
+    },
   };
 
   const app = createApp(store, realtime);
@@ -349,6 +381,17 @@ async function startServer() {
             return;
           }
 
+          if (msg.type === 'voice:video-state' && typeof msg.groupId === 'string') {
+            const roomMap = groupVoiceRooms.get(msg.groupId);
+            const meta = roomMap?.get(userId);
+            if (meta) {
+              meta.isVideo = Boolean(msg.isVideo);
+              const groupMemberIds = await store.getRoomParticipantIds(`group:${msg.groupId}`);
+              wsSendToUsers(groupMemberIds, getGroupRoomSyncPayload(msg.groupId));
+            }
+            return;
+          }
+
           if (
             msg.type === 'voice:admin-kick' &&
             typeof msg.groupId === 'string' &&
@@ -361,6 +404,25 @@ async function startServer() {
               msg.targetUserId,
               'group',
               msg.groupId,
+            );
+            return;
+          }
+
+          if (
+            (msg.type === 'voice:admin-control' || msg.type === 'call:admin-control') &&
+            typeof msg.targetUserId === 'string' &&
+            typeof msg.action === 'string'
+          ) {
+            const freshAdmin = await store.getUserById(userId);
+            if (!freshAdmin || freshAdmin.role !== 'admin') return;
+            const validActions = ['mute', 'unmute', 'video-off', 'video-on'];
+            if (!validActions.includes(msg.action)) return;
+            await realtime.controlCallParticipant?.(
+              freshAdmin.username,
+              msg.targetUserId,
+              msg.action,
+              msg.type === 'voice:admin-control' ? 'group' : 'direct',
+              typeof msg.groupId === 'string' ? msg.groupId : undefined,
             );
             return;
           }
@@ -410,7 +472,7 @@ async function startServer() {
                 type: 'presence:sync',
                 onlineUserIds: Array.from(userSockets.keys()),
               });
-            }, 3500);
+            }, 8000);
           }
         }
       });

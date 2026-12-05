@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
-import { stripSpaces } from '../api';
+import { formatPhoneMask, stripSpaces } from '../api';
 
 interface NoSpaceInputProps {
   id?: string;
@@ -51,6 +51,8 @@ export function NoSpaceInput({
         <input
           id={id}
           type={inputType}
+          inputMode={type === 'tel' ? 'numeric' : undefined}
+          maxLength={type === 'tel' ? 12 : undefined}
           value={value}
           disabled={disabled}
           autoComplete={autoComplete}
@@ -61,11 +63,19 @@ export function NoSpaceInput({
             }
           }}
           onChange={(e) => {
-            onChange(stripSpaces(e.target.value));
+            if (type === 'tel') {
+              onChange(formatPhoneMask(e.target.value, value));
+            } else {
+              onChange(stripSpaces(e.target.value));
+            }
           }}
           onPaste={(e) => {
             e.preventDefault();
             const pasted = e.clipboardData.getData('text');
+            if (type === 'tel') {
+              onChange(formatPhoneMask(pasted));
+              return;
+            }
             const clean = stripSpaces(pasted);
             const target = e.currentTarget;
             const start = target.selectionStart ?? value.length;

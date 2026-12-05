@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
+  Copy,
   Edit3,
   Image as ImageIcon,
   Lock,
+  MicOff,
   Palette,
   Phone,
   PhoneCall,
@@ -12,12 +14,12 @@ import {
   Plus,
   RefreshCw,
   Shield,
-  Sparkles,
   Trash2,
   Unlock,
   UserPlus,
   Users,
   Video,
+  VideoOff,
   X,
 } from 'lucide-react';
 import { ASSETS, apiFetch, uploadMediaFile } from '../api';
@@ -25,6 +27,8 @@ import {
   AdminActiveCallRecord,
   AdminUserRecord,
   GroupChat,
+  LockedMsgTheme,
+  MSG_THEME_CATALOG,
   PhoneRequestRecord,
   UserMe,
 } from '../types';
@@ -71,8 +75,8 @@ export function AdminModal({
   const [newPassword, setNewPassword] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newAvatar, setNewAvatar] = useState<string | null>(null);
-  const [newUnlockRainbow, setNewUnlockRainbow] = useState(false);
-  const [newUnlockGold, setNewUnlockGold] = useState(false);
+  const [newUnlockedThemes, setNewUnlockedThemes] = useState<LockedMsgTheme[]>([]);
+  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
   const newUserFileRef = useRef<HTMLInputElement>(null);
 
   // Edit user state
@@ -118,12 +122,39 @@ export function AdminModal({
     window.setTimeout(() => setStatusMsg(''), 3500);
   }
 
+  async function copyPassword(userId: string, plain: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(plain);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = plain;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      setCopiedUserId(userId);
+      window.setTimeout(() => {
+        setCopiedUserId((prev) => (prev === userId ? null : prev));
+      }, 2000);
+      flashStatus('Şifrə kopyalandı!');
+    } catch {
+      setErrorMsg('Şifrəni kopyalamaq mümkün olmadı');
+    }
+  }
+
+  function toggleNewUserTheme(themeId: LockedMsgTheme) {
+    setNewUnlockedThemes((prev) =>
+      prev.includes(themeId) ? prev.filter((t) => t !== themeId) : [...prev, themeId],
+    );
+  }
+
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg('');
-    const unlocked: string[] = [];
-    if (newUnlockRainbow) unlocked.push('rainbow');
-    if (newUnlockGold) unlocked.push('gold');
     try {
       await apiFetch('/api/admin/users', {
         method: 'POST',
@@ -132,15 +163,14 @@ export function AdminModal({
           password: newPassword,
           phone: newPhone,
           avatarUrl: newAvatar,
-          unlockedThemes: unlocked,
+          unlockedThemes: newUnlockedThemes,
         }),
       });
       setNewUsername('');
       setNewPassword('');
       setNewPhone('');
       setNewAvatar(null);
-      setNewUnlockRainbow(false);
-      setNewUnlockGold(false);
+      setNewUnlockedThemes([]);
       await loadOverview();
       onDataChanged();
       setTab('users');
@@ -150,11 +180,12 @@ export function AdminModal({
     }
   }
 
-  async function toggleUserTheme(u: AdminUserRecord, theme: 'rainbow' | 'gold') {
+  async function toggleUserTheme(u: AdminUserRecord, theme: LockedMsgTheme) {
     const has = u.unlockedThemes.includes(theme);
     const next = has
       ? u.unlockedThemes.filter((t) => t !== theme)
       : [...u.unlockedThemes, theme];
+    const meta = MSG_THEME_CATALOG.find((t) => t.id === theme);
     try {
       await apiFetch(`/api/admin/users/${u.id}`, {
         method: 'PATCH',
@@ -163,7 +194,7 @@ export function AdminModal({
       await loadOverview();
       onDataChanged();
       flashStatus(
-        `${u.username} üçün ${theme === 'rainbow' ? 'Rainbow' : 'Live Qızılı'} teması ${
+        `${u.username} üçün ${meta?.label || theme} teması ${
           has ? 'kilidləndi' : 'açıldı'
         }.`,
       );
@@ -310,6 +341,32 @@ export function AdminModal({
       flashStatus(`${targetName} canlı zəngdən çıxarıldı.`);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Zəngdən çıxarmaq mümkün olmadı');
+    }
+  }
+
+  async function controlCallParticipant(
+    targetUserId: string,
+    call: AdminActiveCallRecord,
+    action: 'mute' | 'video-off',
+  ) {
+    try {
+      await apiFetch('/api/admin/calls/control', {
+        method: 'POST',
+        body: JSON.stringify({
+          targetUserId,
+          action,
+          kind: call.kind,
+          groupId: call.groupId,
+        }),
+      });
+      const targetName = users.find((u) => u.id === targetUserId)?.username || 'İstifadəçi';
+      flashStatus(
+        action === 'mute'
+          ? `${targetName} üçün mikrofon bağlandı.`
+          : `${targetName} üçün kamera bağlandı.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat yerinə yetirilmədi');
     }
   }
 
@@ -505,8 +562,6 @@ export function AdminModal({
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                         {users.map((u) => {
-                          const hasRainbow = u.unlockedThemes.includes('rainbow');
-                          const hasGold = u.unlockedThemes.includes('gold');
                           return (
                             <tr
                               key={u.id}
@@ -527,48 +582,56 @@ export function AdminModal({
                                 </div>
                               </td>
                               <td className="px-4 py-3">
-                                <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200">
-                                  {u.passwordPlain}
-                                </span>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span className="font-mono-num font-medium text-slate-800 dark:text-slate-200">
+                                    {u.passwordPlain}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyPassword(u.id, u.passwordPlain)}
+                                    title="Şifrəni kopyala"
+                                    aria-label="Şifrəni kopyala"
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 hover:bg-blue-50 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-blue-400"
+                                  >
+                                    {copiedUserId === u.id ? (
+                                      <Check className="h-3 w-3 text-emerald-500" />
+                                    ) : (
+                                      <Copy className="h-3 w-3" />
+                                    )}
+                                  </button>
+                                </div>
                               </td>
                               <td className="px-4 py-3 font-mono-num text-slate-700 dark:text-slate-300">
                                 {u.phone ? u.phone : <span className="text-slate-400">Qeyd edilməyib</span>}
                               </td>
                               <td className="px-4 py-3">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleUserTheme(u, 'rainbow')}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                                      hasRainbow
-                                        ? 'border-pink-500/40 bg-gradient-to-r from-pink-500/15 via-amber-500/15 to-cyan-500/15 text-slate-900 dark:text-white'
-                                        : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {hasRainbow ? (
-                                      <Unlock className="h-3 w-3 text-emerald-500" />
-                                    ) : (
-                                      <Lock className="h-3 w-3" />
-                                    )}
-                                    Rainbow
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleUserTheme(u, 'gold')}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                                      hasGold
-                                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                        : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {hasGold ? (
-                                      <Unlock className="h-3 w-3 text-amber-500" />
-                                    ) : (
-                                      <Lock className="h-3 w-3" />
-                                    )}
-                                    Live Qızılı
-                                  </button>
+                                <div className="flex max-w-[300px] flex-wrap items-center gap-1">
+                                  {MSG_THEME_CATALOG.map((theme) => {
+                                    const unlocked = u.unlockedThemes.includes(theme.id);
+                                    return (
+                                      <button
+                                        key={theme.id}
+                                        type="button"
+                                        onClick={() => toggleUserTheme(u, theme.id)}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                          unlocked
+                                            ? `${theme.cssClass} border-transparent ${
+                                                theme.id === 'gold'
+                                                  ? '!text-amber-950'
+                                                  : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]'
+                                              } shadow-sm`
+                                            : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {unlocked ? (
+                                          <Unlock className="h-2.5 w-2.5" />
+                                        ) : (
+                                          <Lock className="h-2.5 w-2.5" />
+                                        )}
+                                        <span>{theme.label}</span>
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               </td>
                               <td className="px-4 py-3 text-right">
@@ -665,26 +728,29 @@ export function AdminModal({
                       <Palette className="h-3.5 w-3.5 text-blue-500" />
                       Başlanğıcda açılacaq kilidli mesaj temaları
                     </div>
-                    <div className="flex flex-wrap gap-3 pt-1">
-                      <label className="flex cursor-pointer items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={newUnlockRainbow}
-                          onChange={(e) => setNewUnlockRainbow(e.target.checked)}
-                          className="rounded border-slate-300"
-                        />
-                        Rainbow Tema (daimi rəngli)
-                      </label>
-                      <label className="flex cursor-pointer items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={newUnlockGold}
-                          onChange={(e) => setNewUnlockGold(e.target.checked)}
-                          className="rounded border-slate-300"
-                        />
-                        <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-                        Live Qızılı Tema (canlı işıqlı)
-                      </label>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {MSG_THEME_CATALOG.map((theme) => {
+                        const checked = newUnlockedThemes.includes(theme.id);
+                        return (
+                          <button
+                            key={theme.id}
+                            type="button"
+                            onClick={() => toggleNewUserTheme(theme.id)}
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                              checked
+                                ? `${theme.cssClass} border-transparent ${
+                                    theme.id === 'gold'
+                                      ? '!text-amber-950'
+                                      : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]'
+                                  } shadow-sm`
+                                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            {checked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                            <span>{theme.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -985,14 +1051,36 @@ export function AdminModal({
                                     {isVerifiedAccount(uname, pid) && <VerifiedBadge />}
                                   </span>
                                   {pid !== me.id && (
-                                    <button
-                                      type="button"
-                                      onClick={() => kickFromCall(pid, call)}
-                                      className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
-                                    >
-                                      <PhoneOff className="h-3 w-3" />
-                                      Zəngdən at
-                                    </button>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => controlCallParticipant(pid, call, 'mute')}
+                                        title="Səsini bağla"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                                      >
+                                        <MicOff className="h-3 w-3" />
+                                        Səs bağla
+                                      </button>
+                                      {call.isVideo && (
+                                        <button
+                                          type="button"
+                                          onClick={() => controlCallParticipant(pid, call, 'video-off')}
+                                          title="Kameranı bağla"
+                                          className="inline-flex items-center gap-1 rounded-lg border border-blue-400/50 bg-blue-500/15 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-500/25 dark:text-blue-300"
+                                        >
+                                          <VideoOff className="h-3 w-3" />
+                                          Görüntü bağla
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => kickFromCall(pid, call)}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
+                                      >
+                                        <PhoneOff className="h-3 w-3" />
+                                        Zəngdən at
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
                               );

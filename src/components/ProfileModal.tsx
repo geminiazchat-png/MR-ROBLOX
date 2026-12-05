@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
-import { MsgTheme, ThemeMode, UserMe } from '../types';
+import { MSG_THEME_CATALOG, MsgTheme, ThemeMode, UserMe } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
 import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
@@ -128,9 +128,6 @@ export function ProfileModal({
       setReqLoading(false);
     }
   }
-
-  const rainbowUnlocked = me.unlockedThemes.includes('rainbow');
-  const goldUnlocked = me.unlockedThemes.includes('gold');
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
@@ -300,7 +297,7 @@ export function ProfileModal({
               </span>
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-3">
+            <div className="grid gap-2.5 grid-cols-2 sm:grid-cols-3">
               {/* Normal */}
               <button
                 type="button"
@@ -320,62 +317,52 @@ export function ProfileModal({
                 </div>
               </button>
 
-              {/* Rainbow Locked Theme */}
-              <button
-                type="button"
-                disabled={!rainbowUnlocked}
-                onClick={() => rainbowUnlocked && setActiveMsgTheme('rainbow')}
-                className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all ${
-                  !rainbowUnlocked
-                    ? 'cursor-not-allowed border-slate-200 bg-slate-100/70 opacity-65 dark:border-slate-800 dark:bg-slate-900/60'
-                    : activeMsgTheme === 'rainbow'
-                      ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
-                      : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
-                }`}
-              >
-                <div className="flex w-full items-center justify-between">
-                  <span className="text-xs font-bold">Rainbow Tema</span>
-                  {!rainbowUnlocked ? (
-                    <Lock className="h-3.5 w-3.5 text-slate-400" />
-                  ) : activeMsgTheme === 'rainbow' ? (
-                    <Check className="h-3.5 w-3.5 text-blue-600" />
-                  ) : null}
-                </div>
-                <div className="msg-theme-rainbow w-full">
-                  <div className="rounded-[15px] bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-white">
-                    Daimi rainbow!
-                  </div>
-                </div>
-              </button>
-
-              {/* Live Gold Locked Theme */}
-              <button
-                type="button"
-                disabled={!goldUnlocked}
-                onClick={() => goldUnlocked && setActiveMsgTheme('gold')}
-                className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all ${
-                  !goldUnlocked
-                    ? 'cursor-not-allowed border-slate-200 bg-slate-100/70 opacity-65 dark:border-slate-800 dark:bg-slate-900/60'
-                    : activeMsgTheme === 'gold'
-                      ? 'border-amber-500 bg-amber-50/70 dark:border-amber-500 dark:bg-amber-950/30'
-                      : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
-                }`}
-              >
-                <div className="flex w-full items-center justify-between">
-                  <span className="flex items-center gap-1 text-xs font-bold">
-                    <Sparkles className="h-3 w-3 text-amber-500" />
-                    Live Qızılı
-                  </span>
-                  {!goldUnlocked ? (
-                    <Lock className="h-3.5 w-3.5 text-slate-400" />
-                  ) : activeMsgTheme === 'gold' ? (
-                    <Check className="h-3.5 w-3.5 text-amber-600" />
-                  ) : null}
-                </div>
-                <div className="msg-theme-gold w-full px-2.5 py-1.5 text-[11px] font-semibold">
-                  Canlı qızılı işıq
-                </div>
-              </button>
+              {MSG_THEME_CATALOG.map((themeItem) => {
+                const unlocked = me.unlockedThemes.includes(themeItem.id);
+                const selected = activeMsgTheme === themeItem.id;
+                return (
+                  <button
+                    key={themeItem.id}
+                    type="button"
+                    disabled={!unlocked}
+                    onClick={() => unlocked && setActiveMsgTheme(themeItem.id)}
+                    className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all ${
+                      !unlocked
+                        ? 'cursor-not-allowed border-slate-200 bg-slate-100/70 opacity-65 dark:border-slate-800 dark:bg-slate-900/60'
+                        : selected
+                          ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
+                          : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1">
+                      <span className="flex items-center gap-1 truncate text-xs font-bold">
+                        {themeItem.id === 'gold' && (
+                          <Sparkles className="h-3 w-3 shrink-0 text-amber-500" />
+                        )}
+                        <span className="truncate">{themeItem.label}</span>
+                      </span>
+                      {!unlocked ? (
+                        <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      ) : selected ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                      ) : null}
+                    </div>
+                    {themeItem.wrappedInner ? (
+                      <div className={`${themeItem.cssClass} w-full`}>
+                        <div className="rounded-[15px] bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-white">
+                          {themeItem.preview}
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className={`${themeItem.cssClass} w-full px-2.5 py-1.5 text-[11px] font-semibold`}
+                      >
+                        {themeItem.preview}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

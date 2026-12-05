@@ -110,8 +110,10 @@ export function ChatMessageBubble({
   onDeleteForEveryone,
 }: ChatMessageBubbleProps) {
   const theme = message.msgTheme || 'none';
-  const isRainbow = theme === 'rainbow';
+  const isFrameTheme = theme === 'rainbow' || theme === 'neon';
   const isGold = theme === 'gold';
+  const isGradientFill =
+    theme === 'aurora' || theme === 'crimson' || theme === 'ocean' || theme === 'galaxy';
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -179,11 +181,11 @@ export function ChatMessageBubble({
   const innerContent = (
     <div
       className={`px-3.5 py-2.5 text-sm leading-relaxed select-none sm:select-text ${
-        isRainbow
+        isFrameTheme
           ? isMine
             ? 'rounded-[15px] bg-slate-900 text-white dark:bg-[#0D131F]'
             : 'rounded-[15px] bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100'
-          : isGold
+          : isGold || isGradientFill
             ? 'relative z-10'
             : isMine
               ? 'rounded-2xl rounded-br-sm bg-blue-600 text-white'
@@ -235,8 +237,8 @@ export function ChatMessageBubble({
         className={`mt-1 text-right text-[10px] font-mono-num ${
           isGold
             ? 'text-amber-950/75'
-            : isMine || isRainbow
-              ? 'text-white/70'
+            : isMine || isFrameTheme || isGradientFill
+              ? 'text-white/75'
               : 'text-slate-400 dark:text-slate-500'
         }`}
       >
@@ -315,10 +317,8 @@ export function ChatMessageBubble({
           )}
         </AnimatePresence>
 
-        {isRainbow ? (
-          <div className="msg-theme-rainbow">{innerContent}</div>
-        ) : isGold ? (
-          <div className="msg-theme-gold">{innerContent}</div>
+        {theme !== 'none' ? (
+          <div className={`msg-theme-${theme}`}>{innerContent}</div>
         ) : (
           innerContent
         )}

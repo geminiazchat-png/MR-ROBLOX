@@ -5,9 +5,12 @@ import {
   Camera,
   Image as ImageIcon,
   LogOut,
+  Maximize2,
   Menu,
   MessageSquare,
   Mic,
+  MicOff,
+  Minimize2,
   Moon,
   Phone,
   PhoneOff,
@@ -20,6 +23,7 @@ import {
   User,
   Users,
   Video,
+  VideoOff,
   Volume2,
   X,
 } from 'lucide-react';
@@ -33,6 +37,12 @@ import {
   getBrowserSupabaseClient,
   uploadMediaFile,
 } from '../api';
+import {
+  requestCallWakeLock,
+  resumeKeepAliveAudio,
+  startCallKeepAlive,
+  stopCallKeepAlive,
+} from '../callKeepAlive';
 import { requestMediaStream, startUniversalVoiceRecorder, VoiceRecorderController } from '../media';
 import {
   ActiveChatTarget,
@@ -40,6 +50,7 @@ import {
   AppNotification,
   ChatMessage,
   GroupChat,
+  MSG_THEME_CATALOG,
   PublicUser,
   UserMe,
 } from '../types';
@@ -170,6 +181,9 @@ export function ChatWorkspace({
   const [groupVideoUsers, setGroupVideoUsers] = useState<Record<string, string[]>>({});
   const [joinedVoiceGroupId, setJoinedVoiceGroupId] = useState<string | null>(null);
   const [joinedGroupWithVideo, setJoinedGroupWithVideo] = useState(false);
+  const [groupMuted, setGroupMuted] = useState(false);
+  const [groupVideoOff, setGroupVideoOff] = useState(false);
+  const [groupCallFullscreen, setGroupCallFullscreen] = useState(false);
   const joinedGroupWithVideoRef = useRef(joinedGroupWithVideo);
   joinedGroupWithVideoRef.current = joinedGroupWithVideo;
   const voiceJoinedAtRef = useRef<number | null>(null);
@@ -446,13 +460,12 @@ export function ChatWorkspace({
               // Ignore if unsupported
             }
           }
-          if (!iceRestartTimerRef.current) {
+          // Only tear down if the connection actually stays FAILED (do not kill calls on temporary
+          // 'disconnected' state caused by iOS Safari / Android Chrome app backgrounding).
+          if (state === 'failed' && !iceRestartTimerRef.current) {
             iceRestartTimerRef.current = window.setTimeout(() => {
               iceRestartTimerRef.current = null;
-              if (
-                pcRef.current === pc &&
-                (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')
-              ) {
+              if (pcRef.current === pc && pc.connectionState === 'failed') {
                 sendRealtimeSignal({
                   type: 'call:end',
                   targetUserId,
@@ -461,7 +474,7 @@ export function ChatWorkspace({
                 cleanupDirectCall();
                 showToast('Zəng kəsildi', 'Şəbəkə bağlantısı qurula bilmədi.');
               }
-            }, 4500);
+            }, 8000);
           }
         }
       };
@@ -495,6 +508,9 @@ export function ChatWorkspace({
     setGroupLocalStream(null);
     setGroupRemoteStreams({});
     setJoinedGroupWithVideo(false);
+    setGroupMuted(false);
+    setGroupVideoOff(false);
+    setGroupCallFullscreen(false);
     setJoinedVoiceGroupId(null);
   }, [sendRealtimeSignal]);
 
@@ -555,6 +571,22 @@ export function ChatWorkspace({
         };
         ev.track.onunmute = syncGroupPeerMedia;
         syncGroupPeerMedia();
+      };
+      pc.onnegotiationneeded = () => {
+        if (pc.signalingState !== 'stable') return;
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer))
+          .then(() => {
+            const desc = pc.localDescription;
+            if (!desc) return;
+            sendRealtimeSignal({
+              type: 'voice:group-signal',
+              groupId,
+              targetUserId: peerId,
+              signal: { sdp: { type: desc.type, sdp: desc.sdp } },
+            });
+          })
+          .catch(() => {});
       };
       groupPeersRef.current.set(peerId, pc);
 
@@ -762,6 +794,31 @@ export function ChatWorkspace({
           'Zəngdən çıxarıldınız',
           `${data.byAdmin || 'Admin'} sizi zəngdən çıxardı.`,
         );
+      } else if (data.type === 'call:admin-control') {
+        const curCall = callStateRef.current;
+        if (!curCall) return;
+        const action = data.action as 'mute' | 'unmute' | 'video-off' | 'video-on';
+        if (action === 'mute' || action === 'unmute') {
+          const isMuted = action === 'mute';
+          localStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = !isMuted;
+          });
+          setCallState((prev) => (prev ? { ...prev, muted: isMuted } : prev));
+          showToast(
+            'Admin müdaxiləsi',
+            `${data.byAdmin || 'Admin'} mikrofonunuzu ${isMuted ? 'bağladı' : 'açdı'}.`,
+          );
+        } else if (action === 'video-off' || action === 'video-on') {
+          const isOff = action === 'video-off';
+          localStreamRef.current?.getVideoTracks().forEach((t) => {
+            t.enabled = !isOff;
+          });
+          setCallState((prev) => (prev ? { ...prev, videoOff: isOff } : prev));
+          showToast(
+            'Admin müdaxiləsi',
+            `${data.byAdmin || 'Admin'} kameranızı ${isOff ? 'bağladı' : 'açdı'}.`,
+          );
+        }
       } else if (data.type === 'call:reject' || data.type === 'call:end') {
         if (data.targetUserId && data.targetUserId !== myId) return;
         if (
@@ -812,6 +869,53 @@ export function ChatWorkspace({
             }
           }
         }
+      } else if (data.type === 'voice:video-state') {
+        const gid = data.groupId;
+        const uid = data.fromUserId;
+        if (gid && uid) {
+          setGroupVideoUsers((prev) => {
+            const cur = prev[gid] || [];
+            const next = data.hasVideo
+              ? cur.includes(uid)
+                ? cur
+                : [...cur, uid]
+              : cur.filter((id) => id !== uid);
+            return { ...prev, [gid]: next };
+          });
+        }
+      } else if (data.type === 'voice:group-leave') {
+        const gid = data.groupId;
+        const uid = data.fromUserId;
+        if (gid && uid) {
+          setGroupVoiceRooms((prev) => ({
+            ...prev,
+            [gid]: (prev[gid] || []).filter((id) => id !== uid),
+          }));
+          setGroupVideoUsers((prev) => ({
+            ...prev,
+            [gid]: (prev[gid] || []).filter((id) => id !== uid),
+          }));
+          if (joinedVoiceGroupRef.current === gid) {
+            const pc = groupPeersRef.current.get(uid);
+            if (pc) {
+              pc.close();
+              groupPeersRef.current.delete(uid);
+            }
+            groupRemoteStreamsRef.current.delete(uid);
+            groupPendingIceRef.current.delete(uid);
+            const aud = groupAudiosRef.current.get(uid);
+            if (aud) {
+              aud.srcObject = null;
+              aud.remove();
+              groupAudiosRef.current.delete(uid);
+            }
+            setGroupRemoteStreams((prev) => {
+              const copy = { ...prev };
+              delete copy[uid];
+              return copy;
+            });
+          }
+        }
       } else if (data.type === 'voice:group-join') {
         if (
           realtimeModeRef.current === 'supabase' &&
@@ -822,6 +926,40 @@ export function ChatWorkspace({
           if (!groupPeersRef.current.has(data.fromUserId) && myId < data.fromUserId) {
             getOrCreateGroupPeer(data.groupId, data.fromUserId, true);
           }
+        }
+      } else if (data.type === 'voice:admin-control') {
+        const curGid = joinedVoiceGroupRef.current;
+        if (!curGid || (data.groupId && data.groupId !== curGid)) return;
+        const action = data.action as 'mute' | 'unmute' | 'video-off' | 'video-on';
+        if (action === 'mute' || action === 'unmute') {
+          const isMuted = action === 'mute';
+          groupStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = !isMuted;
+          });
+          setGroupMuted(isMuted);
+          showToast(
+            'Admin müdaxiləsi',
+            `${data.byAdmin || 'Admin'} qrup zəngində mikrofonunuzu ${isMuted ? 'bağladı' : 'açdı'}.`,
+          );
+        } else if (action === 'video-off' || action === 'video-on') {
+          const isOff = action === 'video-off';
+          groupStreamRef.current?.getVideoTracks().forEach((t) => {
+            t.enabled = !isOff;
+          });
+          setGroupVideoOff(isOff);
+          const hasActiveVideo =
+            !isOff && Boolean(groupStreamRef.current?.getVideoTracks().length);
+          setJoinedGroupWithVideo(hasActiveVideo);
+          sendRealtimeSignal({
+            type: 'voice:video-state',
+            groupId: curGid,
+            hasVideo: hasActiveVideo,
+          });
+          trackSupabasePresenceRef.current();
+          showToast(
+            'Admin müdaxiləsi',
+            `${data.byAdmin || 'Admin'} qrup zəngində kameranızı ${isOff ? 'bağladı' : 'açdı'}.`,
+          );
         }
       } else if (data.type === 'voice:kicked') {
         if (joinedVoiceGroupRef.current === data.groupId) {
@@ -840,7 +978,14 @@ export function ChatWorkspace({
         if (joinedVoiceGroupRef.current !== data.groupId) return;
         const pc = getOrCreateGroupPeer(data.groupId, data.fromUserId, false);
         if (data.signal?.sdp) {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp));
+          if (data.signal.sdp.type === 'offer' && pc.signalingState !== 'stable') {
+            await Promise.all([
+              pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit).catch(() => {}),
+              pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp)),
+            ]);
+          } else {
+            await pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp));
+          }
           const queued = groupPendingIceRef.current.get(data.fromUserId) || [];
           groupPendingIceRef.current.delete(data.fromUserId);
           for (const c of queued) {
@@ -892,6 +1037,112 @@ export function ChatWorkspace({
   useEffect(() => {
     trackSupabasePresence();
   }, [callState?.status, callState?.peer.id, joinedVoiceGroupId, joinedGroupWithVideo, trackSupabasePresence]);
+
+  // Background Keep-Alive for iOS Safari & Android Chrome + Browser Close Only Teardown
+  useEffect(() => {
+    const hasCall = Boolean(callState || joinedVoiceGroupId);
+    if (!hasCall) {
+      stopCallKeepAlive();
+      return;
+    }
+
+    const activeGrp = joinedVoiceGroupId
+      ? groupsRef.current.find((g) => g.id === joinedVoiceGroupId)
+      : null;
+    const title = callState
+      ? callState.peer.username
+      : activeGrp?.name || 'Qrup zəngi';
+    const isVid = Boolean(callState?.isVideo || joinedGroupWithVideo);
+
+    startCallKeepAlive(title, isVid, () => {
+      if (callStateRef.current) {
+        const pid = callStateRef.current.peer.id;
+        sendRealtimeSignal({ type: 'call:end', targetUserId: pid });
+        cleanupDirectCallRef.current();
+      } else if (joinedVoiceGroupRef.current) {
+        leaveGroupVoiceRef.current();
+      }
+    });
+  }, [
+    callState?.status,
+    callState?.peer.id,
+    callState?.isVideo,
+    joinedVoiceGroupId,
+    joinedGroupWithVideo,
+    sendRealtimeSignal,
+  ]);
+
+  useEffect(() => {
+    let unloadSent = false;
+
+    const handleVisibilityChange = () => {
+      // NEVER terminate calls when tab goes hidden / user switches apps on iPhone or Android!
+      if (document.visibilityState === 'visible') {
+        resumeKeepAliveAudio();
+        requestCallWakeLock();
+        unlockRemoteAudio();
+
+        if (
+          pcRef.current &&
+          (pcRef.current.connectionState === 'disconnected' ||
+            pcRef.current.connectionState === 'failed') &&
+          pcRef.current.signalingState === 'stable'
+        ) {
+          try {
+            pcRef.current.restartIce();
+          } catch {
+            // Ignore
+          }
+        }
+
+        if (realtimeModeRef.current === 'supabase' && supaChannelRef.current && !supaConnectedRef.current) {
+          supaChannelRef.current.subscribe();
+        }
+      }
+    };
+
+    const handleBrowserCloseOnly = (ev?: PageTransitionEvent) => {
+      // On iOS Safari / Android Chrome, 'pagehide' fires on app-switch with persisted=true or visibility hidden.
+      // We only send keepalive leave on beforeunload or non-persisted pagehide (actual tab/browser close).
+      if (ev && ev.persisted) return;
+      if (unloadSent) return;
+      const directPeerId = callStateRef.current?.peer.id || null;
+      const groupId = joinedVoiceGroupRef.current || null;
+      if (!directPeerId && !groupId) return;
+      unloadSent = true;
+
+      if (directPeerId) {
+        sendRealtimeSignal({ type: 'call:end', targetUserId: directPeerId });
+      }
+      if (groupId) {
+        sendRealtimeSignal({ type: 'voice:group-leave', groupId });
+      }
+      try {
+        fetch('/api/calls/leave', {
+          method: 'POST',
+          keepalive: true,
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'RobloxChat',
+          },
+          body: JSON.stringify({ directPeerId, groupId }),
+        }).catch(() => {});
+      } catch {
+        // Ignore
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('beforeunload', () => handleBrowserCloseOnly());
+    window.addEventListener('pagehide', handleBrowserCloseOnly);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handleBrowserCloseOnly);
+      stopCallKeepAlive();
+    };
+  }, [sendRealtimeSignal, unlockRemoteAudio]);
 
   useEffect(() => {
     let closed = false;
@@ -1355,7 +1606,10 @@ export function ChatWorkspace({
     groupStreamRef.current = stream;
     voiceJoinedAtRef.current = Date.now();
     setGroupLocalStream(stream);
+    setGroupMuted(false);
+    setGroupVideoOff(!activeHasVideo);
     setJoinedGroupWithVideo(activeHasVideo);
+    setGroupCallFullscreen(activeHasVideo);
     setJoinedVoiceGroupId(groupId);
     sendRealtimeSignal({ type: 'voice:group-join', groupId, isVideo: activeHasVideo });
 
@@ -1369,6 +1623,75 @@ export function ChatWorkspace({
         }
       }
     }
+  }
+
+  function toggleGroupMute() {
+    if (!groupStreamRef.current) return;
+    const next = !groupMuted;
+    for (const track of groupStreamRef.current.getAudioTracks()) {
+      track.enabled = !next;
+    }
+    setGroupMuted(next);
+  }
+
+  async function toggleGroupVideo() {
+    const gid = joinedVoiceGroupRef.current;
+    if (!gid || !groupStreamRef.current) return;
+    const existingVidTracks = groupStreamRef.current.getVideoTracks();
+    if (existingVidTracks.length > 0) {
+      const nextOff = !groupVideoOff;
+      for (const track of existingVidTracks) {
+        track.enabled = !nextOff;
+      }
+      setGroupVideoOff(nextOff);
+      setJoinedGroupWithVideo(!nextOff);
+      sendRealtimeSignal({ type: 'voice:video-state', groupId: gid, hasVideo: !nextOff });
+      trackSupabasePresence();
+      return;
+    }
+
+    // Upgrade active audio-only group call with camera
+    try {
+      const camStream = await requestMediaStream({ audio: false, video: true });
+      const vidTrack = camStream.getVideoTracks()[0];
+      if (!vidTrack) return;
+      groupStreamRef.current.addTrack(vidTrack);
+      setGroupLocalStream(new MediaStream(groupStreamRef.current.getTracks()));
+      for (const pc of groupPeersRef.current.values()) {
+        pc.addTrack(vidTrack, groupStreamRef.current);
+      }
+      setGroupVideoOff(false);
+      setJoinedGroupWithVideo(true);
+      sendRealtimeSignal({ type: 'voice:video-state', groupId: gid, hasVideo: true });
+      trackSupabasePresence();
+    } catch (err: unknown) {
+      showToast(
+        'Kamera xətası',
+        err instanceof Error ? err.message : 'Kamera açıla bilmədi.',
+      );
+    }
+  }
+
+  function controlGroupCallParticipant(
+    groupId: string,
+    targetUserId: string,
+    action: 'mute' | 'video-off',
+  ) {
+    if (me.role !== 'admin') return;
+    apiFetch('/api/admin/calls/control', {
+      method: 'POST',
+      body: JSON.stringify({ targetUserId, action, kind: 'group', groupId }),
+    })
+      .then(() => {
+        const uname = usersMap.get(targetUserId)?.username || 'İstifadəçi';
+        showToast(
+          'Admin əməliyyatı',
+          action === 'mute'
+            ? `${uname} üçün mikrofon bağlandı.`
+            : `${uname} üçün kamera bağlandı.`,
+        );
+      })
+      .catch(() => {});
   }
 
   function kickUserFromGroupCall(groupId: string, targetUserId: string) {
@@ -1626,7 +1949,7 @@ export function ChatWorkspace({
       <audio ref={remoteAudioRef} autoPlay playsInline />
 
       {/* Top Navigation Bar (Strict 3-Zone Contract) */}
-      <header className="z-30 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white px-2.5 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
+      <header className="z-30 flex h-13 sm:h-16 shrink-0 items-center justify-between gap-1.5 sm:gap-4 border-b border-slate-200 bg-white px-2 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
         {/* Zone 1: Brand Title */}
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
           <button
@@ -1643,13 +1966,13 @@ export function ChatWorkspace({
             referrerPolicy="no-referrer"
             className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
           />
-          <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
+          <span className="font-display text-[13px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
             ROBLOX CHAT
           </span>
         </div>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+        <nav className="hidden md:flex mobile-compact-hide items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
           <button
             type="button"
             onClick={toggleQuickTheme}
@@ -1661,17 +1984,17 @@ export function ChatWorkspace({
         </nav>
 
         {/* Zone 3: Actions (Notifications + Profile + Admin İDARƏ + Logout) */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
           <button
             type="button"
             data-tour="profile-btn"
             onClick={() => setShowProfile(true)}
             aria-label="Profil"
             title="Profil"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 py-1.5 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+            className="inline-flex h-8 sm:h-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
           >
             <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-            <span className="hidden sm:inline">Profil</span>
+            <span className="hidden sm:inline mobile-compact-hide">Profil</span>
           </button>
           <div className="relative">
             <button
@@ -1694,7 +2017,7 @@ export function ChatWorkspace({
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                  className="fixed right-3 top-16 sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
+                  className="fixed right-3 top-14 sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
                 >
                   <div className="mb-2 flex items-center justify-between px-1">
                     <span className="text-xs font-bold">Bildirişlər</span>
@@ -1740,7 +2063,7 @@ export function ChatWorkspace({
                 setShowAdmin(true);
                 setAdminPendingCount(0);
               }}
-              className="relative inline-flex items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
+              className="relative inline-flex h-8 sm:h-auto items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
             >
               <Shield className="h-3.5 w-3.5" />
               İDARƏ
@@ -1757,27 +2080,41 @@ export function ChatWorkspace({
             onClick={handleLogout}
             title="Çıxış"
             aria-label="Çıxış"
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            className="inline-flex h-8 sm:h-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-2 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Çıxış</span>
+            <span className="hidden sm:inline mobile-compact-hide">Çıxış</span>
           </button>
         </div>
       </header>
+
+      {/* Live WebRTC Voice & Video Call Bar (docked cleanly below header) */}
+      <CallOverlay
+        call={callState}
+        localStream={localCallStream}
+        remoteStream={remoteCallStream}
+        audioBlocked={audioBlocked}
+        onUnlockAudio={unlockRemoteAudio}
+        onAccept={acceptIncomingCall}
+        onReject={rejectIncomingCall}
+        onHangup={hangupCall}
+        onToggleMute={toggleCallMute}
+        onToggleVideo={toggleCallVideo}
+      />
 
       {/* Main Workspace Split */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {mobileSidebarOpen && (
           <div
             onClick={() => setMobileSidebarOpen(false)}
-            className="fixed inset-x-0 top-14 bottom-0 z-10 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+            className="absolute inset-0 z-10 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
           />
         )}
         {/* Sidebar */}
         <aside
           className={`${
             mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } fixed top-14 bottom-0 left-0 z-20 flex w-[min(19rem,84vw)] lg:w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
+          } absolute inset-y-0 left-0 z-20 flex w-[min(19rem,84vw)] lg:w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
         >
           {/* Search */}
           <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
@@ -1945,11 +2282,10 @@ export function ChatWorkspace({
                   {isVerifiedAccount(me.username, me.id) && <VerifiedBadge />}
                 </div>
                 <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                  {me.activeMsgTheme === 'rainbow'
-                    ? 'Rainbow tema aktiv'
-                    : me.activeMsgTheme === 'gold'
-                      ? 'Live Qızılı aktiv'
-                      : 'Profil və ayarlar'}
+                  {(() => {
+                    const activeTheme = MSG_THEME_CATALOG.find((t) => t.id === me.activeMsgTheme);
+                    return activeTheme ? `${activeTheme.label} aktiv` : 'Profil və ayarlar';
+                  })()}
                 </div>
               </div>
             </button>
@@ -2032,7 +2368,7 @@ export function ChatWorkspace({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Phone className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Səsli zəng</span>
+                        <span className="hidden sm:inline mobile-compact-hide">Səsli zəng</span>
                       </motion.button>
                       <motion.button
                         whileHover={{ scale: 1.03 }}
@@ -2045,7 +2381,7 @@ export function ChatWorkspace({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Video className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Görüntülü</span>
+                        <span className="hidden sm:inline mobile-compact-hide">Görüntülü</span>
                       </motion.button>
                     </div>
                   </>
@@ -2093,7 +2429,7 @@ export function ChatWorkspace({
                             className="inline-flex items-center gap-1 sm:gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 whitespace-nowrap"
                           >
                             <Users className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline">Səsli otaq</span>
+                            <span className="hidden sm:inline mobile-compact-hide">Səsli otaq</span>
                             <span>({(groupVoiceRooms[activeGroup.id] || []).length})</span>
                           </motion.button>
                           <motion.button
@@ -2105,7 +2441,7 @@ export function ChatWorkspace({
                             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap"
                           >
                             <Video className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline">Görüntülü otaq</span>
+                            <span className="hidden sm:inline mobile-compact-hide">Görüntülü otaq</span>
                           </motion.button>
                         </>
                       )}
@@ -2114,52 +2450,113 @@ export function ChatWorkspace({
                 )}
               </div>
 
-              {/* Group Voice/Video Room Active Banner + Admin Kick Controls */}
+              {/* Group Voice/Video Room Active Banner + Controls + Admin Mute/Camera/Kick */}
               {activeGroup && (groupVoiceRooms[activeGroup.id] || []).length > 0 && (
-                <div className="border-b border-emerald-200 bg-emerald-50/80 px-5 py-2.5 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/30 space-y-2.5">
+                <div className="border-b border-emerald-200 bg-emerald-50/80 px-3 sm:px-5 py-2.5 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/30 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
                       <Volume2 className="h-4 w-4 shrink-0" />
-                      <span>Canlı otaq iştirakçıları:</span>
+                      <span>Canlı otaq ({(groupVoiceRooms[activeGroup.id] || []).length}):</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(groupVoiceRooms[activeGroup.id] || []).map((pid) => {
-                        const pu = usersMap.get(pid);
-                        const uname = pu?.username || 'İstifadəçi';
-                        const hasVid = (groupVideoUsers[activeGroup.id] || []).includes(pid);
-                        return (
-                          <div
-                            key={pid}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300/70 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:border-emerald-800/70 dark:bg-slate-900/80 dark:text-slate-100"
-                          >
-                            {hasVid && <Video className="h-3 w-3 text-blue-500" />}
-                            <span>{uname}</span>
-                            {isVerifiedAccount(uname, pid) && <VerifiedBadge />}
-                            {me.role === 'admin' && pid !== me.id && (
+
+                    {joinedVoiceGroupId === activeGroup.id && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setGroupCallFullscreen(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-blue-400/50 bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700"
+                        >
+                          <Maximize2 className="h-3 w-3" />
+                          Tam ekran
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleGroupMute}
+                          title={groupMuted ? 'Mikrofonu aç' : 'Səsi bağla'}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+                            groupMuted
+                              ? 'border-amber-500/50 bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                              : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {groupMuted ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleGroupVideo}
+                          title={groupVideoOff ? 'Kameranı aç' : 'Kameranı bağla'}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+                            groupVideoOff || !joinedGroupWithVideo
+                              ? 'border-amber-500/50 bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                              : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {groupVideoOff || !joinedGroupWithVideo ? (
+                            <VideoOff className="h-3 w-3" />
+                          ) : (
+                            <Video className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(groupVoiceRooms[activeGroup.id] || []).map((pid) => {
+                      const pu = usersMap.get(pid);
+                      const uname = pu?.username || 'İstifadəçi';
+                      const hasVid = (groupVideoUsers[activeGroup.id] || []).includes(pid);
+                      return (
+                        <div
+                          key={pid}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300/70 bg-white/85 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:border-emerald-800/70 dark:bg-slate-900/85 dark:text-slate-100"
+                        >
+                          {hasVid && <Video className="h-3 w-3 text-blue-500" />}
+                          <span>{uname}</span>
+                          {isVerifiedAccount(uname, pid) && <VerifiedBadge />}
+                          {me.role === 'admin' && pid !== me.id && (
+                            <div className="ml-1 inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => controlGroupCallParticipant(activeGroup.id, pid, 'mute')}
+                                title="Səsini bağla"
+                                className="inline-flex items-center rounded-md bg-amber-500/20 px-1.5 py-0.5 text-amber-800 hover:bg-amber-500/35 dark:text-amber-300"
+                              >
+                                <MicOff className="h-2.5 w-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => controlGroupCallParticipant(activeGroup.id, pid, 'video-off')}
+                                title="Kameranı bağla"
+                                className="inline-flex items-center rounded-md bg-blue-500/20 px-1.5 py-0.5 text-blue-700 hover:bg-blue-500/35 dark:text-blue-300"
+                              >
+                                <VideoOff className="h-2.5 w-2.5" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => kickUserFromGroupCall(activeGroup.id, pid)}
                                 title="Zəngdən at"
-                                className="ml-1 inline-flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-red-700"
+                                className="inline-flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-red-700"
                               >
                                 <PhoneOff className="h-2.5 w-2.5" />
                                 At
                               </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
-                  {/* Group Video Grid when joined with video or receiving video */}
+                  {/* Compact Group Video Preview Strip when minimized */}
                   {joinedVoiceGroupId === activeGroup.id &&
+                    !groupCallFullscreen &&
                     (joinedGroupWithVideo ||
                       Object.values(groupRemoteStreams).some(
                         (s) => s.getVideoTracks().length > 0,
                       )) && (
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-1">
-                        {groupLocalStream && joinedGroupWithVideo && (
+                        {groupLocalStream && joinedGroupWithVideo && !groupVideoOff && (
                           <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-950 border border-emerald-400/50">
                             <video
                               autoPlay
@@ -2168,6 +2565,7 @@ export function ChatWorkspace({
                               ref={(el) => {
                                 if (el && el.srcObject !== groupLocalStream) {
                                   el.srcObject = groupLocalStream;
+                                  el.play().catch(() => {});
                                 }
                               }}
                               className="h-full w-full object-cover"
@@ -2334,7 +2732,7 @@ export function ChatWorkspace({
                       className="inline-flex h-9 sm:h-10 shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3 sm:px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       <Send className="h-4 w-4" />
-                      <span className="hidden sm:inline">
+                      <span className="hidden sm:inline mobile-compact-hide">
                         {sendingText ? 'Göndərilir...' : 'Göndər'}
                       </span>
                     </motion.button>
@@ -2375,20 +2773,6 @@ export function ChatWorkspace({
           </motion.div>
         )}
       </AnimatePresence>
-
-      {/* Live WebRTC Voice & Video Call Overlay */}
-      <CallOverlay
-        call={callState}
-        localStream={localCallStream}
-        remoteStream={remoteCallStream}
-        audioBlocked={audioBlocked}
-        onUnlockAudio={unlockRemoteAudio}
-        onAccept={acceptIncomingCall}
-        onReject={rejectIncomingCall}
-        onHangup={hangupCall}
-        onToggleMute={toggleCallMute}
-        onToggleVideo={toggleCallVideo}
-      />
 
       {/* Profile & Settings Modal */}
       <AnimatePresence>
@@ -2456,6 +2840,233 @@ export function ChatWorkspace({
             }}
           />
         )}
+      </AnimatePresence>
+
+      {/* WhatsApp-Style Full-Screen Group Voice/Video Call Overlay */}
+      <AnimatePresence>
+        {joinedVoiceGroupId && groupCallFullscreen && (() => {
+          const joinedGrp = groups.find((g) => g.id === joinedVoiceGroupId);
+          const participantIds = groupVoiceRooms[joinedVoiceGroupId] || [me.id];
+          const allIds = participantIds.includes(me.id)
+            ? participantIds
+            : [me.id, ...participantIds];
+          return (
+            <motion.div
+              key="group-call-fullscreen"
+              initial={{ opacity: 0, scale: 0.98 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              onClick={unlockRemoteAudio}
+              className="fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-gradient-to-b from-[#0f242e] via-[#0b141a] to-[#070d11] text-white"
+            >
+              {/* Top Bar + Top-Right Minimize Button */}
+              <div className="flex items-center justify-between gap-3 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3 sm:px-6">
+                <div className="flex min-w-0 items-center gap-2.5 rounded-2xl border border-white/10 bg-black/35 px-3.5 py-1.5 backdrop-blur-md">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="truncate font-display text-xs sm:text-sm font-bold">
+                    {joinedGrp?.name || 'Qrup Zəngi'}
+                  </span>
+                  <span className="text-xs text-white/60">· {allIds.length} nəfər</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setGroupCallFullscreen(false);
+                  }}
+                  title="Pəncərəni kiçilt (zəng davam edəcək)"
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-white/20 bg-white/15 px-3 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md hover:bg-white/25"
+                >
+                  <Minimize2 className="h-4 w-4" />
+                  <span>Kiçilt</span>
+                </button>
+              </div>
+
+              {/* Participant Video / Avatar Grid */}
+              <div className="flex-1 overflow-y-auto px-4 py-2 sm:px-6">
+                <div
+                  className={`mx-auto grid h-full max-w-5xl gap-3 ${
+                    allIds.length <= 1
+                      ? 'grid-cols-1 max-w-lg'
+                      : allIds.length === 2
+                        ? 'grid-cols-1 sm:grid-cols-2'
+                        : 'grid-cols-2 lg:grid-cols-3'
+                  }`}
+                >
+                  {allIds.map((pid) => {
+                    const isSelf = pid === me.id;
+                    const pu = isSelf ? me : usersMap.get(pid);
+                    const uname = isSelf ? `${me.username} (Siz)` : pu?.username || 'İstifadəçi';
+                    const remoteStream = !isSelf ? groupRemoteStreams[pid] : undefined;
+                    const showLocalVid =
+                      isSelf &&
+                      groupLocalStream &&
+                      !groupVideoOff &&
+                      groupLocalStream.getVideoTracks().length > 0;
+                    const showRemoteVid =
+                      !isSelf &&
+                      remoteStream &&
+                      remoteStream.getVideoTracks().length > 0 &&
+                      (groupVideoUsers[joinedVoiceGroupId] || []).includes(pid);
+
+                    return (
+                      <div
+                        key={pid}
+                        className="relative flex min-h-[180px] items-center justify-center overflow-hidden rounded-3xl border border-white/15 bg-slate-900/90 shadow-xl"
+                      >
+                        {showLocalVid && (
+                          <video
+                            autoPlay
+                            muted
+                            playsInline
+                            ref={(el) => {
+                              if (el && el.srcObject !== groupLocalStream) {
+                                el.srcObject = groupLocalStream;
+                                el.play().catch(() => {});
+                              }
+                            }}
+                            className="h-full w-full object-cover"
+                          />
+                        )}
+                        {showRemoteVid && remoteStream && (
+                          <video
+                            autoPlay
+                            muted
+                            playsInline
+                            ref={(el) => {
+                              const vids = remoteStream.getVideoTracks();
+                              if (el && vids.length > 0) {
+                                const curId = (el.srcObject as MediaStream | null)?.getVideoTracks()[0]?.id;
+                                if (curId !== vids[0].id) {
+                                  el.srcObject = new MediaStream(vids);
+                                  el.play().catch(() => {});
+                                }
+                              }
+                            }}
+                            className="h-full w-full object-cover"
+                          />
+                        )}
+                        {!showLocalVid && !showRemoteVid && (
+                          <div className="flex flex-col items-center justify-center gap-3 p-4">
+                            <div className="scale-110">
+                              <Avatar src={pu?.avatarUrl} name={pu?.username || uname} size="xl" />
+                            </div>
+                            <span className="text-xs font-medium text-slate-400">
+                              Kamera bağlıdır
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1.5 rounded-xl bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur-md">
+                            <span className="truncate">{uname}</span>
+                            {isVerifiedAccount(pu?.username || '', pid) && <VerifiedBadge />}
+                          </div>
+
+                          {me.role === 'admin' && !isSelf && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  controlGroupCallParticipant(joinedVoiceGroupId, pid, 'mute');
+                                }}
+                                title="Səsini bağla"
+                                className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/85 text-slate-950 shadow hover:bg-amber-400"
+                              >
+                                <MicOff className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  controlGroupCallParticipant(joinedVoiceGroupId, pid, 'video-off');
+                                }}
+                                title="Kameranı bağla"
+                                className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-500/85 text-white shadow hover:bg-blue-400"
+                              >
+                                <VideoOff className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  kickUserFromGroupCall(joinedVoiceGroupId, pid);
+                                }}
+                                title="Zəngdən at"
+                                className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-600 text-white shadow hover:bg-red-700"
+                              >
+                                <PhoneOff className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bottom Controls Dock */}
+              <div className="flex justify-center px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+                <div className="flex items-center gap-5 rounded-3xl border border-white/15 bg-black/45 px-7 py-4 shadow-2xl backdrop-blur-xl">
+                  <motion.button
+                    whileTap={{ scale: 0.92 }}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleGroupVideo();
+                    }}
+                    title={groupVideoOff || !joinedGroupWithVideo ? 'Kameranı aç' : 'Kameranı bağla'}
+                    className={`flex h-13 w-13 items-center justify-center rounded-full transition-colors ${
+                      groupVideoOff || !joinedGroupWithVideo
+                        ? 'bg-white text-slate-900'
+                        : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                  >
+                    {groupVideoOff || !joinedGroupWithVideo ? (
+                      <VideoOff className="h-5 w-5" />
+                    ) : (
+                      <Video className="h-5 w-5" />
+                    )}
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: 0.92 }}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleGroupMute();
+                    }}
+                    title={groupMuted ? 'Mikrofonu aç' : 'Səsi bağla'}
+                    className={`flex h-13 w-13 items-center justify-center rounded-full transition-colors ${
+                      groupMuted
+                        ? 'bg-white text-slate-900'
+                        : 'bg-white/15 text-white hover:bg-white/25'
+                    }`}
+                  >
+                    {groupMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                  </motion.button>
+
+                  <motion.button
+                    whileTap={{ scale: 0.92 }}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      leaveGroupVoice();
+                    }}
+                    title="Otaqdan çıx"
+                    className="flex h-15 w-15 items-center justify-center rounded-full bg-red-600 text-white shadow-xl hover:bg-red-700"
+                  >
+                    <PhoneOff className="h-6 w-6" />
+                  </motion.button>
+                </div>
+              </div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Image Lightbox */}

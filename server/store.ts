@@ -1,3 +1,25 @@
+export type AllowedMsgTheme =
+  | 'none'
+  | 'rainbow'
+  | 'gold'
+  | 'neon'
+  | 'aurora'
+  | 'crimson'
+  | 'ocean'
+  | 'galaxy';
+
+export const LOCKED_MSG_THEME_IDS: AllowedMsgTheme[] = [
+  'rainbow',
+  'gold',
+  'neon',
+  'aurora',
+  'crimson',
+  'ocean',
+  'galaxy',
+];
+
+export const ALL_MSG_THEME_IDS: AllowedMsgTheme[] = ['none', ...LOCKED_MSG_THEME_IDS];
+
 export interface DbUser {
   id: string;
   username: string;
@@ -8,7 +30,7 @@ export interface DbUser {
   avatar_url: string | null;
   theme_mode: 'light' | 'dark';
   unlocked_themes: string;
-  active_msg_theme: 'none' | 'rainbow' | 'gold';
+  active_msg_theme: AllowedMsgTheme;
   first_login_completed: number;
   can_change_phone: number;
   created_at: number;
@@ -74,6 +96,13 @@ export interface RealtimeEmitter {
   kickFromCall?(
     authAdminUsername: string,
     targetUserId: string,
+    kind: 'direct' | 'group',
+    groupId?: string,
+  ): Promise<void> | void;
+  controlCallParticipant?(
+    authAdminUsername: string,
+    targetUserId: string,
+    action: 'mute' | 'unmute' | 'video-off' | 'video-on',
     kind: 'direct' | 'group',
     groupId?: string,
   ): Promise<void> | void;

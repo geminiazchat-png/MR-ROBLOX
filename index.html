@@ -2,8 +2,50 @@
 <html lang="az" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="HandheldFriendly" content="true" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#0B0F17" />
+    <script>
+      (function () {
+        function syncMobileScale() {
+          var doc = document.documentElement;
+          var isCoarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+          var hasHover = window.matchMedia && window.matchMedia('(hover: hover)').matches;
+          var iw = window.innerWidth || doc.clientWidth || 0;
+          var ih = window.innerHeight || doc.clientHeight || 0;
+          var sw = Math.min(window.screen.width || iw, window.screen.height || ih);
+          var portrait = ih > iw;
+
+          var scale = 1;
+          if (isCoarse && !hasHover && portrait) {
+            if (sw > 0 && sw <= 520 && iw > sw * 1.35) {
+              scale = Math.min(2.85, iw / sw);
+            } else if (
+              (window.devicePixelRatio || 1) === 1 &&
+              iw >= 600 &&
+              iw <= 860 &&
+              ih / iw > 1.75
+            ) {
+              scale = Math.min(2.5, iw / 360);
+            }
+          }
+
+          if (scale > 1.05) {
+            doc.style.fontSize = (16 * scale).toFixed(2) + 'px';
+            doc.setAttribute('data-mobile-scaled', '1');
+          } else {
+            doc.style.fontSize = '';
+            doc.removeAttribute('data-mobile-scaled');
+          }
+        }
+        syncMobileScale();
+        window.addEventListener('resize', syncMobileScale, { passive: true });
+        window.addEventListener('orientationchange', function () {
+          setTimeout(syncMobileScale, 120);
+        }, { passive: true });
+      })();
+    </script>
     <title>ROBLOX CHAT</title>
     <meta name="description" content="ROBLOX CHAT — Canlı mesajlaşma, səsli zənglər, kamera və qalereya paylaşımı, qrup söhbətləri və Roblox AI köməkçisi." />
     <meta property="og:title" content="ROBLOX CHAT" />

@@ -186,6 +186,27 @@ export function stripSpaces(value: string): string {
   return value.replace(/\s+/g, '');
 }
 
+export function formatPhoneMask(raw: string, prevValue = ''): string {
+  let input = raw;
+  if (
+    prevValue &&
+    input.length === prevValue.length - 1 &&
+    prevValue.endsWith('-') &&
+    !input.endsWith('-')
+  ) {
+    input = input.slice(0, -1);
+  }
+  const digits = input.replace(/\D/g, '').slice(0, 9);
+  if (digits.length === 0) return '';
+  if (digits.length < 2) return digits;
+  if (digits.length === 2) return `${digits}-`;
+  if (digits.length < 5) return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+  if (digits.length === 5) return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-`;
+  if (digits.length < 7) return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-${digits.slice(5)}`;
+  if (digits.length === 7) return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-${digits.slice(5, 7)}-`;
+  return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-${digits.slice(5, 7)}-${digits.slice(7, 9)}`;
+}
+
 export function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString('az-AZ', {
     hour: '2-digit',

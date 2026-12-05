@@ -75,9 +75,10 @@ export function SpotlightTour({
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
   // Decide whether tooltip goes below or above the highlighted box
+  const tooltipWidth = Math.min(320, Math.max(240, vw - 24));
   const placeBelow = box.top + box.height + 170 < vh;
   const tooltipTop = placeBelow ? box.top + box.height + 18 : Math.max(16, box.top - 155);
-  const tooltipLeft = Math.min(Math.max(16, box.left + box.width / 2 - 160), vw - 336);
+  const tooltipLeft = Math.max(12, Math.min(box.left + box.width / 2 - tooltipWidth / 2, vw - tooltipWidth - 12));
 
   return (
     <div className="fixed inset-0 z-[70] pointer-events-none">
@@ -126,8 +127,8 @@ export function SpotlightTour({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.94 }}
           transition={{ duration: 0.2 }}
-          className="fixed w-80 pointer-events-auto"
-          style={{ top: tooltipTop, left: tooltipLeft }}
+          className="fixed pointer-events-auto"
+          style={{ top: tooltipTop, left: tooltipLeft, width: tooltipWidth }}
         >
           {/* Animated Arrow pointing at the bright element */}
           <div className={`flex justify-center ${placeBelow ? 'mb-1.5' : 'order-2 mt-1.5'}`}>

@@ -2,6 +2,8 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import { encryptVaultPassword, hashPassword } from './crypto.ts';
 import {
+  ALL_MSG_THEME_IDS,
+  AllowedMsgTheme,
   ChatStore,
   DbUser,
   GroupRecord,
@@ -41,10 +43,9 @@ function normalizeUserRow(row: Record<string, unknown>): DbUser {
     avatar_url: row.avatar_url ? String(row.avatar_url) : null,
     theme_mode: row.theme_mode === 'light' ? 'light' : 'dark',
     unlocked_themes: String(row.unlocked_themes || '[]'),
-    active_msg_theme:
-      row.active_msg_theme === 'rainbow' || row.active_msg_theme === 'gold'
-        ? row.active_msg_theme
-        : 'none',
+    active_msg_theme: ALL_MSG_THEME_IDS.includes(row.active_msg_theme as AllowedMsgTheme)
+      ? (row.active_msg_theme as AllowedMsgTheme)
+      : 'none',
     first_login_completed: Number(row.first_login_completed || 0),
     can_change_phone: Number(row.can_change_phone || 0),
     created_at: Number(row.created_at || Date.now()),
@@ -101,6 +102,22 @@ export function createSupabaseRealtimeEmitter(supabase: SupabaseClient): Realtim
       } else {
         await httpBroadcast([targetUserId], {
           type: 'call:admin-kicked',
+          byAdmin: authAdminUsername,
+        });
+      }
+    },
+    controlCallParticipant: async (authAdminUsername, targetUserId, action, kind, groupId) => {
+      if (kind === 'group' && groupId) {
+        await httpBroadcast([targetUserId], {
+          type: 'voice:admin-control',
+          groupId,
+          action,
+          byAdmin: authAdminUsername,
+        });
+      } else {
+        await httpBroadcast([targetUserId], {
+          type: 'call:admin-control',
+          action,
           byAdmin: authAdminUsername,
         });
       }

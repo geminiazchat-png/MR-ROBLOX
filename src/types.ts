@@ -1,5 +1,76 @@
 export type ThemeMode = 'light' | 'dark';
-export type MsgTheme = 'none' | 'rainbow' | 'gold';
+export type LockedMsgTheme =
+  | 'rainbow'
+  | 'gold'
+  | 'neon'
+  | 'aurora'
+  | 'crimson'
+  | 'ocean'
+  | 'galaxy';
+export type MsgTheme = 'none' | LockedMsgTheme;
+
+export const LOCKED_MSG_THEMES: LockedMsgTheme[] = [
+  'rainbow',
+  'gold',
+  'neon',
+  'aurora',
+  'crimson',
+  'ocean',
+  'galaxy',
+];
+
+export const MSG_THEME_CATALOG: {
+  id: LockedMsgTheme;
+  label: string;
+  preview: string;
+  cssClass: string;
+  wrappedInner?: boolean;
+}[] = [
+  {
+    id: 'rainbow',
+    label: 'Rainbow',
+    preview: 'Daimi göy qurşağı',
+    cssClass: 'msg-theme-rainbow',
+    wrappedInner: true,
+  },
+  {
+    id: 'gold',
+    label: 'Live Qızılı',
+    preview: 'Canlı qızılı işıq',
+    cssClass: 'msg-theme-gold',
+  },
+  {
+    id: 'neon',
+    label: 'Canlı Neon',
+    preview: 'Elektrik neon parıltı',
+    cssClass: 'msg-theme-neon',
+    wrappedInner: true,
+  },
+  {
+    id: 'aurora',
+    label: 'Aurora İşığı',
+    preview: 'Şimal şəfəqi dalğası',
+    cssClass: 'msg-theme-aurora',
+  },
+  {
+    id: 'crimson',
+    label: 'Canlı Alov',
+    preview: 'İsti alov parıltısı',
+    cssClass: 'msg-theme-crimson',
+  },
+  {
+    id: 'ocean',
+    label: 'Canlı Okean',
+    preview: 'Akvamarin dalğa axını',
+    cssClass: 'msg-theme-ocean',
+  },
+  {
+    id: 'galaxy',
+    label: 'Canlı Kosmos',
+    preview: 'Ulduzlu bənövşəyi işıq',
+    cssClass: 'msg-theme-galaxy',
+  },
+];
 
 export interface UserMe {
   id: string;
@@ -8,7 +79,7 @@ export interface UserMe {
   role: 'admin' | 'user';
   avatarUrl: string | null;
   themeMode: ThemeMode;
-  unlockedThemes: ('rainbow' | 'gold')[];
+  unlockedThemes: LockedMsgTheme[];
   activeMsgTheme: MsgTheme;
   firstLoginCompleted: boolean;
   canChangePhone: boolean;
@@ -21,7 +92,7 @@ export interface PublicUser {
   role: 'admin' | 'user';
   avatarUrl: string | null;
   activeMsgTheme: MsgTheme;
-  unlockedThemes: ('rainbow' | 'gold')[];
+  unlockedThemes: LockedMsgTheme[];
 }
 
 export interface AdminUserRecord extends UserMe {

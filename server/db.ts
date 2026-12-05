@@ -169,7 +169,15 @@ export interface DbUser {
   avatar_url: string | null;
   theme_mode: 'light' | 'dark';
   unlocked_themes: string;
-  active_msg_theme: 'none' | 'rainbow' | 'gold';
+  active_msg_theme:
+    | 'none'
+    | 'rainbow'
+    | 'gold'
+    | 'neon'
+    | 'aurora'
+    | 'crimson'
+    | 'ocean'
+    | 'galaxy';
   first_login_completed: number;
   can_change_phone: number;
   created_at: number;
