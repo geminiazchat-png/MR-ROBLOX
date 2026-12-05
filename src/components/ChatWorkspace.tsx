@@ -59,7 +59,17 @@ interface ChatWorkspaceProps {
 }
 
 const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceServers: [
+    {
+      urls: [
+        'stun:stun.l.google.com:19302',
+        'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+        'stun:stun.cloudflare.com:3478',
+      ],
+    },
+  ],
+  iceCandidatePoolSize: 6,
 };
 
 function makeDmRoomKey(a: string, b: string) {
@@ -132,15 +142,26 @@ export function ChatWorkspace({
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const [localCallStream, setLocalCallStream] = useState<MediaStream | null>(null);
   const [remoteCallStream, setRemoteCallStream] = useState<MediaStream | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const iceRestartTimerRef = useRef<number | null>(null);
+  const hasRestartedIceRef = useRef(false);
   const pendingOfferRef = useRef<{
     fromUserId: string;
     offer: RTCSessionDescriptionInit;
     isVideo: boolean;
   } | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+
+  // Stable refs for parent callbacks and realtime handlers so the WS/Supabase
+  // effect never tears down or runs cleanupDirectCall() on re-renders.
+  const onMeChangeRef = useRef(onMeChange);
+  onMeChangeRef.current = onMeChange;
+  const onLoggedOutRef = useRef(onLoggedOut);
+  onLoggedOutRef.current = onLoggedOut;
 
   // Group Voice/Video Room state (mesh audio/video)
   const [groupVoiceRooms, setGroupVoiceRooms] = useState<Record<string, string[]>>({});
@@ -158,6 +179,8 @@ export function ChatWorkspace({
   joinedVoiceGroupRef.current = joinedVoiceGroupId;
   const groupStreamRef = useRef<MediaStream | null>(null);
   const groupPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const groupRemoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const groupPendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const groupAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
 
   const isRealtimeConnected = useCallback(() => {
@@ -249,7 +272,7 @@ export function ChatWorkspace({
         adminPendingRequestsCount: number;
       }>('/api/chat/bootstrap');
       setMe(data.me);
-      onMeChange(data.me);
+      onMeChangeRef.current(data.me);
       setUsers(data.users);
       setGroups(data.groups);
       setLastMessages(data.lastMessages);
@@ -267,7 +290,7 @@ export function ChatWorkspace({
     } catch {
       // Ignored
     }
-  }, [onMeChange]);
+  }, []);
 
   useEffect(() => {
     loadBootstrap();
@@ -295,19 +318,54 @@ export function ChatWorkspace({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeRoomKey, messagesByRoom]);
 
+  const unlockRemoteAudio = useCallback(() => {
+    const aud = remoteAudioRef.current;
+    if (aud) {
+      aud.muted = false;
+      aud.volume = 1;
+      if (aud.srcObject) {
+        aud
+          .play()
+          .then(() => setAudioBlocked(false))
+          .catch(() => setAudioBlocked(true));
+      } else {
+        setAudioBlocked(false);
+      }
+    }
+    for (const ga of groupAudiosRef.current.values()) {
+      ga.muted = false;
+      ga.volume = 1;
+      if (ga.srcObject) {
+        ga.play().catch(() => {});
+      }
+    }
+  }, []);
+
   // --- CLEANUP DIRECT CALL ---
   const cleanupDirectCall = useCallback(() => {
+    if (iceRestartTimerRef.current) {
+      window.clearTimeout(iceRestartTimerRef.current);
+      iceRestartTimerRef.current = null;
+    }
+    hasRestartedIceRef.current = false;
     if (pcRef.current) {
-      pcRef.current.close();
+      const closingPc = pcRef.current;
       pcRef.current = null;
+      closingPc.onicecandidate = null;
+      closingPc.ontrack = null;
+      closingPc.onconnectionstatechange = null;
+      closingPc.close();
     }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
     }
+    remoteStreamRef.current = null;
     if (remoteAudioRef.current) {
+      remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
     }
+    setAudioBlocked(false);
     setLocalCallStream(null);
     setRemoteCallStream(null);
     pendingOfferRef.current = null;
@@ -318,39 +376,100 @@ export function ChatWorkspace({
   const createPeerConnection = useCallback(
     (targetUserId: string) => {
       const pc = new RTCPeerConnection(RTC_CONFIG);
+      const assembledRemote = new MediaStream();
+      remoteStreamRef.current = assembledRemote;
+      hasRestartedIceRef.current = false;
+
+      const syncRemoteMedia = () => {
+        if (pcRef.current !== pc) return;
+        const tracks = assembledRemote.getTracks();
+        setRemoteCallStream(new MediaStream(tracks));
+        const audioTracks = assembledRemote.getAudioTracks();
+        if (remoteAudioRef.current && audioTracks.length > 0) {
+          const aud = remoteAudioRef.current;
+          aud.srcObject = new MediaStream(audioTracks);
+          aud.muted = false;
+          aud.volume = 1;
+          aud
+            .play()
+            .then(() => setAudioBlocked(false))
+            .catch(() => setAudioBlocked(true));
+        }
+      };
+
       pc.onicecandidate = (ev) => {
+        if (pcRef.current !== pc) return;
         if (ev.candidate) {
           sendRealtimeSignal({
             type: 'call:ice',
             targetUserId,
-            candidate: ev.candidate,
+            candidate: ev.candidate.toJSON(),
           });
         }
       };
+
       pc.ontrack = (ev) => {
-        const stream = ev.streams[0];
-        if (!stream) return;
-        setRemoteCallStream(stream);
-        if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = stream;
-          remoteAudioRef.current.muted = false;
-          remoteAudioRef.current.volume = 1;
-          remoteAudioRef.current.play().catch(() => {});
+        if (pcRef.current !== pc) return;
+        if (ev.track && !assembledRemote.getTracks().some((t) => t.id === ev.track.id)) {
+          assembledRemote.addTrack(ev.track);
         }
+        for (const s of ev.streams || []) {
+          for (const tr of s.getTracks()) {
+            if (!assembledRemote.getTracks().some((t) => t.id === tr.id)) {
+              assembledRemote.addTrack(tr);
+            }
+          }
+        }
+        ev.track.onunmute = () => syncRemoteMedia();
+        syncRemoteMedia();
       };
+
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
+        if (pcRef.current !== pc) return;
+        const state = pc.connectionState;
+        if (state === 'connected') {
+          if (iceRestartTimerRef.current) {
+            window.clearTimeout(iceRestartTimerRef.current);
+            iceRestartTimerRef.current = null;
+          }
+          hasRestartedIceRef.current = false;
           setCallState((prev) =>
             prev ? { ...prev, status: 'connected', connectedAt: prev.connectedAt || Date.now() } : prev,
           );
-        } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          cleanupDirectCall();
+          syncRemoteMedia();
+        } else if (state === 'disconnected' || state === 'failed') {
+          if (!hasRestartedIceRef.current && pc.signalingState === 'stable') {
+            hasRestartedIceRef.current = true;
+            try {
+              pc.restartIce();
+            } catch {
+              // Ignore if unsupported
+            }
+          }
+          if (!iceRestartTimerRef.current) {
+            iceRestartTimerRef.current = window.setTimeout(() => {
+              iceRestartTimerRef.current = null;
+              if (
+                pcRef.current === pc &&
+                (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')
+              ) {
+                sendRealtimeSignal({
+                  type: 'call:end',
+                  targetUserId,
+                  reason: 'Bağlantı kəsildi',
+                });
+                cleanupDirectCall();
+                showToast('Zəng kəsildi', 'Şəbəkə bağlantısı qurula bilmədi.');
+              }
+            }, 4500);
+          }
         }
       };
+
       pcRef.current = pc;
       return pc;
     },
-    [cleanupDirectCall, sendRealtimeSignal],
+    [cleanupDirectCall, sendRealtimeSignal, showToast],
   );
 
   // --- CLEANUP GROUP VOICE/VIDEO ROOM ---
@@ -362,6 +481,8 @@ export function ChatWorkspace({
     voiceJoinedAtRef.current = null;
     for (const pc of groupPeersRef.current.values()) pc.close();
     groupPeersRef.current.clear();
+    groupRemoteStreamsRef.current.clear();
+    groupPendingIceRef.current.clear();
     for (const aud of groupAudiosRef.current.values()) {
       aud.srcObject = null;
       aud.remove();
@@ -383,6 +504,9 @@ export function ChatWorkspace({
       if (existing) return existing;
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
+      const assembled = new MediaStream();
+      groupRemoteStreamsRef.current.set(peerId, assembled);
+
       if (groupStreamRef.current) {
         for (const track of groupStreamRef.current.getTracks()) {
           pc.addTrack(track, groupStreamRef.current);
@@ -394,25 +518,43 @@ export function ChatWorkspace({
             type: 'voice:group-signal',
             groupId,
             targetUserId: peerId,
-            signal: { candidate: ev.candidate },
+            signal: { candidate: ev.candidate.toJSON() },
           });
         }
       };
       pc.ontrack = (ev) => {
-        const stream = ev.streams[0];
-        if (!stream) return;
-        setGroupRemoteStreams((prev) => ({ ...prev, [peerId]: stream }));
-        let audio = groupAudiosRef.current.get(peerId);
-        if (!audio) {
-          audio = document.createElement('audio');
-          audio.autoplay = true;
-          audio.setAttribute('playsinline', 'true');
-          groupAudiosRef.current.set(peerId, audio);
+        if (ev.track && !assembled.getTracks().some((t) => t.id === ev.track.id)) {
+          assembled.addTrack(ev.track);
         }
-        audio.srcObject = stream;
-        audio.muted = false;
-        audio.volume = 1;
-        audio.play().catch(() => {});
+        for (const s of ev.streams || []) {
+          for (const tr of s.getTracks()) {
+            if (!assembled.getTracks().some((t) => t.id === tr.id)) {
+              assembled.addTrack(tr);
+            }
+          }
+        }
+        const syncGroupPeerMedia = () => {
+          setGroupRemoteStreams((prev) => ({
+            ...prev,
+            [peerId]: new MediaStream(assembled.getTracks()),
+          }));
+          const audioTracks = assembled.getAudioTracks();
+          if (audioTracks.length > 0) {
+            let audio = groupAudiosRef.current.get(peerId);
+            if (!audio) {
+              audio = document.createElement('audio');
+              audio.autoplay = true;
+              audio.setAttribute('playsinline', 'true');
+              groupAudiosRef.current.set(peerId, audio);
+            }
+            audio.srcObject = new MediaStream(audioTracks);
+            audio.muted = false;
+            audio.volume = 1;
+            audio.play().catch(() => {});
+          }
+        };
+        ev.track.onunmute = syncGroupPeerMedia;
+        syncGroupPeerMedia();
       };
       groupPeersRef.current.set(peerId, pc);
 
@@ -420,11 +562,13 @@ export function ChatWorkspace({
         pc.createOffer()
           .then((offer) => pc.setLocalDescription(offer))
           .then(() => {
+            const desc = pc.localDescription;
+            if (!desc) return;
             sendRealtimeSignal({
               type: 'voice:group-signal',
               groupId,
               targetUserId: peerId,
-              signal: { sdp: pc.localDescription },
+              signal: { sdp: { type: desc.type, sdp: desc.sdp } },
             });
           })
           .catch(() => {});
@@ -499,7 +643,7 @@ export function ChatWorkspace({
         }));
       } else if (data.type === 'me:updated') {
         setMe(data.user);
-        onMeChange(data.user);
+        onMeChangeRef.current(data.user);
       } else if (data.type === 'admin:phone-request') {
         setAdminPendingCount((c) => c + 1);
         if (data.notification) {
@@ -510,7 +654,7 @@ export function ChatWorkspace({
         setPendingPhoneRequest(false);
         if (data.user) {
           setMe(data.user);
-          onMeChange(data.user);
+          onMeChangeRef.current(data.user);
         }
         if (data.notification) {
           setNotifications((prev) => [data.notification, ...prev]);
@@ -518,10 +662,13 @@ export function ChatWorkspace({
         }
       } else if (data.type === 'auth:kicked') {
         sessionStorage.removeItem('rc_tab_alive');
-        onLoggedOut();
+        onLoggedOutRef.current();
       } else if (data.type === 'call:offer') {
         if (data.targetUserId && data.targetUserId !== myId) return;
-        if (callStateRef.current) {
+        const activeCall = callStateRef.current;
+        const isSameCallerRetry =
+          activeCall?.status === 'incoming' && activeCall.peer.id === data.fromUserId;
+        if (activeCall && !isSameCallerRetry) {
           sendRealtimeSignal({
             type: 'call:reject',
             targetUserId: data.fromUserId,
@@ -529,16 +676,28 @@ export function ChatWorkspace({
           });
           return;
         }
+        const peerUser: PublicUser =
+          data.fromUser ||
+          usersRef.current.find((u) => u.id === data.fromUserId) || {
+            id: data.fromUserId,
+            username: 'İstifadəçi',
+            role: 'user',
+            avatarUrl: '',
+            unlockedThemes: [],
+            activeMsgTheme: 'none',
+          };
         const isVideo = Boolean(data.isVideo);
         pendingOfferRef.current = {
           fromUserId: data.fromUserId,
           offer: data.offer,
           isVideo,
         };
-        pendingIceRef.current = [];
+        if (!isSameCallerRetry) {
+          pendingIceRef.current = [];
+        }
         setCallState({
           status: 'incoming',
-          peer: data.fromUser,
+          peer: peerUser,
           isVideo,
           muted: false,
           videoOff: false,
@@ -546,18 +705,40 @@ export function ChatWorkspace({
         });
       } else if (data.type === 'call:answer') {
         if (data.targetUserId && data.targetUserId !== myId) return;
+        if (
+          callStateRef.current &&
+          data.fromUserId &&
+          data.fromUserId !== callStateRef.current.peer.id
+        ) {
+          return;
+        }
         if (pcRef.current && data.answer) {
-          await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
-          for (const c of pendingIceRef.current) {
-            await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+          if (pcRef.current.signalingState === 'have-local-offer') {
+            await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
+            for (const c of pendingIceRef.current) {
+              await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+            }
+            pendingIceRef.current = [];
           }
-          pendingIceRef.current = [];
           setCallState((prev) =>
-            prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : prev,
+            prev ? { ...prev, status: 'connected', connectedAt: prev.connectedAt || Date.now() } : prev,
           );
+          if (remoteAudioRef.current?.srcObject) {
+            remoteAudioRef.current
+              .play()
+              .then(() => setAudioBlocked(false))
+              .catch(() => setAudioBlocked(true));
+          }
         }
       } else if (data.type === 'call:ice') {
         if (data.targetUserId && data.targetUserId !== myId) return;
+        if (
+          callStateRef.current &&
+          data.fromUserId &&
+          data.fromUserId !== callStateRef.current.peer.id
+        ) {
+          return;
+        }
         if (data.candidate) {
           if (pcRef.current && pcRef.current.remoteDescription) {
             await pcRef.current
@@ -583,6 +764,14 @@ export function ChatWorkspace({
         );
       } else if (data.type === 'call:reject' || data.type === 'call:end') {
         if (data.targetUserId && data.targetUserId !== myId) return;
+        if (
+          callStateRef.current &&
+          data.fromUserId &&
+          data.fromUserId !== callStateRef.current.peer.id
+        ) {
+          return;
+        }
+        if (!callStateRef.current) return;
         cleanupDirectCall();
         if (data.type === 'call:reject') {
           showToast('Zəng cavabsız qaldı', data.reason || 'Qarşı tərəf zəngi rədd etdi.');
@@ -607,6 +796,8 @@ export function ChatWorkspace({
             if (!pIds.includes(peerId)) {
               pc.close();
               groupPeersRef.current.delete(peerId);
+              groupRemoteStreamsRef.current.delete(peerId);
+              groupPendingIceRef.current.delete(peerId);
               const aud = groupAudiosRef.current.get(peerId);
               if (aud) {
                 aud.srcObject = null;
@@ -650,18 +841,30 @@ export function ChatWorkspace({
         const pc = getOrCreateGroupPeer(data.groupId, data.fromUserId, false);
         if (data.signal?.sdp) {
           await pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp));
+          const queued = groupPendingIceRef.current.get(data.fromUserId) || [];
+          groupPendingIceRef.current.delete(data.fromUserId);
+          for (const c of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+          }
           if (data.signal.sdp.type === 'offer') {
             const ans = await pc.createAnswer();
             await pc.setLocalDescription(ans);
+            const desc = pc.localDescription;
             sendRealtimeSignal({
               type: 'voice:group-signal',
               groupId: data.groupId,
               targetUserId: data.fromUserId,
-              signal: { sdp: pc.localDescription },
+              signal: { sdp: desc ? { type: desc.type, sdp: desc.sdp } : { type: ans.type, sdp: ans.sdp } },
             });
           }
         } else if (data.signal?.candidate) {
-          await pc.addIceCandidate(new RTCIceCandidate(data.signal.candidate)).catch(() => {});
+          if (pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(data.signal.candidate)).catch(() => {});
+          } else {
+            const list = groupPendingIceRef.current.get(data.fromUserId) || [];
+            list.push(data.signal.candidate);
+            groupPendingIceRef.current.set(data.fromUserId, list);
+          }
         }
       }
     },
@@ -669,12 +872,21 @@ export function ChatWorkspace({
       cleanupDirectCall,
       getOrCreateGroupPeer,
       leaveGroupVoice,
-      onLoggedOut,
-      onMeChange,
       sendRealtimeSignal,
       showToast,
     ],
   );
+
+  const handleRealtimeEventRef = useRef(handleRealtimeEvent);
+  handleRealtimeEventRef.current = handleRealtimeEvent;
+  const cleanupDirectCallRef = useRef(cleanupDirectCall);
+  cleanupDirectCallRef.current = cleanupDirectCall;
+  const leaveGroupVoiceRef = useRef(leaveGroupVoice);
+  leaveGroupVoiceRef.current = leaveGroupVoice;
+  const getOrCreateGroupPeerRef = useRef(getOrCreateGroupPeer);
+  getOrCreateGroupPeerRef.current = getOrCreateGroupPeer;
+  const trackSupabasePresenceRef = useRef(trackSupabasePresence);
+  trackSupabasePresenceRef.current = trackSupabasePresence;
 
   // Sync Supabase Presence whenever local voice/call state changes
   useEffect(() => {
@@ -695,7 +907,7 @@ export function ChatWorkspace({
       ws.onmessage = async (ev) => {
         try {
           const data = JSON.parse(ev.data);
-          await handleRealtimeEvent(data);
+          await handleRealtimeEventRef.current(data);
         } catch {
           // Ignore invalid WS messages
         }
@@ -703,7 +915,7 @@ export function ChatWorkspace({
 
       ws.onclose = () => {
         if (!closed) {
-          reconnectTimer = window.setTimeout(connectWebSocket, 2200);
+          reconnectTimer = window.setTimeout(connectWebSocket, 1800);
         }
       };
     }
@@ -732,12 +944,12 @@ export function ChatWorkspace({
               return;
             }
             if (payload.event) {
-              handleRealtimeEvent(payload.event).catch(() => {});
+              handleRealtimeEventRef.current(payload.event).catch(() => {});
             }
           })
           .on('broadcast', { event: 'rc_signal' }, ({ payload }) => {
             if (payload) {
-              handleRealtimeEvent(payload).catch(() => {});
+              handleRealtimeEventRef.current(payload).catch(() => {});
             }
           })
           .on('presence', { event: 'sync' }, () => {
@@ -847,6 +1059,8 @@ export function ChatWorkspace({
                 if (!pIds.includes(peerId)) {
                   pc.close();
                   groupPeersRef.current.delete(peerId);
+                  groupRemoteStreamsRef.current.delete(peerId);
+                  groupPendingIceRef.current.delete(peerId);
                   const aud = groupAudiosRef.current.get(peerId);
                   if (aud) {
                     aud.srcObject = null;
@@ -866,7 +1080,7 @@ export function ChatWorkspace({
                   !groupPeersRef.current.has(peerId) &&
                   meRef.current.id < peerId
                 ) {
-                  getOrCreateGroupPeer(myGid, peerId, true);
+                  getOrCreateGroupPeerRef.current(myGid, peerId, true);
                 }
               }
             }
@@ -874,7 +1088,7 @@ export function ChatWorkspace({
           .subscribe((status) => {
             if (status === 'SUBSCRIBED') {
               supaConnectedRef.current = true;
-              trackSupabasePresence();
+              trackSupabasePresenceRef.current();
             } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED') {
               supaConnectedRef.current = false;
             }
@@ -899,51 +1113,94 @@ export function ChatWorkspace({
         activeSupaChannel.unsubscribe();
         supaChannelRef.current = null;
       }
-      cleanupDirectCall();
-      leaveGroupVoice();
+      cleanupDirectCallRef.current();
+      leaveGroupVoiceRef.current();
     };
-  }, [cleanupDirectCall, getOrCreateGroupPeer, handleRealtimeEvent, leaveGroupVoice, trackSupabasePresence]);
+  }, []);
 
   // --- DIRECT CALL ACTIONS (VOICE & VIDEO) ---
+  async function waitForRealtimeConnection(timeoutMs = 2000): Promise<boolean> {
+    if (isRealtimeConnected()) return true;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => window.setTimeout(r, 120));
+      if (isRealtimeConnected()) return true;
+    }
+    return isRealtimeConnected();
+  }
+
   async function startDirectCall(targetUser: PublicUser, isVideo = false) {
-    if (callState) return;
+    if (callState || callStateRef.current) return;
+    unlockRemoteAudio();
+
     let stream: MediaStream;
     try {
       stream = await requestMediaStream({ audio: true, video: isVideo });
-    } catch (err: unknown) {
-      showToast(
-        isVideo ? 'Kamera / Mikrofon xətası' : 'Mikrofon xətası',
-        err instanceof Error ? err.message : 'Zəng üçün cihaza qoşulmaq mümkün olmadı.',
-      );
-      return;
+    } catch (firstErr: unknown) {
+      if (isVideo) {
+        try {
+          stream = await requestMediaStream({ audio: true, video: false });
+        } catch (audioErr: unknown) {
+          showToast(
+            'Mikrofon xətası',
+            audioErr instanceof Error
+              ? audioErr.message
+              : 'Zəng üçün mikrofona qoşulmaq mümkün olmadı.',
+          );
+          return;
+        }
+      } else {
+        showToast(
+          'Mikrofon xətası',
+          firstErr instanceof Error
+            ? firstErr.message
+            : 'Zəng üçün cihaza qoşulmaq mümkün olmadı.',
+        );
+        return;
+      }
     }
 
     try {
+      const ready = await waitForRealtimeConnection(2000);
+      if (!ready) {
+        stream.getTracks().forEach((t) => t.stop());
+        showToast('Bağlantı gözlənilir', 'Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
+        return;
+      }
+
+      const hasLocalVideo = stream.getVideoTracks().length > 0;
       localStreamRef.current = stream;
       setLocalCallStream(stream);
-      setCallState({
+      const nextSession: ActiveCallSession = {
         status: 'outgoing',
         peer: targetUser,
         isVideo,
         muted: false,
-        videoOff: false,
+        videoOff: isVideo && !hasLocalVideo,
         connectedAt: null,
-      });
+      };
+      callStateRef.current = nextSession;
+      setCallState(nextSession);
 
       const pc = createPeerConnection(targetUser.id);
       for (const track of stream.getTracks()) {
         pc.addTrack(track, stream);
       }
+      if (isVideo && !hasLocalVideo) {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+      }
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      if (isRealtimeConnected()) {
-        sendRealtimeSignal({
-          type: 'call:offer',
-          targetUserId: targetUser.id,
-          isVideo,
-          offer: pc.localDescription,
-        });
-      } else {
+      const localDesc = pc.localDescription;
+      const sent = sendRealtimeSignal({
+        type: 'call:offer',
+        targetUserId: targetUser.id,
+        isVideo,
+        offer: localDesc
+          ? { type: localDesc.type, sdp: localDesc.sdp }
+          : { type: offer.type, sdp: offer.sdp },
+      });
+      if (!sent) {
         throw new Error('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
       }
     } catch (err: unknown) {
@@ -957,8 +1214,9 @@ export function ChatWorkspace({
 
   async function acceptIncomingCall() {
     const pending = pendingOfferRef.current;
-    const current = callState;
+    const current = callStateRef.current || callState;
     if (!pending || !current) return;
+    unlockRemoteAudio();
 
     let stream: MediaStream;
     try {
@@ -1000,18 +1258,23 @@ export function ChatWorkspace({
       pendingIceRef.current = [];
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      const localDesc = pc.localDescription;
       sendRealtimeSignal({
         type: 'call:answer',
         targetUserId: pending.fromUserId,
         isVideo: pending.isVideo,
-        answer: pc.localDescription,
+        answer: localDesc
+          ? { type: localDesc.type, sdp: localDesc.sdp }
+          : { type: answer.type, sdp: answer.sdp },
       });
-      setCallState({
+      const connectedSession: ActiveCallSession = {
         ...current,
         status: 'connected',
         videoOff: stream.getVideoTracks().length === 0,
         connectedAt: Date.now(),
-      });
+      };
+      callStateRef.current = connectedSession;
+      setCallState(connectedSession);
     } catch (err: unknown) {
       rejectIncomingCall();
       showToast(
@@ -1022,7 +1285,7 @@ export function ChatWorkspace({
   }
 
   function rejectIncomingCall() {
-    const targetId = pendingOfferRef.current?.fromUserId || callState?.peer.id;
+    const targetId = pendingOfferRef.current?.fromUserId || callStateRef.current?.peer.id;
     if (targetId) {
       sendRealtimeSignal({ type: 'call:reject', targetUserId: targetId, reason: 'Rədd edildi' });
     }
@@ -1030,7 +1293,7 @@ export function ChatWorkspace({
   }
 
   function hangupCall() {
-    const targetId = callState?.peer.id;
+    const targetId = callStateRef.current?.peer.id;
     if (targetId) {
       sendRealtimeSignal({ type: 'call:end', targetUserId: targetId });
     }
@@ -1063,24 +1326,38 @@ export function ChatWorkspace({
       return;
     }
     if (joinedVoiceGroupId) leaveGroupVoice();
+    unlockRemoteAudio();
 
     let stream: MediaStream;
     try {
       stream = await requestMediaStream({ audio: true, video: withVideo });
     } catch (err: unknown) {
-      showToast(
-        withVideo ? 'Kamera / Mikrofon xətası' : 'Mikrofon xətası',
-        err instanceof Error ? err.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
-      );
-      return;
+      if (withVideo) {
+        try {
+          stream = await requestMediaStream({ audio: true, video: false });
+        } catch (audioErr: unknown) {
+          showToast(
+            'Mikrofon xətası',
+            audioErr instanceof Error ? audioErr.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
+          );
+          return;
+        }
+      } else {
+        showToast(
+          'Mikrofon xətası',
+          err instanceof Error ? err.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
+        );
+        return;
+      }
     }
 
+    const activeHasVideo = stream.getVideoTracks().length > 0;
     groupStreamRef.current = stream;
     voiceJoinedAtRef.current = Date.now();
     setGroupLocalStream(stream);
-    setJoinedGroupWithVideo(withVideo);
+    setJoinedGroupWithVideo(activeHasVideo);
     setJoinedVoiceGroupId(groupId);
-    sendRealtimeSignal({ type: 'voice:group-join', groupId, isVideo: withVideo });
+    sendRealtimeSignal({ type: 'voice:group-join', groupId, isVideo: activeHasVideo });
 
     if (realtimeModeRef.current === 'supabase') {
       const existingPeers = (groupVoiceRoomsRef.current[groupId] || []).filter(
@@ -1344,18 +1621,18 @@ export function ChatWorkspace({
   const activeMessages = activeRoomKey ? messagesByRoom[activeRoomKey] || [] : [];
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
-      {/* Hidden audio element for 1-on-1 WebRTC voice call */}
-      <audio ref={remoteAudioRef} autoPlay />
+    <div className="flex h-dvh max-h-dvh w-full max-w-full flex-col overflow-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+      {/* Hidden audio element for 1-on-1 WebRTC voice/video call */}
+      <audio ref={remoteAudioRef} autoPlay playsInline />
 
       {/* Top Navigation Bar (Strict 3-Zone Contract) */}
-      <header className="z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
+      <header className="z-30 flex h-14 sm:h-16 shrink-0 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white px-2.5 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
         {/* Zone 1: Brand Title */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
           <button
             type="button"
             onClick={() => setMobileSidebarOpen((v) => !v)}
-            className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800"
+            className="rounded-xl p-1.5 sm:p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
             aria-label="Menyu"
           >
             <Menu className="h-5 w-5" />
@@ -1364,9 +1641,9 @@ export function ChatWorkspace({
             src={ASSETS.logo}
             alt="ROBLOX CHAT"
             referrerPolicy="no-referrer"
-            className="h-9 w-9 rounded-xl object-cover"
+            className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
           />
-          <span className="font-display text-lg font-extrabold tracking-tight whitespace-nowrap">
+          <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
             ROBLOX CHAT
           </span>
         </div>
@@ -1384,22 +1661,24 @@ export function ChatWorkspace({
         </nav>
 
         {/* Zone 3: Actions (Notifications + Profile + Admin İDARƏ + Logout) */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <button
             type="button"
             data-tour="profile-btn"
             onClick={() => setShowProfile(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+            aria-label="Profil"
+            title="Profil"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 py-1.5 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
           >
             <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-            <span>Profil</span>
+            <span className="hidden sm:inline">Profil</span>
           </button>
           <div className="relative">
             <button
               type="button"
               onClick={markNotifsRead}
               aria-label="Bildirişlər"
-              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               <Bell className="h-4 w-4" />
               {unreadNotifCount > 0 && (
@@ -1415,7 +1694,7 @@ export function ChatWorkspace({
                   initial={{ opacity: 0, y: 8, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                  className="absolute right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26]"
+                  className="fixed right-3 top-16 sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
                 >
                   <div className="mb-2 flex items-center justify-between px-1">
                     <span className="text-xs font-bold">Bildirişlər</span>
@@ -1427,7 +1706,7 @@ export function ChatWorkspace({
                       Bağla
                     </button>
                   </div>
-                  <div className="max-h-72 space-y-2 overflow-y-auto">
+                  <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
                     {notifications.length === 0 ? (
                       <div className="py-6 text-center text-xs text-slate-400">
                         Yeni bildiriş yoxdur
@@ -1461,7 +1740,7 @@ export function ChatWorkspace({
                 setShowAdmin(true);
                 setAdminPendingCount(0);
               }}
-              className="relative inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
+              className="relative inline-flex items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
             >
               <Shield className="h-3.5 w-3.5" />
               İDARƏ
@@ -1477,7 +1756,8 @@ export function ChatWorkspace({
             type="button"
             onClick={handleLogout}
             title="Çıxış"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            aria-label="Çıxış"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-2 py-1.5 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Çıxış</span>
@@ -1486,12 +1766,18 @@ export function ChatWorkspace({
       </header>
 
       {/* Main Workspace Split */}
-      <div className="relative flex flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {mobileSidebarOpen && (
+          <div
+            onClick={() => setMobileSidebarOpen(false)}
+            className="fixed inset-x-0 top-14 bottom-0 z-10 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+          />
+        )}
         {/* Sidebar */}
         <aside
           className={`${
             mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } fixed inset-y-16 left-0 z-20 flex w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
+          } fixed top-14 bottom-0 left-0 z-20 flex w-[min(19rem,84vw)] lg:w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
         >
           {/* Search */}
           <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
@@ -1502,12 +1788,12 @@ export function ChatWorkspace({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="İstifadəçi və ya qrup axtar..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-xs outline-none focus:border-blue-600 dark:border-slate-700/80 dark:bg-slate-900"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-base sm:text-xs outline-none focus:border-blue-600 dark:border-slate-700/80 dark:bg-slate-900"
               />
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-5">
+          <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-5">
             {/* Groups */}
             <div>
               <div className="mb-1.5 flex items-center justify-between px-2">
@@ -1679,7 +1965,7 @@ export function ChatWorkspace({
         </aside>
 
         {/* Main Stage */}
-        <main className="flex min-w-0 flex-1 flex-col bg-[#F6F7FB] dark:bg-[#0B0F17]">
+        <main className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden bg-[#F6F7FB] dark:bg-[#0B0F17]">
           {!activeTarget ? (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center">
               <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-[#131A26]">
@@ -1705,12 +1991,12 @@ export function ChatWorkspace({
               </div>
             </div>
           ) : (
-            <div className="flex h-full flex-col">
+            <div className="flex h-full min-h-0 min-w-0 flex-col">
               {/* Chat Header */}
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3.5 dark:border-slate-800 dark:bg-[#131A26]">
+              <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5 sm:py-3.5 dark:border-slate-800 dark:bg-[#131A26]">
                 {activeTarget.kind === 'dm' && activeDmUser && (
                   <>
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                       <Avatar
                         src={activeDmUser.avatarUrl}
                         name={activeDmUser.username}
@@ -1724,7 +2010,7 @@ export function ChatWorkspace({
                             <VerifiedBadge />
                           )}
                         </h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                        <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                           {activeRoomKey && typingByRoom[activeRoomKey]
                             ? `${typingByRoom[activeRoomKey]} yazır...`
                             : onlineIds.includes(activeDmUser.id)
@@ -1734,17 +2020,19 @@ export function ChatWorkspace({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       <motion.button
                         whileHover={{ scale: 1.03 }}
                         whileTap={{ scale: 0.96 }}
                         type="button"
                         disabled={Boolean(callState)}
                         onClick={() => startDirectCall(activeDmUser, false)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                        aria-label="Səsli zəng"
+                        title="Səsli zəng"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Phone className="h-3.5 w-3.5" />
-                        Səsli zəng
+                        <span className="hidden sm:inline">Səsli zəng</span>
                       </motion.button>
                       <motion.button
                         whileHover={{ scale: 1.03 }}
@@ -1752,10 +2040,12 @@ export function ChatWorkspace({
                         type="button"
                         disabled={Boolean(callState)}
                         onClick={() => startDirectCall(activeDmUser, true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                        aria-label="Görüntülü zəng"
+                        title="Görüntülü zəng"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Video className="h-3.5 w-3.5" />
-                        Görüntülü
+                        <span className="hidden sm:inline">Görüntülü</span>
                       </motion.button>
                     </div>
                   </>
@@ -1763,7 +2053,7 @@ export function ChatWorkspace({
 
                 {activeTarget.kind === 'group' && activeGroup && (
                   <>
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                       <Avatar
                         src={activeGroup.avatarUrl}
                         name={activeGroup.name}
@@ -1773,7 +2063,7 @@ export function ChatWorkspace({
                         <h2 className="truncate font-display text-sm font-bold">
                           {activeGroup.name}
                         </h2>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                        <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                           {activeRoomKey && typingByRoom[activeRoomKey]
                             ? `${typingByRoom[activeRoomKey]} yazır...`
                             : `${activeGroup.memberIds.length} üzv`}
@@ -1781,16 +2071,16 @@ export function ChatWorkspace({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       {joinedVoiceGroupId === activeGroup.id ? (
                         <motion.button
                           whileTap={{ scale: 0.96 }}
                           type="button"
                           onClick={() => toggleGroupVoice(activeGroup.id)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-red-700 whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-2.5 py-2 sm:px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-red-700 whitespace-nowrap"
                         >
                           <PhoneOff className="h-3.5 w-3.5" />
-                          Zəngdən çıx
+                          <span>Çıx</span>
                         </motion.button>
                       ) : (
                         <>
@@ -1798,19 +2088,24 @@ export function ChatWorkspace({
                             whileTap={{ scale: 0.96 }}
                             type="button"
                             onClick={() => toggleGroupVoice(activeGroup.id, false)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 whitespace-nowrap"
+                            aria-label="Səsli otaq"
+                            title="Səsli otaq"
+                            className="inline-flex items-center gap-1 sm:gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 whitespace-nowrap"
                           >
                             <Users className="h-3.5 w-3.5" />
-                            Səsli otaq ({(groupVoiceRooms[activeGroup.id] || []).length})
+                            <span className="hidden sm:inline">Səsli otaq</span>
+                            <span>({(groupVoiceRooms[activeGroup.id] || []).length})</span>
                           </motion.button>
                           <motion.button
                             whileTap={{ scale: 0.96 }}
                             type="button"
                             onClick={() => toggleGroupVoice(activeGroup.id, true)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap"
+                            aria-label="Görüntülü otaq"
+                            title="Görüntülü otaq"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap"
                           >
                             <Video className="h-3.5 w-3.5" />
-                            Görüntülü otaq
+                            <span className="hidden sm:inline">Görüntülü otaq</span>
                           </motion.button>
                         </>
                       )}
@@ -1893,10 +2188,16 @@ export function ChatWorkspace({
                               >
                                 <video
                                   autoPlay
+                                  muted
                                   playsInline
                                   ref={(el) => {
-                                    if (el && el.srcObject !== stream) {
-                                      el.srcObject = stream;
+                                    const vids = stream.getVideoTracks();
+                                    if (el && vids.length > 0) {
+                                      const currentTrackId = (el.srcObject as MediaStream | null)?.getVideoTracks()[0]?.id;
+                                      if (currentTrackId !== vids[0].id) {
+                                        el.srcObject = new MediaStream(vids);
+                                        el.play().catch(() => {});
+                                      }
                                     }
                                   }}
                                   className="h-full w-full object-cover"
@@ -1913,7 +2214,7 @@ export function ChatWorkspace({
               )}
 
               {/* Messages Feed */}
-              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 sm:p-5 space-y-2.5">
                 {activeMessages.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center text-center">
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 max-w-sm dark:border-slate-800 dark:bg-[#131A26]">
@@ -1948,19 +2249,19 @@ export function ChatWorkspace({
               </div>
 
               {/* Composer */}
-              <div className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-[#131A26]">
+              <div className="shrink-0 border-t border-slate-200 bg-white px-2.5 py-2.5 sm:px-4 sm:py-3 dark:border-slate-800 dark:bg-[#131A26]">
                 {recordingAudio ? (
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 dark:border-red-900/50 dark:bg-red-950/30">
-                    <div className="flex items-center gap-2.5 text-xs font-semibold text-red-600 dark:text-red-400">
-                      <span className="h-2.5 w-2.5 rounded-full bg-red-600 animate-pulse" />
-                      <span>Səsli mesaj yazılır...</span>
-                      <span className="font-mono-num">{formatDuration(audioSeconds)}</span>
+                  <div className="flex min-w-0 items-center justify-between gap-2 sm:gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 sm:px-4 dark:border-red-900/50 dark:bg-red-950/30">
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-red-600 dark:text-red-400">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 animate-pulse" />
+                      <span className="truncate">Səsli mesaj...</span>
+                      <span className="font-mono-num shrink-0">{formatDuration(audioSeconds)}</span>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={cancelVoiceNote}
-                        className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white/70 dark:text-slate-300 dark:hover:bg-slate-800"
+                        className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white/70 dark:text-slate-300 dark:hover:bg-slate-800"
                       >
                         Ləğv et
                       </button>
@@ -1968,7 +2269,7 @@ export function ChatWorkspace({
                         whileTap={{ scale: 0.95 }}
                         type="button"
                         onClick={stopAndSendVoiceNote}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
                       >
                         <Square className="h-3 w-3 fill-current" />
                         Göndər
@@ -1976,7 +2277,7 @@ export function ChatWorkspace({
                     </div>
                   </div>
                 ) : (
-                  <form onSubmit={handleTextSubmit} className="flex items-center gap-2">
+                  <form onSubmit={handleTextSubmit} className="flex min-w-0 items-center gap-1.5 sm:gap-2">
                     <input
                       ref={galleryInputRef}
                       type="file"
@@ -1989,7 +2290,7 @@ export function ChatWorkspace({
                       disabled={uploadingMedia}
                       onClick={() => galleryInputRef.current?.click()}
                       title="Qalereyadan şəkil və ya video"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       <ImageIcon className="h-4 w-4" />
                     </button>
@@ -1999,7 +2300,7 @@ export function ChatWorkspace({
                       disabled={uploadingMedia}
                       onClick={() => setCameraModal({ mode: 'chat' })}
                       title="Kameradan şəkil və ya video"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       <Camera className="h-4 w-4" />
                     </button>
@@ -2009,7 +2310,7 @@ export function ChatWorkspace({
                       disabled={uploadingMedia}
                       onClick={startVoiceNote}
                       title="Səsli mesaj göndər"
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       <Mic className="h-4 w-4" />
                     </button>
@@ -2023,14 +2324,14 @@ export function ChatWorkspace({
                           ? 'Media yüklənir...'
                           : 'Mesajınızı yazın...'
                       }
-                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 sm:px-4 sm:py-2.5 text-base sm:text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                     />
 
                     <motion.button
                       whileTap={{ scale: 0.94 }}
                       type="submit"
                       disabled={!textInput.trim() || uploadingMedia || sendingText}
-                      className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                      className="inline-flex h-9 sm:h-10 shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3 sm:px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       <Send className="h-4 w-4" />
                       <span className="hidden sm:inline">
@@ -2080,6 +2381,8 @@ export function ChatWorkspace({
         call={callState}
         localStream={localCallStream}
         remoteStream={remoteCallStream}
+        audioBlocked={audioBlocked}
+        onUnlockAudio={unlockRemoteAudio}
         onAccept={acceptIncomingCall}
         onReject={rejectIncomingCall}
         onHangup={hangupCall}

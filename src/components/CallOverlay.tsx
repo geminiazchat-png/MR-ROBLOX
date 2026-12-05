@@ -28,6 +28,8 @@ interface CallOverlayProps {
   call: ActiveCallSession | null;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
+  audioBlocked?: boolean;
+  onUnlockAudio?: () => void;
   onAccept: () => void;
   onReject: () => void;
   onHangup: () => void;
@@ -39,6 +41,8 @@ export function CallOverlay({
   call,
   localStream,
   remoteStream,
+  audioBlocked = false,
+  onUnlockAudio,
   onAccept,
   onReject,
   onHangup,
@@ -49,23 +53,32 @@ export function CallOverlay({
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
 
-  useEffect(() => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStream;
-      if (remoteStream) {
-        remoteVideoRef.current.play().catch(() => {});
-      }
-    }
-  }, [remoteStream, call?.isVideo, call?.status]);
+  const remoteVideoCount = remoteStream ? remoteStream.getVideoTracks().length : 0;
+  const localVideoCount = localStream ? localStream.getVideoTracks().length : 0;
 
   useEffect(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localStream;
-      if (localStream) {
-        localVideoRef.current.play().catch(() => {});
-      }
+    const el = remoteVideoRef.current;
+    if (!el) return;
+    if (remoteStream && remoteStream.getVideoTracks().length > 0) {
+      el.srcObject = new MediaStream(remoteStream.getVideoTracks());
+      el.muted = true;
+      el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
     }
-  }, [localStream, call?.isVideo, call?.status]);
+  }, [remoteStream, remoteVideoCount, call?.isVideo, call?.status]);
+
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (!el) return;
+    if (localStream && localStream.getVideoTracks().length > 0) {
+      el.srcObject = new MediaStream(localStream.getVideoTracks());
+      el.muted = true;
+      el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [localStream, localVideoCount, call?.isVideo, call?.status]);
 
   useEffect(() => {
     if (!call || call.status !== 'connected' || !call.connectedAt) {
@@ -130,6 +143,9 @@ export function CallOverlay({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -24, scale: 0.95 }}
           transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+          onClick={() => {
+            if (call.status === 'connected') onUnlockAudio?.();
+          }}
           className={`fixed top-4 right-4 left-4 z-50 mx-auto rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-2xl backdrop-blur-md dark:border-slate-700/80 dark:bg-[#131A26]/95 ${
             showVideoStage ? 'max-w-lg' : 'max-w-md'
           }`}
@@ -139,10 +155,14 @@ export function CallOverlay({
               <video
                 ref={remoteVideoRef}
                 autoPlay
+                muted
                 playsInline
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.play().catch(() => {});
+                }}
                 className="h-full w-full object-cover"
               />
-              {(!remoteStream || remoteStream.getVideoTracks().length === 0) && (
+              {remoteVideoCount === 0 && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-900/90 text-slate-300">
                   <Avatar src={call.peer.avatarUrl} name={call.peer.username} size="lg" />
                   <span className="text-xs font-medium">Kamera gözlənilir...</span>
@@ -156,10 +176,13 @@ export function CallOverlay({
                   autoPlay
                   muted
                   playsInline
-                  className={`h-full w-full object-cover ${call.videoOff ? 'hidden' : ''}`}
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.play().catch(() => {});
+                  }}
+                  className={`h-full w-full object-cover ${call.videoOff || localVideoCount === 0 ? 'hidden' : ''}`}
                 />
-                {call.videoOff && (
-                  <div className="flex h-full w-full items-center justify-center text-[11px] font-semibold text-slate-400">
+                {(call.videoOff || localVideoCount === 0) && (
+                  <div className="flex h-full w-full items-center justify-center px-1 text-center text-[11px] font-semibold text-slate-400">
                     Kamera bağlıdır
                   </div>
                 )}
@@ -167,8 +190,22 @@ export function CallOverlay({
             </div>
           )}
 
-          <div className="flex items-center gap-4">
-            <div className="relative">
+          {audioBlocked && call.status === 'connected' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onUnlockAudio?.();
+              }}
+              className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 shadow-sm hover:bg-amber-400"
+            >
+              <Volume2 className="h-4 w-4" />
+              Səsi aktivləşdirmək üçün toxunun
+            </button>
+          )}
+
+          <div className="flex items-center gap-3 sm:gap-4">
+            <div className="relative shrink-0">
               {call.status !== 'connected' && (
                 <motion.span
                   animate={{ scale: [1, 1.38], opacity: [0.55, 0] }}
@@ -200,11 +237,11 @@ export function CallOverlay({
                 {call.status === 'connected' && (
                   <>
                     {call.isVideo ? (
-                      <Video className="h-3.5 w-3.5 text-emerald-500" />
+                      <Video className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                     ) : (
-                      <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                     )}
-                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    <span className="truncate font-semibold text-emerald-600 dark:text-emerald-400">
                       {call.isVideo ? 'Canlı görüntülü danışıq' : 'Canlı səsli danışıq'}
                     </span>
                     <span>·</span>

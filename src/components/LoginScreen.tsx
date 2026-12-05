@@ -55,7 +55,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 flex items-stretch">
+    <div className="min-h-dvh w-full max-w-full overflow-x-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 flex items-stretch">
       {/* Left Hero Column */}
       <div className="relative hidden lg:flex lg:w-7/12 overflow-hidden bg-slate-950">
         <motion.img
@@ -105,12 +105,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       </div>
 
       {/* Right Login Column */}
-      <div className="flex w-full lg:w-5/12 items-center justify-center p-6 sm:p-10">
+      <div className="flex w-full lg:w-5/12 items-center justify-center p-4 sm:p-10">
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 sm:p-8 shadow-sm dark:border-slate-800 dark:bg-[#131A26]"
+          className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-sm dark:border-slate-800 dark:bg-[#131A26]"
         >
           <div className="flex items-center gap-3 mb-6 lg:hidden">
             <img
@@ -138,7 +138,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             <button
               type="button"
               onClick={() => switchMode('username')}
-              className={`relative rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`relative rounded-lg px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                 mode === 'username'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -152,15 +152,15 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 />
               )}
               <span className="relative z-10 flex items-center justify-center gap-1.5">
-                <User className="h-3.5 w-3.5" />
-                İstifadəçi adı ilə
+                <User className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">İstifadəçi adı ilə</span>
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => switchMode('phone')}
-              className={`relative rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`relative rounded-lg px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                 mode === 'phone'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -174,8 +174,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 />
               )}
               <span className="relative z-10 flex items-center justify-center gap-1.5">
-                <Phone className="h-3.5 w-3.5" />
-                Nömrə ilə
+                <Phone className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Nömrə ilə</span>
               </span>
             </button>
           </div>

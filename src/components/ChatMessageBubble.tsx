@@ -45,7 +45,7 @@ function VoiceNotePlayer({ url, isGold }: { url: string; isGold: boolean }) {
   }
 
   return (
-    <div className="flex min-w-[215px] items-center gap-2.5 py-0.5">
+    <div className="flex min-w-[175px] sm:min-w-[215px] max-w-full items-center gap-2.5 py-0.5">
       <audio
         ref={audioRef}
         src={url}
@@ -218,7 +218,7 @@ export function ChatMessageBubble({
             src={message.mediaUrl}
             controls
             playsInline
-            className="max-h-64 w-full max-w-[300px] rounded-xl"
+            className="max-h-64 w-full sm:max-w-[300px] rounded-xl"
           />
         </div>
       )}

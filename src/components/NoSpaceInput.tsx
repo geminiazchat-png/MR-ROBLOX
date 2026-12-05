@@ -73,7 +73,7 @@ export function NoSpaceInput({
             const next = value.slice(0, start) + clean + value.slice(end);
             onChange(stripSpaces(next));
           }}
-          className={`w-full rounded-xl border text-sm transition-all duration-150 outline-none ${
+          className={`w-full rounded-xl border text-base sm:text-sm transition-all duration-150 outline-none ${
             icon ? 'pl-10' : 'pl-3.5'
           } ${type === 'password' ? 'pr-10' : 'pr-3.5'} py-2.5 ${
             disabled

@@ -383,30 +383,34 @@ async function startServer() {
         }
       });
 
-      ws.on('close', async () => {
+      ws.on('close', () => {
         const set = userSockets.get(userId);
         if (set) {
           set.delete(ws);
           if (set.size === 0) {
             userSockets.delete(userId);
-            for (const [key, call] of activeDirectCalls.entries()) {
-              if (call.userA === userId || call.userB === userId) {
-                activeDirectCalls.delete(key);
-                const peerId = call.userA === userId ? call.userB : call.userA;
-                wsSendToUser(peerId, { type: 'call:end', fromUserId: userId });
+            setTimeout(async () => {
+              // If user reconnected quickly (e.g. mobile network blip), keep call & voice state
+              if ((userSockets.get(userId)?.size || 0) > 0) return;
+              for (const [key, call] of activeDirectCalls.entries()) {
+                if (call.userA === userId || call.userB === userId) {
+                  activeDirectCalls.delete(key);
+                  const peerId = call.userA === userId ? call.userB : call.userA;
+                  wsSendToUser(peerId, { type: 'call:end', fromUserId: userId });
+                }
               }
-            }
-            for (const [gId, members] of groupVoiceRooms.entries()) {
-              if (members.delete(userId)) {
-                const groupMemberIds = await store.getRoomParticipantIds(`group:${gId}`);
-                wsSendToUsers(groupMemberIds, getGroupRoomSyncPayload(gId));
-                if (members.size === 0) groupVoiceRooms.delete(gId);
+              for (const [gId, members] of groupVoiceRooms.entries()) {
+                if (members.delete(userId)) {
+                  const groupMemberIds = await store.getRoomParticipantIds(`group:${gId}`);
+                  wsSendToUsers(groupMemberIds, getGroupRoomSyncPayload(gId));
+                  if (members.size === 0) groupVoiceRooms.delete(gId);
+                }
               }
-            }
-            wsBroadcastAll({
-              type: 'presence:sync',
-              onlineUserIds: Array.from(userSockets.keys()),
-            });
+              wsBroadcastAll({
+                type: 'presence:sync',
+                onlineUserIds: Array.from(userSockets.keys()),
+              });
+            }, 3500);
           }
         }
       });

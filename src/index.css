@@ -8,6 +8,26 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
+  html {
+    background-color: #f6f7fb;
+  }
+
+  html.dark {
+    background-color: #0b0f17;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overscroll-behavior: none;
+    touch-action: pan-x pan-y;
+    -webkit-text-size-adjust: 100%;
+  }
+
   body {
     font-family: var(--font-body);
   }

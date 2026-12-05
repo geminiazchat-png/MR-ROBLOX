@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { apiFetch } from './api';
 import { ChatWorkspace } from './components/ChatWorkspace';
@@ -8,6 +8,10 @@ import { UserMe } from './types';
 export default function App() {
   const [me, setMe] = useState<UserMe | null>(null);
   const [booting, setBooting] = useState(true);
+
+  const handleLoggedOut = useCallback(() => {
+    setMe(null);
+  }, []);
 
   useEffect(() => {
     apiFetch<{ user: UserMe | null; sessionPersistent?: boolean }>('/api/auth/me')
@@ -33,15 +37,22 @@ export default function App() {
       });
   }, []);
 
-  // Keep <html> .dark class synchronized with authenticated user's saved themeMode
+  // Keep <html> .dark class & viewport background synchronized with user's themeMode
   useEffect(() => {
     const isDark = me ? me.themeMode === 'dark' : true;
+    const bg = isDark ? '#0B0F17' : '#F6F7FB';
     document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.backgroundColor = bg;
+    document.body.style.backgroundColor = bg;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', bg);
+    }
   }, [me]);
 
   if (booting) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0B0F17] text-slate-200">
+      <div className="flex min-h-dvh items-center justify-center bg-[#0B0F17] text-slate-200">
         <div className="text-sm font-semibold tracking-wide">ROBLOX CHAT yüklənir...</div>
       </div>
     );
@@ -52,11 +63,11 @@ export default function App() {
       {me ? (
         <ChatWorkspace
           initialMe={me}
-          onMeChange={(u) => setMe(u)}
-          onLoggedOut={() => setMe(null)}
+          onMeChange={setMe}
+          onLoggedOut={handleLoggedOut}
         />
       ) : (
-        <LoginScreen onSuccess={(u) => setMe(u)} />
+        <LoginScreen onSuccess={setMe} />
       )}
     </MotionConfig>
   );
