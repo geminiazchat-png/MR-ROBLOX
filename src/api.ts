@@ -1,8 +1,74 @@
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+
 export const ASSETS = {
   logo: '/src/assets/images/roblox_chat_logo_1796471595954.jpg',
   defaultGroup: '/src/assets/images/default_group_avatar_1796471596205.jpg',
   loginHero: '/src/assets/images/login_hero_art_1796471595981.jpg',
 };
+
+export interface RuntimeConfig {
+  mode: 'supabase' | 'sqlite';
+  realtimeMode: 'supabase' | 'ws';
+  supabaseUrl: string | null;
+  supabaseAnonKey: string | null;
+}
+
+const EXT_TO_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  mp3: 'audio/mpeg',
+};
+
+let cachedRuntimeConfigPromise: Promise<RuntimeConfig> | null = null;
+let cachedSupabaseClient: { key: string; client: SupabaseClient } | null = null;
+
+export function fetchRuntimeConfig(): Promise<RuntimeConfig> {
+  if (!cachedRuntimeConfigPromise) {
+    cachedRuntimeConfigPromise = apiFetch<RuntimeConfig>('/api/config').catch(() => {
+      const envUrl = import.meta.env.VITE_SUPABASE_URL || null;
+      const envAnon = import.meta.env.VITE_SUPABASE_ANON_KEY || null;
+      const hasRealtimeEnv = Boolean(envUrl && envAnon);
+      return {
+        mode: hasRealtimeEnv ? 'supabase' : 'sqlite',
+        realtimeMode: hasRealtimeEnv ? 'supabase' : 'ws',
+        supabaseUrl: envUrl,
+        supabaseAnonKey: envAnon,
+      };
+    });
+  }
+  return cachedRuntimeConfigPromise;
+}
+
+export function getBrowserSupabaseClient(url: string, anonKey: string): SupabaseClient {
+  const cacheKey = `${url}::${anonKey}`;
+  if (!cachedSupabaseClient || cachedSupabaseClient.key !== cacheKey) {
+    cachedSupabaseClient = {
+      key: cacheKey,
+      client: createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      }),
+    };
+  }
+  return cachedSupabaseClient.client;
+}
+
+function inferMimeType(file: Blob | File, filename: string): string {
+  const raw = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (raw) return raw;
+  const nameToUse = file instanceof File ? file.name : filename;
+  const ext = nameToUse.split('.').pop()?.toLowerCase() || '';
+  return EXT_TO_MIME[ext] || 'application/octet-stream';
+}
 
 export async function apiFetch<T = unknown>(
   url: string,
@@ -48,6 +114,51 @@ export async function uploadMediaFile(
   file: Blob | File,
   filename = 'media.bin',
 ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio'; mimeType: string }> {
+  const inferredMime = inferMimeType(file, filename);
+
+  try {
+    const signRes = await apiFetch<
+      | { mode: 'multipart' }
+      | {
+          mode: 'supabase-signed';
+          path: string;
+          token: string;
+          publicUrl: string;
+          mediaType: 'image' | 'video' | 'audio';
+          mimeType: string;
+        }
+    >('/api/upload/sign', {
+      method: 'POST',
+      body: JSON.stringify({ mimeType: inferredMime }),
+    });
+
+    if (signRes.mode === 'supabase-signed') {
+      const cfg = await fetchRuntimeConfig();
+      if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
+        const supabase = getBrowserSupabaseClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+        const { error } = await supabase.storage
+          .from('roblox-chat-media')
+          .uploadToSignedUrl(signRes.path, signRes.token, file, {
+            contentType: signRes.mimeType,
+          });
+        if (error) {
+          throw new Error(error.message || 'Fayl Supabase Storage-a yüklənə bilmədi');
+        }
+        return {
+          url: signRes.publicUrl,
+          mediaType: signRes.mediaType,
+          mimeType: signRes.mimeType,
+        };
+      }
+    }
+  } catch (err: unknown) {
+    // Only fall back to /api/upload if signing isn't supported or Supabase client config isn't present;
+    // rethrow format/auth/storage errors directly so users see accurate messages.
+    if (err instanceof Error && !err.message.includes('404')) {
+      throw err;
+    }
+  }
+
   const form = new FormData();
   if (file instanceof File) {
     form.append('file', file);

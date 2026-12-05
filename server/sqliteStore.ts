@@ -1,0 +1,413 @@
+import fs from 'fs';
+import path from 'path';
+import { db, uploadsDir, vaultKey } from './db.ts';
+import { ChatStore, DbUser, GroupRecord, MessageRow, PhoneRequestJoined } from './store.ts';
+
+export function createSqliteStore(): ChatStore {
+  return {
+    mode: 'sqlite',
+    async ensureSeeded() {
+      // Seeded synchronously in server/db.ts
+    },
+    async getVaultKey() {
+      return vaultKey;
+    },
+
+    async getSessionByToken(token) {
+      if (!token) return null;
+      const row = db
+        .prepare(
+          `SELECT u.*, s.is_persistent as session_is_persistent FROM sessions s
+           JOIN users u ON u.id = s.user_id
+           WHERE s.token = ? AND s.expires_at > ?`,
+        )
+        .get(token, Date.now()) as (DbUser & { session_is_persistent?: number }) | undefined;
+      if (!row) return null;
+      return { user: row, isPersistent: row.session_is_persistent !== 0 };
+    },
+
+    async createSession(token, userId, expiresAt, isPersistent) {
+      db.prepare(
+        'INSERT INTO sessions (token, user_id, expires_at, is_persistent) VALUES (?, ?, ?, ?)',
+      ).run(token, userId, expiresAt, isPersistent ? 1 : 0);
+    },
+
+    async deleteSession(token) {
+      db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    },
+
+    async getAllUsers() {
+      return db.prepare('SELECT * FROM users ORDER BY created_at ASC').all() as DbUser[];
+    },
+
+    async getUserById(id) {
+      const row = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as DbUser | undefined;
+      return row ?? null;
+    },
+
+    async getUsersByPhone(phone) {
+      return db.prepare('SELECT * FROM users WHERE phone = ?').all(phone) as DbUser[];
+    },
+
+    async isUsernameTaken(username, excludeUserId) {
+      const row = excludeUserId
+        ? db
+            .prepare('SELECT id FROM users WHERE username = ? AND id != ?')
+            .get(username, excludeUserId)
+        : db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+      return Boolean(row);
+    },
+
+    async createUser(u) {
+      db.prepare(
+        `INSERT INTO users (
+          id, username, password_hash, password_enc, phone, role, avatar_url,
+          theme_mode, unlocked_themes, active_msg_theme, first_login_completed, can_change_phone, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        u.id,
+        u.username,
+        u.password_hash,
+        u.password_enc,
+        u.phone,
+        u.role,
+        u.avatar_url,
+        u.theme_mode,
+        u.unlocked_themes,
+        u.active_msg_theme,
+        u.first_login_completed,
+        u.can_change_phone,
+        u.created_at,
+      );
+      return (await this.getUserById(u.id))!;
+    },
+
+    async updateUser(id, patch) {
+      const current = await this.getUserById(id);
+      if (!current) throw new Error('İstifadəçi tapılmadı');
+      const next = { ...current, ...patch };
+      db.prepare(
+        `UPDATE users SET
+          username = ?, password_hash = ?, password_enc = ?, phone = ?, can_change_phone = ?,
+          avatar_url = ?, theme_mode = ?, unlocked_themes = ?, active_msg_theme = ?, first_login_completed = ?
+         WHERE id = ?`,
+      ).run(
+        next.username,
+        next.password_hash,
+        next.password_enc,
+        next.phone,
+        next.can_change_phone,
+        next.avatar_url,
+        next.theme_mode,
+        next.unlocked_themes,
+        next.active_msg_theme,
+        next.first_login_completed,
+        id,
+      );
+      return (await this.getUserById(id))!;
+    },
+
+    async deleteUser(id) {
+      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    },
+
+    async getAdmins() {
+      return db.prepare("SELECT id FROM users WHERE role = 'admin'").all() as { id: string }[];
+    },
+
+    async canAccessRoom(userId, roomKey) {
+      if (roomKey.startsWith('dm:')) {
+        const parts = roomKey.split(':');
+        if (parts.length !== 3) return false;
+        return parts[1] === userId || parts[2] === userId;
+      }
+      if (roomKey.startsWith('group:')) {
+        const groupId = roomKey.slice('group:'.length);
+        const row = db
+          .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
+          .get(groupId, userId);
+        return Boolean(row);
+      }
+      return false;
+    },
+
+    async getRoomParticipantIds(roomKey) {
+      if (roomKey.startsWith('dm:')) {
+        const parts = roomKey.split(':');
+        if (parts.length !== 3) return [];
+        return Array.from(new Set([parts[1], parts[2]]));
+      }
+      if (roomKey.startsWith('group:')) {
+        const groupId = roomKey.slice('group:'.length);
+        const rows = db
+          .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+          .all(groupId) as { user_id: string }[];
+        return rows.map((r) => r.user_id);
+      }
+      return [];
+    },
+
+    async getGroupsForUser(userId) {
+      const groupsRaw = db
+        .prepare(
+          `SELECT g.* FROM groups g
+           JOIN group_members gm ON gm.group_id = g.id
+           WHERE gm.user_id = ?
+           ORDER BY g.created_at DESC`,
+        )
+        .all(userId) as {
+        id: string;
+        name: string;
+        avatar_url: string | null;
+        created_by: string;
+        created_at: number;
+      }[];
+
+      return groupsRaw.map((g) => {
+        const members = db
+          .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+          .all(g.id) as { user_id: string }[];
+        return {
+          id: g.id,
+          name: g.name,
+          avatarUrl: g.avatar_url,
+          createdBy: g.created_by,
+          createdAt: g.created_at,
+          memberIds: members.map((m) => m.user_id),
+        };
+      });
+    },
+
+    async getAllGroups() {
+      const groupsRaw = db.prepare('SELECT * FROM groups ORDER BY created_at DESC').all() as {
+        id: string;
+        name: string;
+        avatar_url: string | null;
+        created_by: string;
+        created_at: number;
+      }[];
+      return groupsRaw.map((g) => {
+        const members = db
+          .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+          .all(g.id) as { user_id: string }[];
+        return {
+          id: g.id,
+          name: g.name,
+          avatarUrl: g.avatar_url,
+          createdBy: g.created_by,
+          createdAt: g.created_at,
+          memberIds: members.map((m) => m.user_id),
+        };
+      });
+    },
+
+    async getGroupById(groupId) {
+      const g = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId) as
+        | { id: string; name: string; avatar_url: string | null; created_by: string; created_at: number }
+        | undefined;
+      if (!g) return null;
+      const members = db
+        .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
+        .all(groupId) as { user_id: string }[];
+      return {
+        id: g.id,
+        name: g.name,
+        avatarUrl: g.avatar_url,
+        createdBy: g.created_by,
+        createdAt: g.created_at,
+        memberIds: members.map((m) => m.user_id),
+      };
+    },
+
+    async createGroup(group) {
+      const tx = db.transaction(() => {
+        db.prepare(
+          'INSERT INTO groups (id, name, avatar_url, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
+        ).run(group.id, group.name, group.avatarUrl, group.createdBy, group.createdAt);
+        const ins = db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)');
+        for (const uid of group.memberIds) ins.run(group.id, uid);
+      });
+      tx();
+      return group;
+    },
+
+    async updateGroup(groupId, patch) {
+      const tx = db.transaction(() => {
+        db.prepare('UPDATE groups SET name = ?, avatar_url = ? WHERE id = ?').run(
+          patch.name,
+          patch.avatarUrl,
+          groupId,
+        );
+        if (patch.memberIds) {
+          db.prepare('DELETE FROM group_members WHERE group_id = ?').run(groupId);
+          const ins = db.prepare('INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)');
+          for (const uid of patch.memberIds) ins.run(groupId, uid);
+        }
+      });
+      tx();
+      return (await this.getGroupById(groupId)) as GroupRecord;
+    },
+
+    async deleteGroup(groupId) {
+      db.prepare('DELETE FROM groups WHERE id = ?').run(groupId);
+      db.prepare('DELETE FROM messages WHERE room_key = ?').run(`group:${groupId}`);
+    },
+
+    async getLastMessagesForRooms(roomKeys) {
+      const out: Record<string, MessageRow> = {};
+      const stmt = db.prepare('SELECT * FROM messages WHERE room_key = ? ORDER BY created_at DESC LIMIT 1');
+      for (const rk of roomKeys) {
+        const last = stmt.get(rk) as MessageRow | undefined;
+        if (last) out[rk] = last;
+      }
+      return out;
+    },
+
+    async getLastMessageForRoom(roomKey) {
+      const last = db
+        .prepare('SELECT * FROM messages WHERE room_key = ? ORDER BY created_at DESC LIMIT 1')
+        .get(roomKey) as MessageRow | undefined;
+      return last ?? null;
+    },
+
+    async getMessages(roomKey, limit = 500) {
+      return db
+        .prepare('SELECT * FROM messages WHERE room_key = ? ORDER BY created_at ASC LIMIT ?')
+        .all(roomKey, limit) as MessageRow[];
+    },
+
+    async getMessageById(id) {
+      const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow | undefined;
+      return row ?? null;
+    },
+
+    async insertMessage(msg) {
+      db.prepare(
+        `INSERT INTO messages (id, room_key, sender_id, type, content, media_url, msg_theme, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        msg.id,
+        msg.room_key,
+        msg.sender_id,
+        msg.type,
+        msg.content,
+        msg.media_url,
+        msg.msg_theme,
+        msg.created_at,
+      );
+    },
+
+    async deleteMessage(id) {
+      db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+    },
+
+    async hasPendingPhoneRequest(userId) {
+      const row = db
+        .prepare("SELECT id FROM phone_requests WHERE user_id = ? AND status = 'pending'")
+        .get(userId);
+      return Boolean(row);
+    },
+
+    async countPendingPhoneRequests() {
+      const cnt = db
+        .prepare("SELECT COUNT(*) as cnt FROM phone_requests WHERE status = 'pending'")
+        .get() as { cnt: number };
+      return cnt.cnt;
+    },
+
+    async createPhoneRequest(id, userId, createdAt) {
+      db.prepare('INSERT INTO phone_requests (id, user_id, status, created_at) VALUES (?, ?, ?, ?)').run(
+        id,
+        userId,
+        'pending',
+        createdAt,
+      );
+    },
+
+    async getAllPhoneRequestsWithUsers() {
+      const rows = db
+        .prepare(
+          `SELECT pr.*, u.username, u.phone
+           FROM phone_requests pr
+           JOIN users u ON u.id = pr.user_id
+           ORDER BY pr.created_at DESC`,
+        )
+        .all() as {
+        id: string;
+        user_id: string;
+        username: string;
+        phone: string;
+        status: 'pending' | 'approved' | 'rejected';
+        created_at: number;
+        resolved_at: number | null;
+      }[];
+      return rows.map((r): PhoneRequestJoined => ({
+        id: r.id,
+        userId: r.user_id,
+        username: r.username,
+        phone: r.phone,
+        status: r.status,
+        createdAt: r.created_at,
+        resolvedAt: r.resolved_at,
+      }));
+    },
+
+    async getPhoneRequestById(id) {
+      const row = db
+        .prepare('SELECT id, user_id, status FROM phone_requests WHERE id = ?')
+        .get(id) as { id: string; user_id: string; status: string } | undefined;
+      return row ?? null;
+    },
+
+    async resolvePhoneRequest(id, decision, resolvedAt) {
+      db.prepare('UPDATE phone_requests SET status = ?, resolved_at = ? WHERE id = ?').run(
+        decision,
+        resolvedAt,
+        id,
+      );
+    },
+
+    async getNotifications(userId, limit = 40) {
+      return db
+        .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?')
+        .all(userId, limit) as {
+        id: string;
+        user_id: string;
+        title: string;
+        body: string;
+        type: string;
+        is_read: number;
+        created_at: number;
+      }[];
+    },
+
+    async createNotification(n) {
+      db.prepare(
+        'INSERT INTO notifications (id, user_id, title, body, type, is_read, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(n.id, n.user_id, n.title, n.body, n.type, n.is_read, n.created_at);
+    },
+
+    async markNotificationsRead(userId) {
+      db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(userId);
+    },
+
+    async saveUploadedBuffer(filename, buffer) {
+      const target = path.resolve(uploadsDir, path.basename(filename));
+      fs.writeFileSync(target, buffer);
+      return `/uploads/${path.basename(filename)}`;
+    },
+
+    async deleteStoredMedia(mediaUrl) {
+      if (!mediaUrl.startsWith('/uploads/')) return;
+      const filename = path.basename(mediaUrl);
+      const resolved = path.resolve(uploadsDir, filename);
+      if (resolved.startsWith(uploadsDir + path.sep) && fs.existsSync(resolved)) {
+        try {
+          fs.unlinkSync(resolved);
+        } catch {
+          // Ignore
+        }
+      }
+    },
+  };
+}

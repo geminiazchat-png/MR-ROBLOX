@@ -34,21 +34,37 @@ import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
 
 interface AdminModalProps {
   me: UserMe;
+  externalActiveCalls?: AdminActiveCallRecord[];
   onClose: () => void;
   onDataChanged: () => void;
 }
 
 type AdminTab = 'users' | 'create_user' | 'groups' | 'requests' | 'calls';
 
-export function AdminModal({ me, onClose, onDataChanged }: AdminModalProps) {
+export function AdminModal({
+  me,
+  externalActiveCalls = [],
+  onClose,
+  onDataChanged,
+}: AdminModalProps) {
   const [tab, setTab] = useState<AdminTab>('users');
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [groups, setGroups] = useState<GroupChat[]>([]);
-  const [activeCalls, setActiveCalls] = useState<AdminActiveCallRecord[]>([]);
+  const [serverActiveCalls, setServerActiveCalls] = useState<AdminActiveCallRecord[]>([]);
   const [requests, setRequests] = useState<PhoneRequestRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Merge server calls (WS mode) with client Presence calls (Supabase Realtime mode)
+  const activeCalls = React.useMemo(() => {
+    const map = new Map<string, AdminActiveCallRecord>();
+    for (const c of serverActiveCalls) map.set(c.id, c);
+    for (const c of externalActiveCalls) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [serverActiveCalls, externalActiveCalls]);
 
   // Create user state
   const [newUsername, setNewUsername] = useState('');
@@ -83,7 +99,7 @@ export function AdminModal({ me, onClose, onDataChanged }: AdminModalProps) {
       }>('/api/admin/overview');
       setUsers(data.users);
       setGroups(data.groups);
-      setActiveCalls(data.activeCalls || []);
+      setServerActiveCalls(data.activeCalls || []);
       setRequests(data.phoneRequests);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Məlumatlar yüklənmədi');

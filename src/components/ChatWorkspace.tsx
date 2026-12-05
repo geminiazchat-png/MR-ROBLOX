@@ -23,10 +23,20 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { ASSETS, apiFetch, formatDuration, formatTime, uploadMediaFile } from '../api';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import {
+  ASSETS,
+  apiFetch,
+  fetchRuntimeConfig,
+  formatDuration,
+  formatTime,
+  getBrowserSupabaseClient,
+  uploadMediaFile,
+} from '../api';
 import { requestMediaStream, startUniversalVoiceRecorder, VoiceRecorderController } from '../media';
 import {
   ActiveChatTarget,
+  AdminActiveCallRecord,
   AppNotification,
   ChatMessage,
   GroupChat,
@@ -103,8 +113,19 @@ export function ChatWorkspace({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<number | null>(null);
 
-  // WebSocket & Direct WebRTC Voice/Video Call refs
+  // Realtime (WebSocket or Supabase Realtime) & Direct WebRTC Voice/Video Call refs
   const wsRef = useRef<WebSocket | null>(null);
+  const realtimeModeRef = useRef<'ws' | 'supabase'>('ws');
+  const supaChannelRef = useRef<RealtimeChannel | null>(null);
+  const supaConnectedRef = useRef(false);
+  const meRef = useRef<UserMe>(me);
+  meRef.current = me;
+  const usersRef = useRef<PublicUser[]>(users);
+  usersRef.current = users;
+  const groupsRef = useRef<GroupChat[]>(groups);
+  groupsRef.current = groups;
+  const [supaActiveCalls, setSupaActiveCalls] = useState<AdminActiveCallRecord[]>([]);
+
   const [callState, setCallState] = useState<ActiveCallSession | null>(null);
   const callStateRef = useRef<ActiveCallSession | null>(null);
   callStateRef.current = callState;
@@ -123,9 +144,14 @@ export function ChatWorkspace({
 
   // Group Voice/Video Room state (mesh audio/video)
   const [groupVoiceRooms, setGroupVoiceRooms] = useState<Record<string, string[]>>({});
+  const groupVoiceRoomsRef = useRef<Record<string, string[]>>(groupVoiceRooms);
+  groupVoiceRoomsRef.current = groupVoiceRooms;
   const [groupVideoUsers, setGroupVideoUsers] = useState<Record<string, string[]>>({});
   const [joinedVoiceGroupId, setJoinedVoiceGroupId] = useState<string | null>(null);
   const [joinedGroupWithVideo, setJoinedGroupWithVideo] = useState(false);
+  const joinedGroupWithVideoRef = useRef(joinedGroupWithVideo);
+  joinedGroupWithVideoRef.current = joinedGroupWithVideo;
+  const voiceJoinedAtRef = useRef<number | null>(null);
   const [groupLocalStream, setGroupLocalStream] = useState<MediaStream | null>(null);
   const [groupRemoteStreams, setGroupRemoteStreams] = useState<Record<string, MediaStream>>({});
   const joinedVoiceGroupRef = useRef<string | null>(null);
@@ -133,6 +159,63 @@ export function ChatWorkspace({
   const groupStreamRef = useRef<MediaStream | null>(null);
   const groupPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const groupAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  const isRealtimeConnected = useCallback(() => {
+    if (realtimeModeRef.current === 'supabase') {
+      return Boolean(supaChannelRef.current && supaConnectedRef.current);
+    }
+    return wsRef.current?.readyState === WebSocket.OPEN;
+  }, []);
+
+  const sendRealtimeSignal = useCallback((payload: Record<string, unknown>) => {
+    if (realtimeModeRef.current === 'supabase') {
+      if (!supaChannelRef.current || !supaConnectedRef.current) return false;
+      const curMe = meRef.current;
+      const fromUser: PublicUser = {
+        id: curMe.id,
+        username: curMe.username,
+        role: curMe.role,
+        avatarUrl: curMe.avatarUrl,
+        unlockedThemes: curMe.unlockedThemes,
+        activeMsgTheme: curMe.activeMsgTheme,
+      };
+      supaChannelRef.current
+        .send({
+          type: 'broadcast',
+          event: 'rc_signal',
+          payload: { ...payload, fromUserId: curMe.id, fromUser },
+        })
+        .catch(() => {});
+      return true;
+    }
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }, []);
+
+  const trackSupabasePresence = useCallback(() => {
+    if (
+      realtimeModeRef.current !== 'supabase' ||
+      !supaChannelRef.current ||
+      !supaConnectedRef.current
+    ) {
+      return;
+    }
+    const curCall = callStateRef.current;
+    supaChannelRef.current
+      .track({
+        userId: meRef.current.id,
+        voiceGroupId: joinedVoiceGroupRef.current,
+        voiceVideo: joinedGroupWithVideoRef.current,
+        voiceJoinedAt: voiceJoinedAtRef.current,
+        directCallPeerId: curCall?.peer.id || null,
+        directCallIsVideo: Boolean(curCall?.isVideo),
+        directCallStartedAt: curCall?.connectedAt || (curCall ? Date.now() : null),
+      })
+      .catch(() => {});
+  }, []);
 
   const usersMap = useMemo(() => {
     const map = new Map<string, PublicUser>();
@@ -236,14 +319,12 @@ export function ChatWorkspace({
     (targetUserId: string) => {
       const pc = new RTCPeerConnection(RTC_CONFIG);
       pc.onicecandidate = (ev) => {
-        if (ev.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'call:ice',
-              targetUserId,
-              candidate: ev.candidate,
-            }),
-          );
+        if (ev.candidate) {
+          sendRealtimeSignal({
+            type: 'call:ice',
+            targetUserId,
+            candidate: ev.candidate,
+          });
         }
       };
       pc.ontrack = (ev) => {
@@ -269,15 +350,16 @@ export function ChatWorkspace({
       pcRef.current = pc;
       return pc;
     },
-    [cleanupDirectCall],
+    [cleanupDirectCall, sendRealtimeSignal],
   );
 
   // --- CLEANUP GROUP VOICE/VIDEO ROOM ---
   const leaveGroupVoice = useCallback(() => {
     const gid = joinedVoiceGroupRef.current;
-    if (gid && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'voice:group-leave', groupId: gid }));
+    if (gid) {
+      sendRealtimeSignal({ type: 'voice:group-leave', groupId: gid });
     }
+    voiceJoinedAtRef.current = null;
     for (const pc of groupPeersRef.current.values()) pc.close();
     groupPeersRef.current.clear();
     for (const aud of groupAudiosRef.current.values()) {
@@ -293,7 +375,7 @@ export function ChatWorkspace({
     setGroupRemoteStreams({});
     setJoinedGroupWithVideo(false);
     setJoinedVoiceGroupId(null);
-  }, []);
+  }, [sendRealtimeSignal]);
 
   const getOrCreateGroupPeer = useCallback(
     (groupId: string, peerId: string, initiator: boolean) => {
@@ -307,15 +389,13 @@ export function ChatWorkspace({
         }
       }
       pc.onicecandidate = (ev) => {
-        if (ev.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'voice:group-signal',
-              groupId,
-              targetUserId: peerId,
-              signal: { candidate: ev.candidate },
-            }),
-          );
+        if (ev.candidate) {
+          sendRealtimeSignal({
+            type: 'voice:group-signal',
+            groupId,
+            targetUserId: peerId,
+            signal: { candidate: ev.candidate },
+          });
         }
       };
       pc.ontrack = (ev) => {
@@ -340,30 +420,273 @@ export function ChatWorkspace({
         pc.createOffer()
           .then((offer) => pc.setLocalDescription(offer))
           .then(() => {
-            if (wsRef.current?.readyState === WebSocket.OPEN) {
-              wsRef.current.send(
-                JSON.stringify({
-                  type: 'voice:group-signal',
-                  groupId,
-                  targetUserId: peerId,
-                  signal: { sdp: pc.localDescription },
-                }),
-              );
-            }
+            sendRealtimeSignal({
+              type: 'voice:group-signal',
+              groupId,
+              targetUserId: peerId,
+              signal: { sdp: pc.localDescription },
+            });
           })
           .catch(() => {});
       }
       return pc;
     },
-    [],
+    [sendRealtimeSignal],
   );
 
-  // --- WEBSOCKET CONNECTION ---
+  // --- REALTIME CONNECTION (SUPABASE REALTIME OR WEBSOCKET FALLBACK) ---
+  const handleRealtimeEvent = useCallback(
+    async (data: Record<string, any>) => {
+      if (!data || typeof data.type !== 'string') return;
+      const myId = meRef.current.id;
+
+      if (data.type === 'presence:sync') {
+        setOnlineIds(data.onlineUserIds || []);
+      } else if (data.type === 'directory:users') {
+        setUsers(data.users || []);
+      } else if (data.type === 'group:upsert') {
+        const grp: GroupChat = data.group;
+        setGroups((prev) => {
+          const exists = prev.some((g) => g.id === grp.id);
+          return exists ? prev.map((g) => (g.id === grp.id ? grp : g)) : [grp, ...prev];
+        });
+      } else if (data.type === 'group:removed') {
+        setGroups((prev) => prev.filter((g) => g.id !== data.groupId));
+        setActiveTarget((cur) =>
+          cur?.kind === 'group' && cur.groupId === data.groupId ? null : cur,
+        );
+      } else if (data.type === 'chat:message') {
+        const msg: ChatMessage = data.message;
+        setLastMessages((prev) => ({ ...prev, [msg.roomKey]: msg }));
+        setMessagesByRoom((prev) => {
+          const existing = prev[msg.roomKey] || [];
+          if (existing.some((m) => m.id === msg.id)) return prev;
+          return { ...prev, [msg.roomKey]: [...existing, msg] };
+        });
+      } else if (data.type === 'chat:message-deleted') {
+        const { roomKey, messageId, nextLastMessage } = data as {
+          roomKey: string;
+          messageId: string;
+          nextLastMessage: ChatMessage | null;
+        };
+        setMessagesByRoom((prev) => ({
+          ...prev,
+          [roomKey]: (prev[roomKey] || []).filter((m) => m.id !== messageId),
+        }));
+        setLastMessages((prev) => {
+          const copy = { ...prev };
+          if (nextLastMessage) copy[roomKey] = nextLastMessage;
+          else delete copy[roomKey];
+          return copy;
+        });
+      } else if (data.type === 'chat:typing') {
+        if (data.fromUserId === myId) return;
+        const rk = typeof data.roomKey === 'string' ? data.roomKey : '';
+        if (!rk) return;
+        let canSee = false;
+        if (rk.startsWith('dm:')) {
+          const parts = rk.split(':');
+          canSee = parts.length === 3 && (parts[1] === myId || parts[2] === myId);
+        } else if (rk.startsWith('group:')) {
+          const gid = rk.slice('group:'.length);
+          canSee = groupsRef.current.some((g) => g.id === gid);
+        }
+        if (!canSee) return;
+        const senderName = data.username || data.fromUser?.username || 'İstifadəçi';
+        setTypingByRoom((prev) => ({
+          ...prev,
+          [rk]: data.isTyping ? senderName : '',
+        }));
+      } else if (data.type === 'me:updated') {
+        setMe(data.user);
+        onMeChange(data.user);
+      } else if (data.type === 'admin:phone-request') {
+        setAdminPendingCount((c) => c + 1);
+        if (data.notification) {
+          setNotifications((prev) => [data.notification, ...prev]);
+          showToast(data.notification.title, data.notification.body);
+        }
+      } else if (data.type === 'phone:resolved') {
+        setPendingPhoneRequest(false);
+        if (data.user) {
+          setMe(data.user);
+          onMeChange(data.user);
+        }
+        if (data.notification) {
+          setNotifications((prev) => [data.notification, ...prev]);
+          showToast(data.notification.title, data.notification.body);
+        }
+      } else if (data.type === 'auth:kicked') {
+        sessionStorage.removeItem('rc_tab_alive');
+        onLoggedOut();
+      } else if (data.type === 'call:offer') {
+        if (data.targetUserId && data.targetUserId !== myId) return;
+        if (callStateRef.current) {
+          sendRealtimeSignal({
+            type: 'call:reject',
+            targetUserId: data.fromUserId,
+            reason: 'Məşğul',
+          });
+          return;
+        }
+        const isVideo = Boolean(data.isVideo);
+        pendingOfferRef.current = {
+          fromUserId: data.fromUserId,
+          offer: data.offer,
+          isVideo,
+        };
+        pendingIceRef.current = [];
+        setCallState({
+          status: 'incoming',
+          peer: data.fromUser,
+          isVideo,
+          muted: false,
+          videoOff: false,
+          connectedAt: null,
+        });
+      } else if (data.type === 'call:answer') {
+        if (data.targetUserId && data.targetUserId !== myId) return;
+        if (pcRef.current && data.answer) {
+          await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
+          for (const c of pendingIceRef.current) {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+          }
+          pendingIceRef.current = [];
+          setCallState((prev) =>
+            prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : prev,
+          );
+        }
+      } else if (data.type === 'call:ice') {
+        if (data.targetUserId && data.targetUserId !== myId) return;
+        if (data.candidate) {
+          if (pcRef.current && pcRef.current.remoteDescription) {
+            await pcRef.current
+              .addIceCandidate(new RTCIceCandidate(data.candidate))
+              .catch(() => {});
+          } else {
+            pendingIceRef.current.push(data.candidate);
+          }
+        }
+      } else if (data.type === 'call:admin-kicked') {
+        const peerId = callStateRef.current?.peer.id;
+        if (realtimeModeRef.current === 'supabase' && peerId) {
+          sendRealtimeSignal({
+            type: 'call:end',
+            targetUserId: peerId,
+            reason: 'Admin zəngi sonlandırdı',
+          });
+        }
+        cleanupDirectCall();
+        showToast(
+          'Zəngdən çıxarıldınız',
+          `${data.byAdmin || 'Admin'} sizi zəngdən çıxardı.`,
+        );
+      } else if (data.type === 'call:reject' || data.type === 'call:end') {
+        if (data.targetUserId && data.targetUserId !== myId) return;
+        cleanupDirectCall();
+        if (data.type === 'call:reject') {
+          showToast('Zəng cavabsız qaldı', data.reason || 'Qarşı tərəf zəngi rədd etdi.');
+        } else if (data.reason) {
+          showToast('Zəng bitdi', data.reason);
+        }
+      } else if (data.type === 'voice:rooms-sync') {
+        setGroupVoiceRooms(data.rooms || {});
+        setGroupVideoUsers(data.videoRooms || {});
+      } else if (data.type === 'voice:group-state') {
+        const pIds: string[] = data.participantIds || [];
+        setGroupVoiceRooms((prev) => ({
+          ...prev,
+          [data.groupId]: pIds,
+        }));
+        setGroupVideoUsers((prev) => ({
+          ...prev,
+          [data.groupId]: data.videoUserIds || [],
+        }));
+        if (joinedVoiceGroupRef.current === data.groupId) {
+          for (const [peerId, pc] of groupPeersRef.current.entries()) {
+            if (!pIds.includes(peerId)) {
+              pc.close();
+              groupPeersRef.current.delete(peerId);
+              const aud = groupAudiosRef.current.get(peerId);
+              if (aud) {
+                aud.srcObject = null;
+                aud.remove();
+                groupAudiosRef.current.delete(peerId);
+              }
+              setGroupRemoteStreams((prev) => {
+                const copy = { ...prev };
+                delete copy[peerId];
+                return copy;
+              });
+            }
+          }
+        }
+      } else if (data.type === 'voice:group-join') {
+        if (
+          realtimeModeRef.current === 'supabase' &&
+          joinedVoiceGroupRef.current === data.groupId &&
+          data.fromUserId &&
+          data.fromUserId !== myId
+        ) {
+          if (!groupPeersRef.current.has(data.fromUserId) && myId < data.fromUserId) {
+            getOrCreateGroupPeer(data.groupId, data.fromUserId, true);
+          }
+        }
+      } else if (data.type === 'voice:kicked') {
+        if (joinedVoiceGroupRef.current === data.groupId) {
+          leaveGroupVoice();
+        }
+        showToast(
+          'Zəngdən çıxarıldınız',
+          `${data.byAdmin || 'Admin'} sizi canlı otaqdan çıxardı.`,
+        );
+      } else if (data.type === 'voice:group-peers') {
+        for (const peerId of data.peerIds || []) {
+          getOrCreateGroupPeer(data.groupId, peerId, true);
+        }
+      } else if (data.type === 'voice:group-signal') {
+        if (data.targetUserId && data.targetUserId !== myId) return;
+        if (joinedVoiceGroupRef.current !== data.groupId) return;
+        const pc = getOrCreateGroupPeer(data.groupId, data.fromUserId, false);
+        if (data.signal?.sdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp));
+          if (data.signal.sdp.type === 'offer') {
+            const ans = await pc.createAnswer();
+            await pc.setLocalDescription(ans);
+            sendRealtimeSignal({
+              type: 'voice:group-signal',
+              groupId: data.groupId,
+              targetUserId: data.fromUserId,
+              signal: { sdp: pc.localDescription },
+            });
+          }
+        } else if (data.signal?.candidate) {
+          await pc.addIceCandidate(new RTCIceCandidate(data.signal.candidate)).catch(() => {});
+        }
+      }
+    },
+    [
+      cleanupDirectCall,
+      getOrCreateGroupPeer,
+      leaveGroupVoice,
+      onLoggedOut,
+      onMeChange,
+      sendRealtimeSignal,
+      showToast,
+    ],
+  );
+
+  // Sync Supabase Presence whenever local voice/call state changes
+  useEffect(() => {
+    trackSupabasePresence();
+  }, [callState?.status, callState?.peer.id, joinedVoiceGroupId, joinedGroupWithVideo, trackSupabasePresence]);
+
   useEffect(() => {
     let closed = false;
     let reconnectTimer: number | null = null;
+    let activeSupaChannel: RealtimeChannel | null = null;
 
-    function connect() {
+    function connectWebSocket() {
       if (closed) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
@@ -372,148 +695,154 @@ export function ChatWorkspace({
       ws.onmessage = async (ev) => {
         try {
           const data = JSON.parse(ev.data);
-          if (!data || typeof data.type !== 'string') return;
+          await handleRealtimeEvent(data);
+        } catch {
+          // Ignore invalid WS messages
+        }
+      };
 
-          if (data.type === 'presence:sync') {
-            setOnlineIds(data.onlineUserIds || []);
-          } else if (data.type === 'directory:users') {
-            setUsers(data.users || []);
-          } else if (data.type === 'group:upsert') {
-            const grp: GroupChat = data.group;
-            setGroups((prev) => {
-              const exists = prev.some((g) => g.id === grp.id);
-              return exists ? prev.map((g) => (g.id === grp.id ? grp : g)) : [grp, ...prev];
-            });
-          } else if (data.type === 'group:removed') {
-            setGroups((prev) => prev.filter((g) => g.id !== data.groupId));
-            setActiveTarget((cur) =>
-              cur?.kind === 'group' && cur.groupId === data.groupId ? null : cur,
-            );
-          } else if (data.type === 'chat:message') {
-            const msg: ChatMessage = data.message;
-            setLastMessages((prev) => ({ ...prev, [msg.roomKey]: msg }));
-            setMessagesByRoom((prev) => {
-              const existing = prev[msg.roomKey] || [];
-              if (existing.some((m) => m.id === msg.id)) return prev;
-              return { ...prev, [msg.roomKey]: [...existing, msg] };
-            });
-          } else if (data.type === 'chat:message-deleted') {
-            const { roomKey, messageId, nextLastMessage } = data as {
-              roomKey: string;
-              messageId: string;
-              nextLastMessage: ChatMessage | null;
-            };
-            setMessagesByRoom((prev) => ({
-              ...prev,
-              [roomKey]: (prev[roomKey] || []).filter((m) => m.id !== messageId),
-            }));
-            setLastMessages((prev) => {
-              const copy = { ...prev };
-              if (nextLastMessage) copy[roomKey] = nextLastMessage;
-              else delete copy[roomKey];
-              return copy;
-            });
-          } else if (data.type === 'chat:typing') {
-            setTypingByRoom((prev) => ({
-              ...prev,
-              [data.roomKey]: data.isTyping ? data.username : '',
-            }));
-          } else if (data.type === 'me:updated') {
-            setMe(data.user);
-            onMeChange(data.user);
-          } else if (data.type === 'admin:phone-request') {
-            setAdminPendingCount((c) => c + 1);
-            if (data.notification) {
-              setNotifications((prev) => [data.notification, ...prev]);
-              showToast(data.notification.title, data.notification.body);
-            }
-          } else if (data.type === 'phone:resolved') {
-            setPendingPhoneRequest(false);
-            if (data.user) {
-              setMe(data.user);
-              onMeChange(data.user);
-            }
-            if (data.notification) {
-              setNotifications((prev) => [data.notification, ...prev]);
-              showToast(data.notification.title, data.notification.body);
-            }
-          } else if (data.type === 'auth:kicked') {
-            sessionStorage.removeItem('rc_tab_alive');
-            onLoggedOut();
-          } else if (data.type === 'call:offer') {
-            if (callStateRef.current) {
-              ws.send(
-                JSON.stringify({
-                  type: 'call:reject',
-                  targetUserId: data.fromUserId,
-                  reason: 'Məşğul',
-                }),
-              );
+      ws.onclose = () => {
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connectWebSocket, 2200);
+        }
+      };
+    }
+
+    async function initRealtime() {
+      const cfg = await fetchRuntimeConfig();
+      if (closed) return;
+
+      if (cfg.realtimeMode === 'supabase' && cfg.supabaseUrl && cfg.supabaseAnonKey) {
+        realtimeModeRef.current = 'supabase';
+        const supabase = getBrowserSupabaseClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+        const channel = supabase.channel('roblox-chat-global', {
+          config: {
+            presence: { key: meRef.current.id },
+            broadcast: { self: false },
+          },
+        });
+        activeSupaChannel = channel;
+        supaChannelRef.current = channel;
+
+        channel
+          .on('broadcast', { event: 'rc_event' }, ({ payload }) => {
+            if (!payload) return;
+            const targets: string[] | null | undefined = payload.targetUserIds;
+            if (Array.isArray(targets) && !targets.includes(meRef.current.id)) {
               return;
             }
-            const isVideo = Boolean(data.isVideo);
-            pendingOfferRef.current = {
-              fromUserId: data.fromUserId,
-              offer: data.offer,
-              isVideo,
-            };
-            pendingIceRef.current = [];
-            setCallState({
-              status: 'incoming',
-              peer: data.fromUser,
-              isVideo,
-              muted: false,
-              videoOff: false,
-              connectedAt: null,
-            });
-          } else if (data.type === 'call:answer') {
-            if (pcRef.current && data.answer) {
-              await pcRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
-              for (const c of pendingIceRef.current) {
-                await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+            if (payload.event) {
+              handleRealtimeEvent(payload.event).catch(() => {});
+            }
+          })
+          .on('broadcast', { event: 'rc_signal' }, ({ payload }) => {
+            if (payload) {
+              handleRealtimeEvent(payload).catch(() => {});
+            }
+          })
+          .on('presence', { event: 'sync' }, () => {
+            const state = channel.presenceState<{
+              userId?: string;
+              voiceGroupId?: string | null;
+              voiceVideo?: boolean;
+              voiceJoinedAt?: number | null;
+              directCallPeerId?: string | null;
+              directCallIsVideo?: boolean;
+              directCallStartedAt?: number | null;
+            }>();
+            const onlineSet = new Set<string>();
+            const voiceRoomsMap: Record<string, Set<string>> = {};
+            const videoRoomsMap: Record<string, Set<string>> = {};
+            const voiceStartMap: Record<string, number> = {};
+            const directCallPairs = new Map<
+              string,
+              { userA: string; userB: string; isVideo: boolean; startedAt: number }
+            >();
+
+            for (const [key, entries] of Object.entries(state)) {
+              for (const meta of entries) {
+                const uid = meta.userId || key;
+                if (!uid) continue;
+                onlineSet.add(uid);
+                if (meta.voiceGroupId) {
+                  if (!voiceRoomsMap[meta.voiceGroupId]) voiceRoomsMap[meta.voiceGroupId] = new Set();
+                  voiceRoomsMap[meta.voiceGroupId].add(uid);
+                  if (meta.voiceVideo) {
+                    if (!videoRoomsMap[meta.voiceGroupId]) {
+                      videoRoomsMap[meta.voiceGroupId] = new Set();
+                    }
+                    videoRoomsMap[meta.voiceGroupId].add(uid);
+                  }
+                  const jAt = Number(meta.voiceJoinedAt || Date.now());
+                  if (!voiceStartMap[meta.voiceGroupId] || jAt < voiceStartMap[meta.voiceGroupId]) {
+                    voiceStartMap[meta.voiceGroupId] = jAt;
+                  }
+                }
+                if (meta.directCallPeerId) {
+                  const pairKey =
+                    uid < meta.directCallPeerId
+                      ? `${uid}:${meta.directCallPeerId}`
+                      : `${meta.directCallPeerId}:${uid}`;
+                  const existing = directCallPairs.get(pairKey);
+                  const sAt = Number(meta.directCallStartedAt || Date.now());
+                  if (!existing) {
+                    directCallPairs.set(pairKey, {
+                      userA: uid < meta.directCallPeerId ? uid : meta.directCallPeerId,
+                      userB: uid < meta.directCallPeerId ? meta.directCallPeerId : uid,
+                      isVideo: Boolean(meta.directCallIsVideo),
+                      startedAt: sAt,
+                    });
+                  } else {
+                    existing.isVideo = existing.isVideo || Boolean(meta.directCallIsVideo);
+                    existing.startedAt = Math.min(existing.startedAt, sAt);
+                  }
+                }
               }
-              pendingIceRef.current = [];
-              setCallState((prev) =>
-                prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : prev,
-              );
             }
-          } else if (data.type === 'call:ice') {
-            if (data.candidate) {
-              if (pcRef.current && pcRef.current.remoteDescription) {
-                await pcRef.current
-                  .addIceCandidate(new RTCIceCandidate(data.candidate))
-                  .catch(() => {});
-              } else {
-                pendingIceRef.current.push(data.candidate);
-              }
+
+            setOnlineIds(Array.from(onlineSet));
+            const nextVoiceRooms: Record<string, string[]> = {};
+            const nextVideoRooms: Record<string, string[]> = {};
+            for (const [gid, set] of Object.entries(voiceRoomsMap)) {
+              nextVoiceRooms[gid] = Array.from(set);
             }
-          } else if (data.type === 'call:admin-kicked') {
-            cleanupDirectCall();
-            showToast(
-              'Zəngdən çıxarıldınız',
-              `${data.byAdmin || 'Admin'} sizi zəngdən çıxardı.`,
-            );
-          } else if (data.type === 'call:reject' || data.type === 'call:end') {
-            cleanupDirectCall();
-            if (data.type === 'call:reject') {
-              showToast('Zəng cavabsız qaldı', data.reason || 'Qarşı tərəf zəngi rədd etdi.');
-            } else if (data.reason) {
-              showToast('Zəng bitdi', data.reason);
+            for (const [gid, set] of Object.entries(videoRoomsMap)) {
+              nextVideoRooms[gid] = Array.from(set);
             }
-          } else if (data.type === 'voice:rooms-sync') {
-            setGroupVoiceRooms(data.rooms || {});
-            setGroupVideoUsers(data.videoRooms || {});
-          } else if (data.type === 'voice:group-state') {
-            const pIds: string[] = data.participantIds || [];
-            setGroupVoiceRooms((prev) => ({
-              ...prev,
-              [data.groupId]: pIds,
-            }));
-            setGroupVideoUsers((prev) => ({
-              ...prev,
-              [data.groupId]: data.videoUserIds || [],
-            }));
-            if (joinedVoiceGroupRef.current === data.groupId) {
+            setGroupVoiceRooms(nextVoiceRooms);
+            setGroupVideoUsers(nextVideoRooms);
+
+            const adminCalls: AdminActiveCallRecord[] = [];
+            for (const [pairKey, dc] of directCallPairs.entries()) {
+              const uA = usersRef.current.find((u) => u.id === dc.userA)?.username || 'İstifadəçi';
+              const uB = usersRef.current.find((u) => u.id === dc.userB)?.username || 'İstifadəçi';
+              adminCalls.push({
+                id: `dcall-${pairKey}`,
+                kind: 'direct',
+                roomLabel: `${uA} ↔ ${uB}`,
+                isVideo: dc.isVideo,
+                participantIds: [dc.userA, dc.userB],
+                startedAt: dc.startedAt,
+              });
+            }
+            for (const [gid, pIds] of Object.entries(nextVoiceRooms)) {
+              if (pIds.length === 0) continue;
+              const gName = groupsRef.current.find((g) => g.id === gid)?.name || 'Qrup otağı';
+              adminCalls.push({
+                id: `gcall-${gid}`,
+                kind: 'group',
+                roomLabel: gName,
+                groupId: gid,
+                isVideo: (nextVideoRooms[gid] || []).length > 0,
+                participantIds: pIds,
+                startedAt: voiceStartMap[gid] || Date.now(),
+              });
+            }
+            setSupaActiveCalls(adminCalls);
+
+            const myGid = joinedVoiceGroupRef.current;
+            if (myGid) {
+              const pIds = nextVoiceRooms[myGid] || [];
               for (const [peerId, pc] of groupPeersRef.current.entries()) {
                 if (!pIds.includes(peerId)) {
                   pc.close();
@@ -531,63 +860,49 @@ export function ChatWorkspace({
                   });
                 }
               }
-            }
-          } else if (data.type === 'voice:kicked') {
-            if (joinedVoiceGroupRef.current === data.groupId) {
-              leaveGroupVoice();
-            }
-            showToast(
-              'Zəngdən çıxarıldınız',
-              `${data.byAdmin || 'Admin'} sizi canlı otaqdan çıxardı.`,
-            );
-          } else if (data.type === 'voice:group-peers') {
-            for (const peerId of data.peerIds || []) {
-              getOrCreateGroupPeer(data.groupId, peerId, true);
-            }
-          } else if (data.type === 'voice:group-signal') {
-            if (joinedVoiceGroupRef.current !== data.groupId) return;
-            const pc = getOrCreateGroupPeer(data.groupId, data.fromUserId, false);
-            if (data.signal?.sdp) {
-              await pc.setRemoteDescription(new RTCSessionDescription(data.signal.sdp));
-              if (data.signal.sdp.type === 'offer') {
-                const ans = await pc.createAnswer();
-                await pc.setLocalDescription(ans);
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(
-                    JSON.stringify({
-                      type: 'voice:group-signal',
-                      groupId: data.groupId,
-                      targetUserId: data.fromUserId,
-                      signal: { sdp: pc.localDescription },
-                    }),
-                  );
+              for (const peerId of pIds) {
+                if (
+                  peerId !== meRef.current.id &&
+                  !groupPeersRef.current.has(peerId) &&
+                  meRef.current.id < peerId
+                ) {
+                  getOrCreateGroupPeer(myGid, peerId, true);
                 }
               }
-            } else if (data.signal?.candidate) {
-              await pc.addIceCandidate(new RTCIceCandidate(data.signal.candidate)).catch(() => {});
             }
-          }
-        } catch {
-          // Ignore invalid WS messages
-        }
-      };
-
-      ws.onclose = () => {
-        if (!closed) {
-          reconnectTimer = window.setTimeout(connect, 2200);
-        }
-      };
+          })
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              supaConnectedRef.current = true;
+              trackSupabasePresence();
+            } else if (status === 'CHANNEL_ERROR' || status === 'CLOSED') {
+              supaConnectedRef.current = false;
+            }
+          });
+      } else {
+        realtimeModeRef.current = 'ws';
+        connectWebSocket();
+      }
     }
 
-    connect();
+    initRealtime();
+
     return () => {
       closed = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
-      wsRef.current?.close();
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      if (activeSupaChannel) {
+        supaConnectedRef.current = false;
+        activeSupaChannel.unsubscribe();
+        supaChannelRef.current = null;
+      }
       cleanupDirectCall();
       leaveGroupVoice();
     };
-  }, [cleanupDirectCall, getOrCreateGroupPeer, leaveGroupVoice, onLoggedOut, onMeChange, showToast]);
+  }, [cleanupDirectCall, getOrCreateGroupPeer, handleRealtimeEvent, leaveGroupVoice, trackSupabasePresence]);
 
   // --- DIRECT CALL ACTIONS (VOICE & VIDEO) ---
   async function startDirectCall(targetUser: PublicUser, isVideo = false) {
@@ -621,15 +936,13 @@ export function ChatWorkspace({
       }
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'call:offer',
-            targetUserId: targetUser.id,
-            isVideo,
-            offer: pc.localDescription,
-          }),
-        );
+      if (isRealtimeConnected()) {
+        sendRealtimeSignal({
+          type: 'call:offer',
+          targetUserId: targetUser.id,
+          isVideo,
+          offer: pc.localDescription,
+        });
       } else {
         throw new Error('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
       }
@@ -687,16 +1000,12 @@ export function ChatWorkspace({
       pendingIceRef.current = [];
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'call:answer',
-            targetUserId: pending.fromUserId,
-            isVideo: pending.isVideo,
-            answer: pc.localDescription,
-          }),
-        );
-      }
+      sendRealtimeSignal({
+        type: 'call:answer',
+        targetUserId: pending.fromUserId,
+        isVideo: pending.isVideo,
+        answer: pc.localDescription,
+      });
       setCallState({
         ...current,
         status: 'connected',
@@ -714,18 +1023,16 @@ export function ChatWorkspace({
 
   function rejectIncomingCall() {
     const targetId = pendingOfferRef.current?.fromUserId || callState?.peer.id;
-    if (targetId && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({ type: 'call:reject', targetUserId: targetId, reason: 'Rədd edildi' }),
-      );
+    if (targetId) {
+      sendRealtimeSignal({ type: 'call:reject', targetUserId: targetId, reason: 'Rədd edildi' });
     }
     cleanupDirectCall();
   }
 
   function hangupCall() {
     const targetId = callState?.peer.id;
-    if (targetId && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'call:end', targetUserId: targetId }));
+    if (targetId) {
+      sendRealtimeSignal({ type: 'call:end', targetUserId: targetId });
     }
     cleanupDirectCall();
   }
@@ -769,21 +1076,34 @@ export function ChatWorkspace({
     }
 
     groupStreamRef.current = stream;
+    voiceJoinedAtRef.current = Date.now();
     setGroupLocalStream(stream);
     setJoinedGroupWithVideo(withVideo);
     setJoinedVoiceGroupId(groupId);
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({ type: 'voice:group-join', groupId, isVideo: withVideo }),
+    sendRealtimeSignal({ type: 'voice:group-join', groupId, isVideo: withVideo });
+
+    if (realtimeModeRef.current === 'supabase') {
+      const existingPeers = (groupVoiceRoomsRef.current[groupId] || []).filter(
+        (id) => id !== me.id,
       );
+      for (const peerId of existingPeers) {
+        if (!groupPeersRef.current.has(peerId) && me.id < peerId) {
+          getOrCreateGroupPeer(groupId, peerId, true);
+        }
+      }
     }
   }
 
   function kickUserFromGroupCall(groupId: string, targetUserId: string) {
-    if (me.role !== 'admin' || wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(
-      JSON.stringify({ type: 'voice:admin-kick', groupId, targetUserId }),
-    );
+    if (me.role !== 'admin') return;
+    if (realtimeModeRef.current === 'supabase') {
+      apiFetch('/api/admin/calls/kick', {
+        method: 'POST',
+        body: JSON.stringify({ targetUserId, kind: 'group', groupId }),
+      }).catch(() => {});
+      return;
+    }
+    sendRealtimeSignal({ type: 'voice:admin-kick', groupId, targetUserId });
   }
 
   // --- MESSAGING & MEDIA ---
@@ -839,14 +1159,10 @@ export function ChatWorkspace({
     if (!clean || !activeRoomKey || sendingText) return;
     setTextInput('');
     setSendingText(true);
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      try {
-        wsRef.current.send(
-          JSON.stringify({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: false }),
-        );
-      } catch {
-        // Ignore WS typing notification failure
-      }
+    try {
+      sendRealtimeSignal({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: false });
+    } catch {
+      // Ignore typing notification failure
     }
     try {
       await sendChatMessage('text', clean);
@@ -863,21 +1179,25 @@ export function ChatWorkspace({
 
   function handleTyping(val: string) {
     setTextInput(val);
-    if (!activeRoomKey || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    if (!activeRoomKey || !isRealtimeConnected()) return;
     try {
-      wsRef.current.send(
-        JSON.stringify({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: val.length > 0 }),
-      );
+      sendRealtimeSignal({
+        type: 'chat:typing',
+        roomKey: activeRoomKey,
+        isTyping: val.length > 0,
+      });
     } catch {
       // Ignore
     }
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = window.setTimeout(() => {
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
+      if (isRealtimeConnected()) {
         try {
-          wsRef.current.send(
-            JSON.stringify({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: false }),
-          );
+          sendRealtimeSignal({
+            type: 'chat:typing',
+            roomKey: activeRoomKey,
+            isTyping: false,
+          });
         } catch {
           // Ignore
         }
@@ -1809,6 +2129,7 @@ export function ChatWorkspace({
         {showAdmin && me.role === 'admin' && (
           <AdminModal
             me={me}
+            externalActiveCalls={supaActiveCalls}
             onClose={() => setShowAdmin(false)}
             onDataChanged={loadBootstrap}
           />

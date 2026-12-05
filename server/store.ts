@@ -1,0 +1,200 @@
+export interface DbUser {
+  id: string;
+  username: string;
+  password_hash: string;
+  password_enc: string;
+  phone: string;
+  role: 'admin' | 'user';
+  avatar_url: string | null;
+  theme_mode: 'light' | 'dark';
+  unlocked_themes: string;
+  active_msg_theme: 'none' | 'rainbow' | 'gold';
+  first_login_completed: number;
+  can_change_phone: number;
+  created_at: number;
+}
+
+export interface GroupRecord {
+  id: string;
+  name: string;
+  avatarUrl: string | null;
+  createdBy: string;
+  createdAt: number;
+  memberIds: string[];
+}
+
+export interface MessageRow {
+  id: string;
+  room_key: string;
+  sender_id: string;
+  type: string;
+  content: string;
+  media_url: string | null;
+  msg_theme: string;
+  created_at: number;
+}
+
+export interface PhoneRequestJoined {
+  id: string;
+  userId: string;
+  username: string;
+  phone: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface NotificationRow {
+  id: string;
+  user_id: string;
+  title: string;
+  body: string;
+  type: string;
+  is_read: number;
+  created_at: number;
+}
+
+export interface RealtimeEmitter {
+  sendToUser(userId: string, event: unknown): Promise<void> | void;
+  sendToUsers(userIds: string[], event: unknown): Promise<void> | void;
+  broadcastAll(event: unknown): Promise<void> | void;
+  getOnlineUserIds(): string[];
+  getActiveCallsSnapshot?(
+    users: DbUser[],
+    groups: GroupRecord[],
+  ): {
+    id: string;
+    kind: 'direct' | 'group';
+    roomLabel: string;
+    groupId?: string;
+    isVideo: boolean;
+    participantIds: string[];
+    startedAt: number;
+  }[];
+  kickFromCall?(
+    authAdminUsername: string,
+    targetUserId: string,
+    kind: 'direct' | 'group',
+    groupId?: string,
+  ): Promise<void> | void;
+}
+
+export interface ChatStore {
+  mode: 'supabase' | 'sqlite';
+  ensureSeeded(): Promise<void>;
+  getVaultKey(): Promise<Buffer>;
+
+  // Sessions
+  getSessionByToken(token: string): Promise<{ user: DbUser; isPersistent: boolean } | null>;
+  createSession(
+    token: string,
+    userId: string,
+    expiresAt: number,
+    isPersistent: boolean,
+  ): Promise<void>;
+  deleteSession(token: string): Promise<void>;
+
+  // Users
+  getAllUsers(): Promise<DbUser[]>;
+  getUserById(id: string): Promise<DbUser | null>;
+  getUsersByPhone(phone: string): Promise<DbUser[]>;
+  isUsernameTaken(username: string, excludeUserId?: string): Promise<boolean>;
+  createUser(user: DbUser): Promise<DbUser>;
+  updateUser(id: string, patch: Partial<DbUser>): Promise<DbUser>;
+  deleteUser(id: string): Promise<void>;
+  getAdmins(): Promise<{ id: string }[]>;
+
+  // Rooms & Groups
+  canAccessRoom(userId: string, roomKey: string): Promise<boolean>;
+  getRoomParticipantIds(roomKey: string): Promise<string[]>;
+  getGroupsForUser(userId: string): Promise<GroupRecord[]>;
+  getAllGroups(): Promise<GroupRecord[]>;
+  getGroupById(groupId: string): Promise<GroupRecord | null>;
+  createGroup(group: {
+    id: string;
+    name: string;
+    avatarUrl: string | null;
+    createdBy: string;
+    createdAt: number;
+    memberIds: string[];
+  }): Promise<GroupRecord>;
+  updateGroup(
+    groupId: string,
+    patch: { name: string; avatarUrl: string | null; memberIds?: string[] },
+  ): Promise<GroupRecord>;
+  deleteGroup(groupId: string): Promise<void>;
+
+  // Messages
+  getLastMessagesForRooms(roomKeys: string[]): Promise<Record<string, MessageRow>>;
+  getLastMessageForRoom(roomKey: string): Promise<MessageRow | null>;
+  getMessages(roomKey: string, limit?: number): Promise<MessageRow[]>;
+  getMessageById(id: string): Promise<MessageRow | null>;
+  insertMessage(msg: MessageRow): Promise<void>;
+  deleteMessage(id: string): Promise<void>;
+
+  // Phone Requests & Notifications
+  hasPendingPhoneRequest(userId: string): Promise<boolean>;
+  countPendingPhoneRequests(): Promise<number>;
+  createPhoneRequest(id: string, userId: string, createdAt: number): Promise<void>;
+  getAllPhoneRequestsWithUsers(): Promise<PhoneRequestJoined[]>;
+  getPhoneRequestById(id: string): Promise<{ id: string; user_id: string; status: string } | null>;
+  resolvePhoneRequest(
+    id: string,
+    decision: 'approved' | 'rejected',
+    resolvedAt: number,
+  ): Promise<void>;
+  getNotifications(userId: string, limit?: number): Promise<NotificationRow[]>;
+  createNotification(n: NotificationRow): Promise<void>;
+  markNotificationsRead(userId: string): Promise<void>;
+
+  // Media Storage
+  createSignedUploadUrl?(
+    filename: string,
+    mimeType: string,
+  ): Promise<{ signedUrl: string; token: string; path: string; publicUrl: string }>;
+  saveUploadedBuffer(filename: string, buffer: Buffer, mimeType: string): Promise<string>;
+  deleteStoredMedia(mediaUrl: string): Promise<void>;
+}
+
+export function sanitizeUser(u: DbUser) {
+  let unlocked: string[] = [];
+  try {
+    unlocked = JSON.parse(u.unlocked_themes || '[]');
+  } catch {
+    unlocked = [];
+  }
+  return {
+    id: u.id,
+    username: u.username,
+    phone: u.phone,
+    role: u.role,
+    avatarUrl: u.avatar_url,
+    themeMode: u.theme_mode,
+    unlockedThemes: unlocked,
+    activeMsgTheme: u.active_msg_theme,
+    firstLoginCompleted: Boolean(u.first_login_completed),
+    canChangePhone: Boolean(u.can_change_phone),
+    createdAt: Number(u.created_at),
+  };
+}
+
+export function getPublicUser(u: DbUser) {
+  let unlocked: string[] = [];
+  try {
+    unlocked = JSON.parse(u.unlocked_themes || '[]');
+  } catch {
+    unlocked = [];
+  }
+  return {
+    id: u.id,
+    username: u.username,
+    role: u.role,
+    avatarUrl: u.avatar_url,
+    activeMsgTheme: u.active_msg_theme,
+    unlockedThemes: unlocked,
+  };
+}
+
+export function makeDmRoomKey(userA: string, userB: string): string {
+  return userA < userB ? `dm:${userA}:${userB}` : `dm:${userB}:${userA}`;
+}
