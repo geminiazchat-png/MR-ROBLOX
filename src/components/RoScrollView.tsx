@@ -1295,7 +1295,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             initial={{ opacity: 0, y: -12 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -12 }}
-            className="fixed top-18 left-1/2 z-[65] -translate-x-1/2 rounded-2xl border border-white/15 bg-[#162033] px-4 py-2 text-xs font-bold text-white shadow-2xl"
+            className="fixed top-[calc(env(safe-area-inset-top)+5.5rem)] left-1/2 z-[65] -translate-x-1/2 rounded-2xl border border-white/15 bg-[#162033] px-4 py-2 text-xs font-bold text-white shadow-2xl"
           >
             {toastMsg}
           </motion.div>

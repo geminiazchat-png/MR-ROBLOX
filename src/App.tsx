@@ -3,6 +3,7 @@ import { MotionConfig } from 'motion/react';
 import { apiFetch } from './api';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { LoginScreen } from './components/LoginScreen';
+import { registerServiceWorker } from './pushNotifications';
 import { UserMe } from './types';
 
 export default function App() {
@@ -14,6 +15,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    registerServiceWorker();
     apiFetch<{ user: UserMe | null; sessionPersistent?: boolean }>('/api/auth/me')
       .then(async (res) => {
         if (!res.user) {
@@ -37,16 +39,21 @@ export default function App() {
       });
   }, []);
 
-  // Keep <html> .dark class & viewport background synchronized with user's themeMode
+  // Keep <html> .dark class & viewport/iOS status bar synchronized with user's themeMode
   useEffect(() => {
     const isDark = me ? me.themeMode === 'dark' : true;
-    const bg = isDark ? '#0B0F17' : '#F6F7FB';
+    const bg = isDark ? '#0B0F17' : '#FFFFFF';
+    const pageBg = isDark ? '#0B0F17' : '#F6F7FB';
     document.documentElement.classList.toggle('dark', isDark);
-    document.documentElement.style.backgroundColor = bg;
-    document.body.style.backgroundColor = bg;
+    document.documentElement.style.backgroundColor = pageBg;
+    document.body.style.backgroundColor = pageBg;
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
       themeMeta.setAttribute('content', bg);
+    }
+    const appleStatusMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (appleStatusMeta) {
+      appleStatusMeta.setAttribute('content', isDark ? 'black' : 'default');
     }
   }, [me]);
 

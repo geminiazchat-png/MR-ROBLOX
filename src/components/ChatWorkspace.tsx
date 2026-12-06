@@ -51,7 +51,9 @@ import {
 import {
   clearRoomNotifications,
   getPushCapabilityStatus,
+  PendingPushNavigation,
   PushCapabilityStatus,
+  readAndClearPendingPushNav,
   requestAndEnablePush,
   syncPushSubscription,
   unsubscribeCurrentDevicePush,
@@ -192,6 +194,8 @@ export function ChatWorkspace({
     isVideo: boolean;
   } | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const localCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const acceptIncomingCallRef = useRef<() => Promise<void>>(async () => {});
 
   // Stable refs for parent callbacks and realtime handlers so the WS/Supabase
   // effect never tears down or runs cleanupDirectCall() on re-renders.
@@ -299,6 +303,139 @@ export function ChatWorkspace({
     }, 5000);
   }, []);
 
+  const applyRoomKeySelection = useCallback(
+    (
+      roomKey: string,
+      myId: string,
+      availUsers?: PublicUser[],
+      availGroups?: GroupChat[],
+    ) => {
+      if (!roomKey) return false;
+      const gList = availGroups || groupsRef.current;
+      const uList = availUsers || usersRef.current;
+      if (roomKey.startsWith('group:')) {
+        const gid = roomKey.slice('group:'.length);
+        if (!gid) return false;
+        if (gList.length === 0 || gList.some((g) => g.id === gid)) {
+          setActiveTarget({ kind: 'group', groupId: gid });
+          return true;
+        }
+      } else if (roomKey.startsWith('dm:')) {
+        const parts = roomKey.split(':');
+        if (parts.length === 3) {
+          const otherId = parts[1] === myId ? parts[2] : parts[1];
+          if (otherId && (uList.length === 0 || uList.some((u) => u.id === otherId))) {
+            setActiveTarget({ kind: 'dm', userId: otherId });
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+    [],
+  );
+
+  const syncPendingIncomingCalls = useCallback(
+    async (preferredCallerId?: string, autoAccept = false) => {
+      try {
+        const data = await apiFetch<{
+          calls: Array<{
+            id: string;
+            kind: 'direct' | 'group';
+            callerId: string;
+            caller: PublicUser;
+            groupId: string | null;
+            groupName: string | null;
+            isVideo: boolean;
+            offer: RTCSessionDescriptionInit | null;
+            createdAt: number;
+          }>;
+        }>('/api/calls/pending');
+
+        const calls = data.calls || [];
+        if (calls.length === 0) return;
+
+        const directCall =
+          (preferredCallerId
+            ? calls.find((c) => c.kind === 'direct' && c.callerId === preferredCallerId && c.offer)
+            : undefined) || calls.find((c) => c.kind === 'direct' && c.offer);
+
+        if (directCall && directCall.offer) {
+          const cur = callStateRef.current;
+          const isSameIncoming =
+            cur?.status === 'incoming' && cur.peer.id === directCall.callerId;
+          if (!cur || isSameIncoming) {
+            pendingOfferRef.current = {
+              fromUserId: directCall.callerId,
+              offer: directCall.offer,
+              isVideo: directCall.isVideo,
+            };
+            const nextIncoming: ActiveCallSession = {
+              status: 'incoming',
+              peer: directCall.caller,
+              isVideo: directCall.isVideo,
+              muted: false,
+              videoOff: false,
+              connectedAt: null,
+            };
+            callStateRef.current = nextIncoming;
+            setCallState(nextIncoming);
+            setWorkspaceMode('chat');
+            setMobileSidebarOpen(false);
+            setActiveTarget({ kind: 'dm', userId: directCall.callerId });
+
+            if (autoAccept && (!preferredCallerId || preferredCallerId === directCall.callerId)) {
+              window.setTimeout(() => {
+                acceptIncomingCallRef.current().catch(() => {});
+              }, 80);
+            }
+            return;
+          }
+        }
+
+        const groupCall = calls.find((c) => c.kind === 'group' && c.groupId);
+        if (groupCall && groupCall.groupId) {
+          setWorkspaceMode('chat');
+          setMobileSidebarOpen(false);
+          setActiveTarget({ kind: 'group', groupId: groupCall.groupId });
+        }
+      } catch {
+        // Ignore transient pending call polling errors
+      }
+    },
+    [],
+  );
+
+  const syncPendingIncomingCallsRef = useRef(syncPendingIncomingCalls);
+  syncPendingIncomingCallsRef.current = syncPendingIncomingCalls;
+
+  const openFromPushNav = useCallback(
+    (nav: PendingPushNavigation, availUsers?: PublicUser[], availGroups?: GroupChat[]) => {
+      setWorkspaceMode('chat');
+      setMobileSidebarOpen(false);
+
+      const myId = meRef.current.id;
+      let opened = false;
+      if (nav.roomKey) {
+        opened = applyRoomKeySelection(nav.roomKey, myId, availUsers, availGroups);
+      }
+      if (!opened && nav.groupId) {
+        setActiveTarget({ kind: 'group', groupId: nav.groupId });
+        opened = true;
+      }
+      if (!opened && nav.callerId && nav.callerId !== myId) {
+        setActiveTarget({ kind: 'dm', userId: nav.callerId });
+      }
+      if (nav.roomKey) {
+        clearRoomNotifications(nav.roomKey);
+      }
+      if (nav.kind === 'call') {
+        syncPendingIncomingCallsRef.current(nav.callerId, Boolean(nav.autoAccept)).catch(() => {});
+      }
+    },
+    [applyRoomKeySelection],
+  );
+
   const loadBootstrap = useCallback(async () => {
     try {
       const data = await apiFetch<{
@@ -312,6 +449,7 @@ export function ChatWorkspace({
         adminPendingRequestsCount: number;
       }>('/api/chat/bootstrap');
       setMe(data.me);
+      meRef.current = data.me;
       onMeChangeRef.current(data.me);
       setUsers(data.users);
       setGroups(data.groups);
@@ -320,37 +458,24 @@ export function ChatWorkspace({
       setNotifications(data.notifications);
       setPendingPhoneRequest(data.pendingPhoneRequest);
       setAdminPendingCount(data.adminPendingRequestsCount);
-      setActiveTarget((cur) => {
-        if (cur) return cur;
-        const urlRoom =
-          typeof window !== 'undefined'
-            ? new URLSearchParams(window.location.search).get('room')
-            : null;
-        if (urlRoom) {
-          if (urlRoom.startsWith('group:')) {
-            const gid = urlRoom.slice('group:'.length);
-            if (data.groups.some((g) => g.id === gid)) {
-              return { kind: 'group', groupId: gid };
-            }
-          } else if (urlRoom.startsWith('dm:')) {
-            const parts = urlRoom.split(':');
-            if (parts.length === 3) {
-              const otherId = parts[1] === data.me.id ? parts[2] : parts[1];
-              if (data.users.some((u) => u.id === otherId)) {
-                return { kind: 'dm', userId: otherId };
-              }
-            }
-          }
-        }
-        if (data.groups.length > 0) return { kind: 'group', groupId: data.groups[0].id };
-        const firstOther = data.users.find((u) => u.id !== data.me.id);
-        if (firstOther) return { kind: 'dm', userId: firstOther.id };
-        return null;
-      });
+
+      const pendingNav = readAndClearPendingPushNav();
+      if (pendingNav) {
+        openFromPushNav(pendingNav, data.users, data.groups);
+      } else {
+        setActiveTarget((cur) => {
+          if (cur) return cur;
+          if (data.groups.length > 0) return { kind: 'group', groupId: data.groups[0].id };
+          const firstOther = data.users.find((u) => u.id !== data.me.id);
+          if (firstOther) return { kind: 'dm', userId: firstOther.id };
+          return null;
+        });
+        syncPendingIncomingCallsRef.current().catch(() => {});
+      }
     } catch {
       // Ignored
     }
-  }, []);
+  }, [openFromPushNav]);
 
   useEffect(() => {
     loadBootstrap();
@@ -359,32 +484,54 @@ export function ChatWorkspace({
       .catch(() => {});
   }, [loadBootstrap]);
 
-  // Open target chat room when user taps a phone push notification
+  // Open target chat room or call screen immediately when user taps a phone push notification
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const checkPendingNav = () => {
+      const nav = readAndClearPendingPushNav();
+      if (nav) openFromPushNav(nav);
+    };
+
+    const onCustomPushNav = (ev: Event) => {
+      const custom = ev as CustomEvent<PendingPushNavigation>;
+      if (custom.detail) {
+        // Clear duplicate sessionStorage copy since event delivered it
+        readAndClearPendingPushNav();
+        openFromPushNav(custom.detail);
+      } else {
+        checkPendingNav();
+      }
+    };
+
     const onSwMessage = (event: MessageEvent) => {
       const msg = event.data;
       if (!msg || typeof msg !== 'object' || msg.type !== 'rc-open-room') return;
       const roomKey = typeof msg.roomKey === 'string' ? msg.roomKey : '';
-      if (!roomKey) return;
-      setWorkspaceMode('chat');
-      setMobileSidebarOpen(false);
-      if (roomKey.startsWith('group:')) {
-        setActiveTarget({ kind: 'group', groupId: roomKey.slice('group:'.length) });
-      } else if (roomKey.startsWith('dm:')) {
-        const parts = roomKey.split(':');
-        if (parts.length === 3) {
-          const otherId = parts[1] === meRef.current.id ? parts[2] : parts[1];
-          if (otherId) setActiveTarget({ kind: 'dm', userId: otherId });
-        }
-      }
-      clearRoomNotifications(roomKey);
+      const kind = msg.kind === 'call' ? 'call' : 'message';
+      if (!roomKey && kind !== 'call') return;
+      readAndClearPendingPushNav();
+      openFromPushNav({
+        roomKey,
+        kind,
+        callerId: typeof msg.callerId === 'string' ? msg.callerId : undefined,
+        groupId: typeof msg.groupId === 'string' ? msg.groupId : undefined,
+        isVideo: Boolean(msg.isVideo),
+        autoAccept: Boolean(msg.autoAccept),
+        ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+      });
     };
-    navigator.serviceWorker.addEventListener('message', onSwMessage);
+
+    checkPendingNav();
+    window.addEventListener('rc-push-nav', onCustomPushNav);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
     return () => {
-      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      window.removeEventListener('rc-push-nav', onCustomPushNav);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
     };
-  }, []);
+  }, [openFromPushNav]);
 
   // Fetch messages when activeRoomKey changes & clear tray notifications for opened room
   useEffect(() => {
@@ -463,6 +610,7 @@ export function ChatWorkspace({
     setRemoteCallStream(null);
     pendingOfferRef.current = null;
     pendingIceRef.current = [];
+    localCandidatesRef.current = [];
     setCallState(null);
   }, []);
 
@@ -472,6 +620,7 @@ export function ChatWorkspace({
       const assembledRemote = new MediaStream();
       remoteStreamRef.current = assembledRemote;
       hasRestartedIceRef.current = false;
+      localCandidatesRef.current = [];
 
       const syncRemoteMedia = () => {
         if (pcRef.current !== pc) return;
@@ -493,10 +642,12 @@ export function ChatWorkspace({
       pc.onicecandidate = (ev) => {
         if (pcRef.current !== pc) return;
         if (ev.candidate) {
+          const candJson = ev.candidate.toJSON();
+          localCandidatesRef.current.push(candJson);
           sendRealtimeSignal({
             type: 'call:ice',
             targetUserId,
-            candidate: ev.candidate.toJSON(),
+            candidate: candJson,
           });
         }
       };
@@ -836,6 +987,16 @@ export function ChatWorkspace({
               await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
             }
             pendingIceRef.current = [];
+            // Replay gathered caller ICE candidates so a callee woken up via push notification connects immediately
+            if (data.fromUserId) {
+              for (const localCand of localCandidatesRef.current) {
+                sendRealtimeSignal({
+                  type: 'call:ice',
+                  targetUserId: data.fromUserId,
+                  candidate: localCand,
+                });
+              }
+            }
           }
           setCallState((prev) =>
             prev ? { ...prev, status: 'connected', connectedAt: prev.connectedAt || Date.now() } : prev,
@@ -1206,6 +1367,10 @@ export function ChatWorkspace({
         if (realtimeModeRef.current === 'supabase' && supaChannelRef.current && !supaConnectedRef.current) {
           supaChannelRef.current.subscribe();
         }
+
+        if (!callStateRef.current) {
+          syncPendingIncomingCallsRef.current().catch(() => {});
+        }
       }
     };
 
@@ -1558,13 +1723,14 @@ export function ChatWorkspace({
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       const localDesc = pc.localDescription;
+      const sentOffer = localDesc
+        ? { type: localDesc.type, sdp: localDesc.sdp }
+        : { type: offer.type, sdp: offer.sdp };
       const sent = sendRealtimeSignal({
         type: 'call:offer',
         targetUserId: targetUser.id,
         isVideo,
-        offer: localDesc
-          ? { type: localDesc.type, sdp: localDesc.sdp }
-          : { type: offer.type, sdp: offer.sdp },
+        offer: sentOffer,
       });
       if (!sent) {
         throw new Error('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
@@ -1576,6 +1742,7 @@ export function ChatWorkspace({
           targetUserId: targetUser.id,
           isVideo,
           action: 'incoming',
+          offer: sentOffer,
         }),
       }).catch(() => {});
     } catch (err: unknown) {
@@ -1622,6 +1789,7 @@ export function ChatWorkspace({
     }
 
     try {
+      await waitForRealtimeConnection(2500);
       localStreamRef.current = stream;
       setLocalCallStream(stream);
       const pc = createPeerConnection(pending.fromUserId);
@@ -1644,6 +1812,14 @@ export function ChatWorkspace({
           ? { type: localDesc.type, sdp: localDesc.sdp }
           : { type: answer.type, sdp: answer.sdp },
       });
+      apiFetch('/api/calls/notify', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'direct',
+          targetUserId: pending.fromUserId,
+          action: 'answered',
+        }),
+      }).catch(() => {});
       const connectedSession: ActiveCallSession = {
         ...current,
         status: 'connected',
@@ -1660,6 +1836,7 @@ export function ChatWorkspace({
       );
     }
   }
+  acceptIncomingCallRef.current = acceptIncomingCall;
 
   function rejectIncomingCall() {
     const targetId = pendingOfferRef.current?.fromUserId || callStateRef.current?.peer.id;
@@ -1682,16 +1859,14 @@ export function ChatWorkspace({
     const targetId = curCall?.peer.id;
     if (targetId) {
       sendRealtimeSignal({ type: 'call:end', targetUserId: targetId });
-      if (curCall?.status === 'outgoing') {
-        apiFetch('/api/calls/notify', {
-          method: 'POST',
-          body: JSON.stringify({
-            kind: 'direct',
-            targetUserId: targetId,
-            action: 'ended',
-          }),
-        }).catch(() => {});
-      }
+      apiFetch('/api/calls/notify', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'direct',
+          targetUserId: targetId,
+          action: 'ended',
+        }),
+      }).catch(() => {});
     }
     cleanupDirectCall();
   }
@@ -2133,207 +2308,237 @@ export function ChatWorkspace({
         }}
       />
 
-      {/* Top Navigation Bar (Strict 3-Zone Contract) */}
-      <header className="z-30 flex h-13 sm:h-16 shrink-0 items-center justify-between gap-1.5 sm:gap-4 border-b border-slate-200 bg-white px-2 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
-        {/* Zone 1: Brand Title + Mode Switch */}
-        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
-          {workspaceMode === 'chat' && (
-            <button
-              type="button"
-              onClick={() => setMobileSidebarOpen((v) => !v)}
-              className="rounded-xl p-1.5 sm:p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
-              aria-label="Menyu"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-          )}
-          <img
-            src={ASSETS.logo}
-            alt="ROBLOX CHAT"
-            referrerPolicy="no-referrer"
-            className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
-          />
-          <span className="hidden sm:inline font-display text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
-            ROBLOX CHAT
-          </span>
+      {/* Top Navigation Bar (Safe-area solid header + clean mobile 2-row mode switcher) */}
+      <header className="z-30 shrink-0 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] dark:border-slate-800 dark:bg-[#131A26]">
+        <div className="flex h-12 sm:h-16 items-center justify-between gap-2 px-2.5 sm:px-6">
+          {/* Zone 1: Brand Title + Desktop Mode Switch */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+            {workspaceMode === 'chat' && (
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen((v) => !v)}
+                className="rounded-xl p-1.5 sm:p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
+                aria-label="Menyu"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+            )}
+            <img
+              src={ASSETS.logo}
+              alt="ROBLOX CHAT"
+              referrerPolicy="no-referrer"
+              className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
+            />
+            <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
+              ROBLOX CHAT
+            </span>
 
-          {/* Söhbət / RoScroll Mode Toggle */}
-          <div className="flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900">
+            {/* Desktop Söhbət / RoScroll Mode Toggle */}
+            <div className="hidden sm:flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('chat')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors ${
+                  workspaceMode === 'chat'
+                    ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-800 dark:text-blue-400'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>Söhbət</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('roscroll')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors ${
+                  workspaceMode === 'roscroll'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Clapperboard className="h-3.5 w-3.5" />
+                <span>RoScroll</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Zone 2: Concise single-line navigation links */}
+          <nav className="hidden md:flex mobile-compact-hide items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
             <button
               type="button"
-              onClick={() => setWorkspaceMode('chat')}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-bold transition-colors ${
-                workspaceMode === 'chat'
-                  ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-800 dark:text-blue-400'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
+              onClick={toggleQuickTheme}
+              className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
             >
-              <MessageSquare className="h-3.5 w-3.5" />
-              <span>Söhbət</span>
+              {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
+              {me.themeMode === 'dark' ? 'Açıq rejim' : 'Qaranlıq rejim'}
             </button>
+          </nav>
+
+          {/* Zone 3: Actions (Notifications + Profile + Admin İDARƏ + Logout) */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setWorkspaceMode('roscroll')}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-bold transition-colors ${
-                workspaceMode === 'roscroll'
-                  ? 'bg-rose-600 text-white shadow-sm'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
+              data-tour="profile-btn"
+              onClick={() => setShowProfile(true)}
+              aria-label="Profil"
+              title="Profil"
+              className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
             >
-              <Clapperboard className="h-3.5 w-3.5" />
-              <span>RoScroll</span>
+              <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden sm:inline mobile-compact-hide">Profil</span>
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={markNotifsRead}
+                aria-label="Bildirişlər"
+                className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </button>
+
+              <AnimatePresence>
+                {showNotifs && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                    className="fixed right-3 top-[calc(env(safe-area-inset-top)+3.25rem)] sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
+                  >
+                    <div className="mb-2 flex items-center justify-between px-1">
+                      <span className="text-xs font-bold">Bildirişlər</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowNotifs(false)}
+                        className="text-xs text-slate-400 hover:text-slate-700"
+                      >
+                        Bağla
+                      </button>
+                    </div>
+                    <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          Telefon bildirişləri
+                        </span>
+                        {pushStatus === 'granted' ? (
+                          <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                            Aktiv
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={enablingPush}
+                            onClick={handleEnablePushFromWorkspace}
+                            className="rounded-lg bg-blue-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {pushStatus === 'ios-needs-install'
+                              ? 'iPhone təlimatı'
+                              : enablingPush
+                                ? 'Gözləyin...'
+                                : 'Aktiv et'}
+                          </button>
+                        )}
+                      </div>
+                      {canInstall && !isInstalled && (
+                        <button
+                          type="button"
+                          onClick={() => promptInstall()}
+                          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Tətbiqi telefona yüklə
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
+                      {notifications.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-slate-400">
+                          Yeni bildiriş yoxdur
+                        </div>
+                      ) : (
+                        notifications.map((n) => (
+                          <div
+                            key={n.id}
+                            className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70"
+                          >
+                            <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
+                            <div className="mt-0.5 text-slate-600 dark:text-slate-300">{n.body}</div>
+                            <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
+                              {formatTime(n.createdAt)}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {me.role === 'admin' && (
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                type="button"
+                onClick={() => {
+                  setShowAdmin(true);
+                  setAdminPendingCount(0);
+                }}
+                className="relative inline-flex h-8 sm:h-auto items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                İDARƏ
+                {adminPendingCount > 0 && (
+                  <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
+                    {adminPendingCount}
+                  </span>
+                )}
+              </motion.button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Çıxış"
+              aria-label="Çıxış"
+              className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline mobile-compact-hide">Çıxış</span>
             </button>
           </div>
         </div>
 
-        {/* Zone 2: Concise single-line navigation links */}
-        <nav className="hidden md:flex mobile-compact-hide items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+        {/* Mobile Dedicated 2nd Row Switcher: Söhbət / RoScroll */}
+        <div className="grid sm:hidden grid-cols-2 gap-1.5 px-2.5 pb-2">
           <button
             type="button"
-            onClick={toggleQuickTheme}
-            className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            onClick={() => setWorkspaceMode('chat')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-bold transition-colors ${
+              workspaceMode === 'chat'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'bg-slate-100 text-slate-600 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white'
+            }`}
           >
-            {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
-            {me.themeMode === 'dark' ? 'Açıq rejim' : 'Qaranlıq rejim'}
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>Söhbət</span>
           </button>
-        </nav>
-
-        {/* Zone 3: Actions (Notifications + Profile + Admin İDARƏ + Logout) */}
-        <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
           <button
             type="button"
-            data-tour="profile-btn"
-            onClick={() => setShowProfile(true)}
-            aria-label="Profil"
-            title="Profil"
-            className="inline-flex h-8 sm:h-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+            onClick={() => setWorkspaceMode('roscroll')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-bold transition-colors ${
+              workspaceMode === 'roscroll'
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'bg-slate-100 text-slate-600 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white'
+            }`}
           >
-            <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-            <span className="hidden sm:inline mobile-compact-hide">Profil</span>
-          </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={markNotifsRead}
-              aria-label="Bildirişlər"
-              className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
-              <Bell className="h-4 w-4" />
-              {unreadNotifCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-                  {unreadNotifCount}
-                </span>
-              )}
-            </button>
-
-            <AnimatePresence>
-              {showNotifs && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                  className="fixed right-3 top-14 sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
-                >
-                  <div className="mb-2 flex items-center justify-between px-1">
-                    <span className="text-xs font-bold">Bildirişlər</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowNotifs(false)}
-                      className="text-xs text-slate-400 hover:text-slate-700"
-                    >
-                      Bağla
-                    </button>
-                  </div>
-                  <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-800 dark:text-slate-200">
-                        Telefon bildirişləri
-                      </span>
-                      {pushStatus === 'granted' ? (
-                        <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                          Aktiv
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={enablingPush}
-                          onClick={handleEnablePushFromWorkspace}
-                          className="rounded-lg bg-blue-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-                        >
-                          {pushStatus === 'ios-needs-install'
-                            ? 'iPhone təlimatı'
-                            : enablingPush
-                              ? 'Gözləyin...'
-                              : 'Aktiv et'}
-                        </button>
-                      )}
-                    </div>
-                    {canInstall && !isInstalled && (
-                      <button
-                        type="button"
-                        onClick={() => promptInstall()}
-                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Tətbiqi telefona yüklə
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
-                    {notifications.length === 0 ? (
-                      <div className="py-6 text-center text-xs text-slate-400">
-                        Yeni bildiriş yoxdur
-                      </div>
-                    ) : (
-                      notifications.map((n) => (
-                        <div
-                          key={n.id}
-                          className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70"
-                        >
-                          <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
-                          <div className="mt-0.5 text-slate-600 dark:text-slate-300">{n.body}</div>
-                          <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
-                            {formatTime(n.createdAt)}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {me.role === 'admin' && (
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.97 }}
-              type="button"
-              onClick={() => {
-                setShowAdmin(true);
-                setAdminPendingCount(0);
-              }}
-              className="relative inline-flex h-8 sm:h-auto items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
-            >
-              <Shield className="h-3.5 w-3.5" />
-              İDARƏ
-              {adminPendingCount > 0 && (
-                <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
-                  {adminPendingCount}
-                </span>
-              )}
-            </motion.button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Çıxış"
-            aria-label="Çıxış"
-            className="inline-flex h-8 sm:h-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-2 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline mobile-compact-hide">Çıxış</span>
+            <Clapperboard className="h-3.5 w-3.5" />
+            <span>RoScroll</span>
           </button>
         </div>
       </header>

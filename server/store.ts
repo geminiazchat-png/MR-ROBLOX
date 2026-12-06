@@ -219,6 +219,28 @@ export interface ChatStore {
   savePushSubscription(sub: PushSubscriptionRow): Promise<void>;
   deletePushSubscriptionByEndpoint(endpoint: string): Promise<void>;
   getPushSubscriptionsForUsers(userIds: string[]): Promise<PushSubscriptionRow[]>;
+
+  // Pending Ringing Call Invites (for push wake-up)
+  savePendingCall(call: PendingCallRecord): Promise<void>;
+  getPendingCallsForUser(userId: string, groupIds: string[]): Promise<PendingCallRecord[]>;
+  deletePendingCallsForPair(
+    kind: 'direct' | 'group',
+    userA: string,
+    userB?: string,
+    groupId?: string,
+  ): Promise<void>;
+}
+
+export interface PendingCallRecord {
+  id: string;
+  kind: 'direct' | 'group';
+  caller_id: string;
+  target_user_id: string | null;
+  group_id: string | null;
+  is_video: number;
+  offer_json: string | null;
+  created_at: number;
+  expires_at: number;
 }
 
 export interface PushSubscriptionRow {

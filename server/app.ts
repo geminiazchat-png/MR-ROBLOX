@@ -685,9 +685,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       const recipientIds = participants.filter((id) => id !== authUser.id);
       if (recipientIds.length > 0) {
+        let groupId: string | undefined;
         let groupName: string | undefined;
         if (roomKey.startsWith('group:')) {
-          const grp = await store.getGroupById(roomKey.slice('group:'.length));
+          groupId = roomKey.slice('group:'.length);
+          const grp = await store.getGroupById(groupId);
           groupName = grp?.name || undefined;
         }
         await sendPushToUsers(store, recipientIds, {
@@ -696,6 +698,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           senderId: authUser.id,
           senderName: authUser.username,
           senderAvatarUrl: authUser.avatar_url,
+          groupId,
           groupName,
           msgType: msgType as 'text' | 'image' | 'video' | 'audio',
           preview: textContent.slice(0, 120),
@@ -862,6 +865,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const { directPeerId, groupId } = req.body ?? {};
       if (typeof directPeerId === 'string' && directPeerId) {
+        await store.deletePendingCallsForPair('direct', authUser.id, directPeerId).catch(() => {});
         await realtime.sendToUser(directPeerId, {
           type: 'call:end',
           fromUserId: authUser.id,
@@ -869,6 +873,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         });
       }
       if (typeof groupId === 'string' && groupId) {
+        await store.deletePendingCallsForPair('group', authUser.id, undefined, groupId).catch(() => {});
         const members = await store.getRoomParticipantIds(`group:${groupId}`);
         await realtime.sendToUsers(members, {
           type: 'voice:group-leave',
@@ -935,13 +940,70 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }),
   );
 
+  app.get(
+    '/api/calls/pending',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const groups = await store.getGroupsForUser(authUser.id);
+      const pending = await store.getPendingCallsForUser(
+        authUser.id,
+        groups.map((g) => g.id),
+      );
+      if (pending.length === 0) {
+        res.json({ calls: [] });
+        return;
+      }
+
+      const allUsers = await store.getAllUsers();
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const groupMap = new Map(groups.map((g) => [g.id, g]));
+
+      const calls = pending.map((c) => {
+        const caller = userMap.get(c.caller_id);
+        let offer: unknown = null;
+        if (c.offer_json) {
+          try {
+            offer = JSON.parse(c.offer_json);
+          } catch {
+            offer = null;
+          }
+        }
+        return {
+          id: c.id,
+          kind: c.kind,
+          callerId: c.caller_id,
+          caller: caller
+            ? getPublicUser(caller)
+            : {
+                id: c.caller_id,
+                username: 'İstifadəçi',
+                role: 'user',
+                avatarUrl: null,
+                activeMsgTheme: 'none',
+                unlockedThemes: [],
+              },
+          groupId: c.group_id,
+          groupName: c.group_id ? groupMap.get(c.group_id)?.name || 'Qrup' : null,
+          isVideo: Boolean(c.is_video),
+          offer,
+          createdAt: c.created_at,
+        };
+      });
+
+      res.json({ calls });
+    }),
+  );
+
   app.post(
     '/api/calls/notify',
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const { kind, targetUserId, groupId, isVideo, action } = req.body ?? {};
-      const callAction = action === 'ended' ? 'ended' : 'incoming';
+      const { kind, targetUserId, groupId, isVideo, action, offer } = req.body ?? {};
+      const validActions = ['incoming', 'ended', 'answered', 'rejected'];
+      const callAction = validActions.includes(action) ? action : 'incoming';
+      const now = Date.now();
 
       if (kind === 'group' && typeof groupId === 'string' && groupId) {
         const roomKey = `group:${groupId}`;
@@ -949,35 +1011,106 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           res.status(403).json({ error: 'Bu qrupa giriş icazəniz yoxdur' });
           return;
         }
-        const grp = await store.getGroupById(groupId);
-        const members = (await store.getRoomParticipantIds(roomKey)).filter(
-          (id) => id !== authUser.id,
-        );
-        await sendPushToUsers(store, members, {
-          kind: 'call',
-          roomKey,
-          senderId: authUser.id,
-          senderName: authUser.username,
-          senderAvatarUrl: authUser.avatar_url,
-          groupName: grp?.name || 'Qrup',
-          isVideo: Boolean(isVideo),
-          callAction,
-        }).catch(() => {});
+        if (callAction === 'incoming') {
+          await store
+            .savePendingCall({
+              id: `pcall-grp-${groupId}-${authUser.id}`,
+              kind: 'group',
+              caller_id: authUser.id,
+              target_user_id: null,
+              group_id: groupId,
+              is_video: isVideo ? 1 : 0,
+              offer_json: null,
+              created_at: now,
+              expires_at: now + 65_000,
+            })
+            .catch(() => {});
+          const grp = await store.getGroupById(groupId);
+          const members = (await store.getRoomParticipantIds(roomKey)).filter(
+            (id) => id !== authUser.id,
+          );
+          await sendPushToUsers(store, members, {
+            kind: 'call',
+            roomKey,
+            senderId: authUser.id,
+            senderName: authUser.username,
+            senderAvatarUrl: authUser.avatar_url,
+            groupId,
+            groupName: grp?.name || 'Qrup',
+            isVideo: Boolean(isVideo),
+            callAction: 'incoming',
+          }).catch(() => {});
+        } else {
+          await store.deletePendingCallsForPair('group', authUser.id, undefined, groupId).catch(() => {});
+          if (callAction === 'ended') {
+            const grp = await store.getGroupById(groupId);
+            const members = (await store.getRoomParticipantIds(roomKey)).filter(
+              (id) => id !== authUser.id,
+            );
+            await sendPushToUsers(store, members, {
+              kind: 'call',
+              roomKey,
+              senderId: authUser.id,
+              senderName: authUser.username,
+              senderAvatarUrl: authUser.avatar_url,
+              groupId,
+              groupName: grp?.name || 'Qrup',
+              isVideo: Boolean(isVideo),
+              callAction: 'ended',
+            }).catch(() => {});
+          }
+        }
         res.json({ ok: true });
         return;
       }
 
       if (typeof targetUserId === 'string' && targetUserId && targetUserId !== authUser.id) {
         const roomKey = makeDmRoomKey(authUser.id, targetUserId);
-        await sendPushToUsers(store, [targetUserId], {
-          kind: 'call',
-          roomKey,
-          senderId: authUser.id,
-          senderName: authUser.username,
-          senderAvatarUrl: authUser.avatar_url,
-          isVideo: Boolean(isVideo),
-          callAction,
-        }).catch(() => {});
+        if (callAction === 'incoming') {
+          await store
+            .savePendingCall({
+              id: `pcall-dm-${authUser.id}-${targetUserId}`,
+              kind: 'direct',
+              caller_id: authUser.id,
+              target_user_id: targetUserId,
+              group_id: null,
+              is_video: isVideo ? 1 : 0,
+              offer_json: offer ? JSON.stringify(offer) : null,
+              created_at: now,
+              expires_at: now + 65_000,
+            })
+            .catch(() => {});
+
+          await sendPushToUsers(store, [targetUserId], {
+            kind: 'call',
+            roomKey,
+            senderId: authUser.id,
+            senderName: authUser.username,
+            senderAvatarUrl: authUser.avatar_url,
+            isVideo: Boolean(isVideo),
+            callAction: 'incoming',
+          }).catch(() => {});
+        } else {
+          await store.deletePendingCallsForPair('direct', authUser.id, targetUserId).catch(() => {});
+          if (callAction === 'rejected') {
+            await realtime.sendToUser(targetUserId, {
+              type: 'call:reject',
+              fromUserId: authUser.id,
+              targetUserId,
+              reason: 'Rədd edildi',
+            });
+          } else if (callAction === 'ended') {
+            await sendPushToUsers(store, [targetUserId], {
+              kind: 'call',
+              roomKey,
+              senderId: authUser.id,
+              senderName: authUser.username,
+              senderAvatarUrl: authUser.avatar_url,
+              isVideo: Boolean(isVideo),
+              callAction: 'ended',
+            }).catch(() => {});
+          }
+        }
         res.json({ ok: true });
         return;
       }

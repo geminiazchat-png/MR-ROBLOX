@@ -77,6 +77,14 @@ self.addEventListener('push', (event) => {
 
       if (kind === 'call') {
         const callTag = `rc-call::${roomKey || senderId}::${senderId}`;
+        const groupId =
+          typeof data.groupId === 'string' && data.groupId
+            ? data.groupId
+            : roomKey.startsWith('group:')
+              ? roomKey.slice('group:'.length)
+              : '';
+        const callKind = groupId ? 'group' : 'direct';
+
         if (data.callAction === 'ended') {
           try {
             const existingCalls = await self.registration.getNotifications({ tag: callTag });
@@ -110,6 +118,13 @@ self.addEventListener('push', (event) => {
             ? 'Sizə görüntülü zəng edir...'
             : 'Sizə səsli zəng edir...';
 
+        const params = new URLSearchParams();
+        if (roomKey) params.set('room', roomKey);
+        params.set('call', '1');
+        params.set('callerId', senderId);
+        if (groupId) params.set('groupId', groupId);
+        if (data.isVideo) params.set('video', '1');
+
         await self.registration.showNotification(title, {
           body,
           icon: iconUrl,
@@ -117,12 +132,19 @@ self.addEventListener('push', (event) => {
           tag: callTag,
           renotify: true,
           requireInteraction: true,
-          vibrate: [350, 150, 350, 150, 350],
+          vibrate: [500, 200, 500, 200, 500, 200, 500],
+          actions: [
+            { action: 'accept-call', title: 'Zəngi aç' },
+            { action: 'reject-call', title: 'Bağla' },
+          ],
           data: {
             kind: 'call',
+            callKind,
+            groupId,
+            isVideo: Boolean(data.isVideo),
             roomKey,
             senderId,
-            url: roomKey ? `/?room=${encodeURIComponent(roomKey)}` : '/',
+            url: `/?${params.toString()}`,
           },
         });
         return;
@@ -194,9 +216,35 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   const notif = event.notification;
   const data = notif?.data || {};
+  const action = event.action || '';
   const roomKey = typeof data.roomKey === 'string' ? data.roomKey : '';
   const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/';
   notif.close();
+
+  if (action === 'reject-call') {
+    event.waitUntil(
+      fetch('/api/calls/notify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RobloxChat',
+        },
+        body: JSON.stringify({
+          kind: data.callKind === 'group' ? 'group' : 'direct',
+          targetUserId: data.senderId || '',
+          groupId: data.groupId || undefined,
+          action: 'rejected',
+        }),
+      }).catch(() => {}),
+    );
+    return;
+  }
+
+  const autoAccept = action === 'accept-call';
+  const finalUrl = autoAccept
+    ? `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}autoAccept=1`
+    : targetUrl;
 
   event.waitUntil(
     (async () => {
@@ -213,6 +261,11 @@ self.addEventListener('notificationclick', (event) => {
               type: 'rc-open-room',
               roomKey,
               kind: data.kind || 'message',
+              callerId: data.senderId || '',
+              groupId: data.groupId || '',
+              isVideo: Boolean(data.isVideo),
+              autoAccept,
+              ts: Date.now(),
             });
             return;
           } catch {
@@ -222,7 +275,7 @@ self.addEventListener('notificationclick', (event) => {
       }
 
       if (self.clients.openWindow) {
-        await self.clients.openWindow(targetUrl);
+        await self.clients.openWindow(finalUrl);
       }
     })(),
   );

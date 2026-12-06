@@ -102,13 +102,14 @@ export function CallOverlay({
     return () => window.clearInterval(id);
   }, [call]);
 
-  // Subtle Web Audio ringtone when incoming or outgoing
+  // Distinct dual-tone telephone ringtone for incoming/outgoing calls
   useEffect(() => {
     if (!call || call.status === 'connected') return;
     let ctx: AudioContext | null = null;
     let intervalId: number | null = null;
+    const isIncoming = call.status === 'incoming';
 
-    function playTone() {
+    function playRingBurst() {
       try {
         if (!ctx) {
           const AudioCtx =
@@ -116,24 +117,38 @@ export function CallOverlay({
             (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           ctx = new AudioCtx();
         }
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(call?.status === 'incoming' ? 520 : 420, ctx.currentTime);
-        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 0.05);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.45);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.48);
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        const now = ctx.currentTime;
+        const freqs = isIncoming ? [440, 480] : [400, 450];
+        const bursts = isIncoming ? [0, 0.28] : [0];
+
+        for (const offset of bursts) {
+          const dur = isIncoming ? 0.22 : 0.48;
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.0001, now + offset);
+          gain.gain.exponentialRampToValueAtTime(isIncoming ? 0.14 : 0.06, now + offset + 0.025);
+          gain.gain.setValueAtTime(isIncoming ? 0.14 : 0.06, now + offset + dur - 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+          gain.connect(ctx.destination);
+
+          for (const f of freqs) {
+            const osc = ctx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(f, now + offset);
+            osc.connect(gain);
+            osc.start(now + offset);
+            osc.stop(now + offset + dur + 0.02);
+          }
+        }
       } catch {
         // Autoplay restriction before user gesture
       }
     }
 
-    playTone();
-    intervalId = window.setInterval(playTone, 1900);
+    playRingBurst();
+    intervalId = window.setInterval(playRingBurst, isIncoming ? 1750 : 2100);
 
     return () => {
       if (intervalId) window.clearInterval(intervalId);

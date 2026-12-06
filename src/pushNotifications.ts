@@ -13,7 +13,108 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+export interface PendingPushNavigation {
+  roomKey: string;
+  kind: 'message' | 'call';
+  callerId?: string;
+  groupId?: string;
+  isVideo?: boolean;
+  autoAccept?: boolean;
+  ts: number;
+}
+
+const PENDING_NAV_STORAGE_KEY = 'rc_pending_push_nav';
 let swRegisterPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+let swMessageListenerBound = false;
+
+function savePendingPushNav(nav: PendingPushNavigation) {
+  try {
+    sessionStorage.setItem(PENDING_NAV_STORAGE_KEY, JSON.stringify(nav));
+  } catch {
+    // Ignore storage quota errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('rc-push-nav', { detail: nav }));
+  }
+}
+
+function bindSwMessageListener() {
+  if (swMessageListenerBound || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+  swMessageListenerBound = true;
+  navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object' || msg.type !== 'rc-open-room') return;
+    const roomKey = typeof msg.roomKey === 'string' ? msg.roomKey : '';
+    const kind = msg.kind === 'call' ? 'call' : 'message';
+    if (!roomKey && kind !== 'call') return;
+    savePendingPushNav({
+      roomKey,
+      kind,
+      callerId: typeof msg.callerId === 'string' ? msg.callerId : undefined,
+      groupId: typeof msg.groupId === 'string' ? msg.groupId : undefined,
+      isVideo: Boolean(msg.isVideo),
+      autoAccept: Boolean(msg.autoAccept),
+      ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+    });
+  });
+}
+
+export function readAndClearPendingPushNav(): PendingPushNavigation | null {
+  if (typeof window === 'undefined') return null;
+
+  // 1) Check query string from openWindow()
+  try {
+    const url = new URL(window.location.href);
+    const room = url.searchParams.get('room') || '';
+    const isCall = url.searchParams.get('call') === '1';
+    const callerId = url.searchParams.get('callerId') || '';
+    const groupId = url.searchParams.get('groupId') || '';
+    const isVideo = url.searchParams.get('video') === '1';
+    const autoAccept = url.searchParams.get('autoAccept') === '1';
+    if (room || isCall || callerId) {
+      url.searchParams.delete('room');
+      url.searchParams.delete('call');
+      url.searchParams.delete('callerId');
+      url.searchParams.delete('groupId');
+      url.searchParams.delete('video');
+      url.searchParams.delete('autoAccept');
+      const cleaned = url.pathname + (url.search ? url.search : '') + url.hash;
+      window.history.replaceState({}, '', cleaned || '/');
+      try {
+        sessionStorage.removeItem(PENDING_NAV_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      return {
+        roomKey: room,
+        kind: isCall ? 'call' : 'message',
+        callerId: callerId || undefined,
+        groupId: groupId || undefined,
+        isVideo,
+        autoAccept,
+        ts: Date.now(),
+      };
+    }
+  } catch {
+    // Ignore URL errors
+  }
+
+  // 2) Check sessionStorage saved by early SW message listener
+  try {
+    const raw = sessionStorage.getItem(PENDING_NAV_STORAGE_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(PENDING_NAV_STORAGE_KEY);
+    const parsed = JSON.parse(raw) as PendingPushNavigation;
+    if (parsed && typeof parsed.ts === 'number' && Date.now() - parsed.ts < 60_000) {
+      return parsed;
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
 
 export function isIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -57,6 +158,7 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration | nul
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return Promise.resolve(null);
   }
+  bindSwMessageListener();
   if (!swRegisterPromise) {
     swRegisterPromise = navigator.serviceWorker
       .register('/sw.js', { scope: '/' })

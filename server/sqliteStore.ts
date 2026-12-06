@@ -9,6 +9,7 @@ import {
   DbUser,
   GroupRecord,
   MessageRow,
+  PendingCallRecord,
   PhoneRequestJoined,
   PushSubscriptionRow,
   RoScrollAccountRow,
@@ -742,6 +743,97 @@ export function createSqliteStore(): ChatStore {
       return db
         .prepare(`SELECT * FROM push_subscriptions WHERE user_id IN (${placeholders})`)
         .all(...unique) as PushSubscriptionRow[];
+    },
+
+    // --- PENDING RINGING CALL INVITES ---
+    async savePendingCall(call) {
+      const now = Date.now();
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('pending_calls_v1') as { value: string } | undefined;
+      let list: PendingCallRecord[] = [];
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (Array.isArray(parsed)) list = parsed;
+        } catch {
+          list = [];
+        }
+      }
+      list = list.filter((c) => {
+        if (c.expires_at <= now) return false;
+        if (c.id === call.id) return false;
+        if (call.kind === 'direct' && c.kind === 'direct') {
+          if (
+            c.caller_id === call.caller_id &&
+            c.target_user_id === call.target_user_id
+          ) {
+            return false;
+          }
+        }
+        if (call.kind === 'group' && c.kind === 'group') {
+          if (c.caller_id === call.caller_id && c.group_id === call.group_id) {
+            return false;
+          }
+        }
+        return true;
+      });
+      list.unshift(call);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'pending_calls_v1',
+        JSON.stringify(list.slice(0, 100)),
+      );
+    },
+
+    async getPendingCallsForUser(userId, groupIds) {
+      const now = Date.now();
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('pending_calls_v1') as { value: string } | undefined;
+      if (!row?.value) return [];
+      try {
+        const list = JSON.parse(row.value) as PendingCallRecord[];
+        const groupSet = new Set(groupIds);
+        return list.filter((c) => {
+          if (c.expires_at <= now) return false;
+          if (c.kind === 'direct') return c.target_user_id === userId;
+          if (c.kind === 'group') {
+            return Boolean(c.group_id && groupSet.has(c.group_id) && c.caller_id !== userId);
+          }
+          return false;
+        });
+      } catch {
+        return [];
+      }
+    },
+
+    async deletePendingCallsForPair(kind, userA, userB, groupId) {
+      const now = Date.now();
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('pending_calls_v1') as { value: string } | undefined;
+      if (!row?.value) return;
+      try {
+        const list = JSON.parse(row.value) as PendingCallRecord[];
+        const next = list.filter((c) => {
+          if (c.expires_at <= now) return false;
+          if (kind === 'direct' && c.kind === 'direct') {
+            const matchAB = c.caller_id === userA && c.target_user_id === userB;
+            const matchBA = c.caller_id === userB && c.target_user_id === userA;
+            if (matchAB || matchBA) return false;
+          }
+          if (kind === 'group' && c.kind === 'group') {
+            if (c.caller_id === userA && (!groupId || c.group_id === groupId)) return false;
+          }
+          return true;
+        });
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'pending_calls_v1',
+          JSON.stringify(next),
+        );
+      } catch {
+        // Ignore
+      }
     },
   };
 }

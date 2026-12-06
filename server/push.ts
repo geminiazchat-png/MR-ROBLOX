@@ -10,6 +10,7 @@ export interface PushNotificationPayload {
   senderId: string;
   senderName: string;
   senderAvatarUrl: string | null;
+  groupId?: string;
   groupName?: string;
   msgType?: 'text' | 'image' | 'video' | 'audio';
   preview?: string;

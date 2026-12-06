@@ -55,7 +55,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   }
 
   return (
-    <div className="min-h-dvh w-full max-w-full overflow-x-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 flex items-stretch">
+    <div className="min-h-dvh w-full max-w-full overflow-x-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 flex items-stretch pt-[env(safe-area-inset-top)]">
       {/* Left Hero Column */}
       <div className="relative hidden lg:flex lg:w-7/12 overflow-hidden bg-slate-950">
         <motion.img
