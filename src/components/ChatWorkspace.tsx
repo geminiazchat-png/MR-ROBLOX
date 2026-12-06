@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell,
   Camera,
+  Clapperboard,
   Image as ImageIcon,
   LogOut,
   Maximize2,
@@ -38,6 +39,7 @@ import {
   uploadMediaFile,
 } from '../api';
 import {
+  primeCallKeepAlive,
   requestCallWakeLock,
   resumeKeepAliveAudio,
   startCallKeepAlive,
@@ -60,6 +62,7 @@ import { ActiveCallSession, CallOverlay } from './CallOverlay';
 import { CameraModal } from './CameraModal';
 import { ChatMessageBubble } from './ChatMessageBubble';
 import { ProfileModal } from './ProfileModal';
+import { RoScrollView } from './RoScrollView';
 import { SpotlightTour } from './SpotlightTour';
 import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
 
@@ -105,6 +108,8 @@ export function ChatWorkspace({
   const [messagesByRoom, setMessagesByRoom] = useState<Record<string, ChatMessage[]>>({});
   const [typingByRoom, setTypingByRoom] = useState<Record<string, string>>({});
 
+  const [workspaceMode, setWorkspaceMode] = useState<'chat' | 'roscroll'>('chat');
+  const [roscrollRefreshTrigger, setRoscrollRefreshTrigger] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -561,6 +566,12 @@ export function ChatWorkspace({
               audio = document.createElement('audio');
               audio.autoplay = true;
               audio.setAttribute('playsinline', 'true');
+              audio.setAttribute('webkit-playsinline', 'true');
+              audio.onpause = () => {
+                if (joinedVoiceGroupRef.current && audio?.srcObject) {
+                  audio.play().catch(() => {});
+                }
+              };
               groupAudiosRef.current.set(peerId, audio);
             }
             audio.srcObject = new MediaStream(audioTracks);
@@ -1011,6 +1022,8 @@ export function ChatWorkspace({
             groupPendingIceRef.current.set(data.fromUserId, list);
           }
         }
+      } else if (data.type === 'roscroll:updated') {
+        setRoscrollRefreshTrigger((n) => n + 1);
       }
     },
     [
@@ -1077,6 +1090,27 @@ export function ChatWorkspace({
 
     const handleVisibilityChange = () => {
       // NEVER terminate calls when tab goes hidden / user switches apps on iPhone or Android!
+      if (document.visibilityState === 'hidden') {
+        if (callStateRef.current || joinedVoiceGroupRef.current) {
+          // Immediately nudge keepalive PCM audio & call audio on Android Chrome tab switch
+          resumeKeepAliveAudio();
+          unlockRemoteAudio();
+          window.setTimeout(() => {
+            if (callStateRef.current || joinedVoiceGroupRef.current) {
+              resumeKeepAliveAudio();
+              unlockRemoteAudio();
+            }
+          }, 180);
+          window.setTimeout(() => {
+            if (callStateRef.current || joinedVoiceGroupRef.current) {
+              resumeKeepAliveAudio();
+              unlockRemoteAudio();
+            }
+          }, 600);
+        }
+        return;
+      }
+
       if (document.visibilityState === 'visible') {
         resumeKeepAliveAudio();
         requestCallWakeLock();
@@ -1133,12 +1167,15 @@ export function ChatWorkspace({
       }
     };
 
+    const handleBeforeUnload = () => handleBrowserCloseOnly();
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('beforeunload', () => handleBrowserCloseOnly());
+    window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('pagehide', handleBrowserCloseOnly);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', handleBrowserCloseOnly);
       stopCallKeepAlive();
     };
@@ -1382,6 +1419,8 @@ export function ChatWorkspace({
 
   async function startDirectCall(targetUser: PublicUser, isVideo = false) {
     if (callState || callStateRef.current) return;
+    // Prime Android Chrome MediaSession + looped PCM <audio> synchronously inside user tap gesture
+    primeCallKeepAlive(targetUser.username, isVideo);
     unlockRemoteAudio();
 
     let stream: MediaStream;
@@ -1392,6 +1431,7 @@ export function ChatWorkspace({
         try {
           stream = await requestMediaStream({ audio: true, video: false });
         } catch (audioErr: unknown) {
+          stopCallKeepAlive();
           showToast(
             'Mikrofon xətası',
             audioErr instanceof Error
@@ -1401,6 +1441,7 @@ export function ChatWorkspace({
           return;
         }
       } else {
+        stopCallKeepAlive();
         showToast(
           'Mikrofon xətası',
           firstErr instanceof Error
@@ -1467,6 +1508,8 @@ export function ChatWorkspace({
     const pending = pendingOfferRef.current;
     const current = callStateRef.current || callState;
     if (!pending || !current) return;
+    // Prime Android Chrome MediaSession + looped PCM <audio> synchronously inside user tap gesture
+    primeCallKeepAlive(current.peer.username, pending.isVideo);
     unlockRemoteAudio();
 
     let stream: MediaStream;
@@ -1577,6 +1620,8 @@ export function ChatWorkspace({
       return;
     }
     if (joinedVoiceGroupId) leaveGroupVoice();
+    const grpTitle = groupsRef.current.find((g) => g.id === groupId)?.name || 'Qrup zəngi';
+    primeCallKeepAlive(grpTitle, withVideo);
     unlockRemoteAudio();
 
     let stream: MediaStream;
@@ -1587,6 +1632,7 @@ export function ChatWorkspace({
         try {
           stream = await requestMediaStream({ audio: true, video: false });
         } catch (audioErr: unknown) {
+          stopCallKeepAlive();
           showToast(
             'Mikrofon xətası',
             audioErr instanceof Error ? audioErr.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
@@ -1594,6 +1640,7 @@ export function ChatWorkspace({
           return;
         }
       } else {
+        stopCallKeepAlive();
         showToast(
           'Mikrofon xətası',
           err instanceof Error ? err.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
@@ -1946,29 +1993,68 @@ export function ChatWorkspace({
   return (
     <div className="flex h-dvh max-h-dvh w-full max-w-full flex-col overflow-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
       {/* Hidden audio element for 1-on-1 WebRTC voice/video call */}
-      <audio ref={remoteAudioRef} autoPlay playsInline />
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        onPause={() => {
+          if (callStateRef.current && remoteAudioRef.current?.srcObject) {
+            remoteAudioRef.current.play().catch(() => {});
+          }
+        }}
+      />
 
       {/* Top Navigation Bar (Strict 3-Zone Contract) */}
       <header className="z-30 flex h-13 sm:h-16 shrink-0 items-center justify-between gap-1.5 sm:gap-4 border-b border-slate-200 bg-white px-2 sm:px-6 dark:border-slate-800 dark:bg-[#131A26]">
-        {/* Zone 1: Brand Title */}
+        {/* Zone 1: Brand Title + Mode Switch */}
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
-          <button
-            type="button"
-            onClick={() => setMobileSidebarOpen((v) => !v)}
-            className="rounded-xl p-1.5 sm:p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
-            aria-label="Menyu"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
+          {workspaceMode === 'chat' && (
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen((v) => !v)}
+              className="rounded-xl p-1.5 sm:p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
+              aria-label="Menyu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          )}
           <img
             src={ASSETS.logo}
             alt="ROBLOX CHAT"
             referrerPolicy="no-referrer"
             className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
           />
-          <span className="font-display text-[13px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
+          <span className="hidden sm:inline font-display text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
             ROBLOX CHAT
           </span>
+
+          {/* Söhbət / RoScroll Mode Toggle */}
+          <div className="flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('chat')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-bold transition-colors ${
+                workspaceMode === 'chat'
+                  ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-800 dark:text-blue-400'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              <span>Söhbət</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode('roscroll')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-bold transition-colors ${
+                workspaceMode === 'roscroll'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              <Clapperboard className="h-3.5 w-3.5" />
+              <span>RoScroll</span>
+            </button>
+          </div>
         </div>
 
         {/* Zone 2: Concise single-line navigation links */}
@@ -2102,8 +2188,19 @@ export function ChatWorkspace({
         onToggleVideo={toggleCallVideo}
       />
 
-      {/* Main Workspace Split */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {/* RoScroll Vertical Video Stage */}
+      {workspaceMode === 'roscroll' && (
+        <RoScrollView currentChatUser={me} refreshTrigger={roscrollRefreshTrigger} />
+      )}
+
+      {/* Main Workspace Split (kept mounted with CSS hidden while browsing RoScroll so active calls stay alive) */}
+      <div
+        className={
+          workspaceMode === 'chat'
+            ? 'relative flex min-h-0 flex-1 overflow-hidden'
+            : 'hidden'
+        }
+      >
         {mobileSidebarOpen && (
           <div
             onClick={() => setMobileSidebarOpen(false)}

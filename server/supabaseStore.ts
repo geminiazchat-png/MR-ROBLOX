@@ -11,6 +11,9 @@ import {
   NotificationRow,
   PhoneRequestJoined,
   RealtimeEmitter,
+  RoScrollAccountRow,
+  RoScrollCommentRow,
+  RoScrollPostRow,
 } from './store.ts';
 
 const MEDIA_BUCKET = 'roblox-chat-media';
@@ -125,9 +128,108 @@ export function createSupabaseRealtimeEmitter(supabase: SupabaseClient): Realtim
   };
 }
 
+interface RoScrollFallbackState {
+  accounts: RoScrollAccountRow[];
+  posts: RoScrollPostRow[];
+  follows: { follower_id: string; following_id: string }[];
+  likes: { post_id: string; account_id: string }[];
+  views: { post_id: string; viewer_account_id: string }[];
+  comments: RoScrollCommentRow[];
+}
+
+function normalizeRoScrollAccount(r: Record<string, unknown>): RoScrollAccountRow {
+  return {
+    id: String(r.id),
+    chat_user_id: r.chat_user_id ? String(r.chat_user_id) : null,
+    handle: String(r.handle),
+    display_name: String(r.display_name),
+    password_hash: String(r.password_hash),
+    password_enc: String(r.password_enc),
+    avatar_url: r.avatar_url ? String(r.avatar_url) : null,
+    bio: String(r.bio || ''),
+    follower_boost: Number(r.follower_boost || 0),
+    tutorial_completed: Number(r.tutorial_completed ?? 1),
+    created_at: Number(r.created_at || Date.now()),
+  };
+}
+
+function normalizeRoScrollPost(r: Record<string, unknown>): RoScrollPostRow {
+  return {
+    id: String(r.id),
+    author_id: String(r.author_id),
+    media_type: r.media_type === 'image' ? 'image' : 'video',
+    media_url: String(r.media_url),
+    caption: String(r.caption || ''),
+    music_id: r.music_id ? String(r.music_id) : null,
+    music_title: r.music_title ? String(r.music_title) : null,
+    music_url: r.music_url ? String(r.music_url) : null,
+    mute_original_audio: Number(r.mute_original_audio || 0),
+    real_views_count: Number(r.real_views_count || 0),
+    views_boost: Number(r.views_boost || 0),
+    likes_boost: Number(r.likes_boost || 0),
+    created_at: Number(r.created_at || Date.now()),
+  };
+}
+
+function normalizeRoScrollComment(r: Record<string, unknown>): RoScrollCommentRow {
+  return {
+    id: String(r.id),
+    post_id: String(r.post_id),
+    author_id: String(r.author_id),
+    content: String(r.content || ''),
+    created_at: Number(r.created_at || Date.now()),
+  };
+}
+
 export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   let seededDone = false;
   let cachedVaultKey: Buffer | null = null;
+  let roscrollTablesOk: boolean | null = null;
+
+  async function hasRoScrollTables(): Promise<boolean> {
+    if (roscrollTablesOk !== null) return roscrollTablesOk;
+    const { error } = await supabase
+      .from('roscroll_accounts')
+      .select('id', { count: 'exact', head: true });
+    if (error && (error.code === '42P01' || error.message.includes('Could not find the table') || error.message.includes('does not exist'))) {
+      roscrollTablesOk = false;
+      return false;
+    }
+    roscrollTablesOk = !error;
+    return roscrollTablesOk;
+  }
+
+  async function readFallbackState(): Promise<RoScrollFallbackState> {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'roscroll_state_v1')
+      .maybeSingle();
+    assertOk({ data, error });
+    if (data?.value) {
+      try {
+        const parsed = JSON.parse(data.value) as Partial<RoScrollFallbackState>;
+        return {
+          accounts: parsed.accounts || [],
+          posts: parsed.posts || [],
+          follows: parsed.follows || [],
+          likes: parsed.likes || [],
+          views: parsed.views || [],
+          comments: parsed.comments || [],
+        };
+      } catch {
+        // Fallback to empty
+      }
+    }
+    return { accounts: [], posts: [], follows: [], likes: [], views: [], comments: [] };
+  }
+
+  async function writeFallbackState(state: RoScrollFallbackState): Promise<void> {
+    const { error } = await supabase
+      .from('app_settings')
+      .upsert({ key: 'roscroll_state_v1', value: JSON.stringify(state) }, { onConflict: 'key' });
+    assertOk({ data: null, error });
+  }
 
   async function ensureBucket() {
     const { data: bucket } = await supabase.storage.getBucket(MEDIA_BUCKET);
@@ -688,6 +790,441 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       if (objectPath) {
         await supabase.storage.from(MEDIA_BUCKET).remove([objectPath]).catch(() => {});
       }
+    },
+
+    // --- ROSCROLL METHODS (Relational tables OR seamless app_settings fallback) ---
+    async getRoScrollAccountById(id) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_accounts')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        assertOk({ data, error });
+        return data ? normalizeRoScrollAccount(data) : null;
+      }
+      const st = await readFallbackState();
+      return st.accounts.find((a) => a.id === id) ?? null;
+    },
+
+    async getRoScrollAccountByChatUserId(chatUserId) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_accounts')
+          .select('*')
+          .eq('chat_user_id', chatUserId)
+          .maybeSingle();
+        assertOk({ data, error });
+        return data ? normalizeRoScrollAccount(data) : null;
+      }
+      const st = await readFallbackState();
+      return st.accounts.find((a) => a.chat_user_id === chatUserId) ?? null;
+    },
+
+    async getRoScrollAccountByHandle(handle) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_accounts')
+          .select('*')
+          .ilike('handle', handle)
+          .maybeSingle();
+        assertOk({ data, error });
+        return data ? normalizeRoScrollAccount(data) : null;
+      }
+      const st = await readFallbackState();
+      const lower = handle.toLowerCase();
+      return st.accounts.find((a) => a.handle.toLowerCase() === lower) ?? null;
+    },
+
+    async isRoScrollHandleTaken(handle, excludeAccountId) {
+      if (await hasRoScrollTables()) {
+        let q = supabase.from('roscroll_accounts').select('id').ilike('handle', handle);
+        if (excludeAccountId) q = q.neq('id', excludeAccountId);
+        const { data, error } = await q.maybeSingle();
+        assertOk({ data, error });
+        return Boolean(data);
+      }
+      const st = await readFallbackState();
+      const lower = handle.toLowerCase();
+      return st.accounts.some(
+        (a) => a.handle.toLowerCase() === lower && (!excludeAccountId || a.id !== excludeAccountId),
+      );
+    },
+
+    async getAllRoScrollAccounts() {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_accounts')
+          .select('*')
+          .order('created_at', { ascending: false });
+        return (assertOk({ data, error }) || []).map(normalizeRoScrollAccount);
+      }
+      const st = await readFallbackState();
+      return [...st.accounts].sort((a, b) => b.created_at - a.created_at);
+    },
+
+    async createRoScrollAccount(acc) {
+      if (await hasRoScrollTables()) {
+        if (acc.chat_user_id) {
+          await supabase
+            .from('roscroll_accounts')
+            .update({ chat_user_id: null })
+            .eq('chat_user_id', acc.chat_user_id);
+        }
+        const { data, error } = await supabase
+          .from('roscroll_accounts')
+          .insert(acc)
+          .select('*')
+          .single();
+        return normalizeRoScrollAccount(assertOk({ data, error }));
+      }
+      const st = await readFallbackState();
+      if (acc.chat_user_id) {
+        st.accounts = st.accounts.map((a) =>
+          a.chat_user_id === acc.chat_user_id ? { ...a, chat_user_id: null } : a,
+        );
+      }
+      st.accounts.unshift(acc);
+      await writeFallbackState(st);
+      return acc;
+    },
+
+    async updateRoScrollAccount(id, patch) {
+      if (await hasRoScrollTables()) {
+        if (patch.chat_user_id) {
+          await supabase
+            .from('roscroll_accounts')
+            .update({ chat_user_id: null })
+            .eq('chat_user_id', patch.chat_user_id)
+            .neq('id', id);
+        }
+        const { data, error } = await supabase
+          .from('roscroll_accounts')
+          .update(patch)
+          .eq('id', id)
+          .select('*')
+          .single();
+        return normalizeRoScrollAccount(assertOk({ data, error }));
+      }
+      const st = await readFallbackState();
+      const idx = st.accounts.findIndex((a) => a.id === id);
+      if (idx === -1) throw new Error('RoScroll hesabı tapılmadı');
+      if (patch.chat_user_id) {
+        st.accounts = st.accounts.map((a) =>
+          a.chat_user_id === patch.chat_user_id && a.id !== id ? { ...a, chat_user_id: null } : a,
+        );
+      }
+      st.accounts[idx] = { ...st.accounts[idx], ...patch };
+      await writeFallbackState(st);
+      return st.accounts[idx];
+    },
+
+    async unlinkRoScrollChatUser(chatUserId) {
+      if (await hasRoScrollTables()) {
+        await supabase
+          .from('roscroll_accounts')
+          .update({ chat_user_id: null })
+          .eq('chat_user_id', chatUserId);
+        return;
+      }
+      const st = await readFallbackState();
+      st.accounts = st.accounts.map((a) =>
+        a.chat_user_id === chatUserId ? { ...a, chat_user_id: null } : a,
+      );
+      await writeFallbackState(st);
+    },
+
+    async getAllRoScrollPosts() {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_posts')
+          .select('*')
+          .order('created_at', { ascending: false });
+        return (assertOk({ data, error }) || []).map(normalizeRoScrollPost);
+      }
+      const st = await readFallbackState();
+      return [...st.posts].sort((a, b) => b.created_at - a.created_at);
+    },
+
+    async getRoScrollPostById(id) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_posts')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        assertOk({ data, error });
+        return data ? normalizeRoScrollPost(data) : null;
+      }
+      const st = await readFallbackState();
+      return st.posts.find((p) => p.id === id) ?? null;
+    },
+
+    async createRoScrollPost(post) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_posts')
+          .insert(post)
+          .select('*')
+          .single();
+        return normalizeRoScrollPost(assertOk({ data, error }));
+      }
+      const st = await readFallbackState();
+      st.posts.unshift(post);
+      await writeFallbackState(st);
+      return post;
+    },
+
+    async deleteRoScrollPost(id) {
+      if (await hasRoScrollTables()) {
+        const { error } = await supabase.from('roscroll_posts').delete().eq('id', id);
+        assertOk({ data: null, error });
+        return;
+      }
+      const st = await readFallbackState();
+      st.posts = st.posts.filter((p) => p.id !== id);
+      st.likes = st.likes.filter((l) => l.post_id !== id);
+      st.views = st.views.filter((v) => v.post_id !== id);
+      st.comments = st.comments.filter((c) => c.post_id !== id);
+      await writeFallbackState(st);
+    },
+
+    async updateRoScrollPost(id, patch) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_posts')
+          .update(patch)
+          .eq('id', id)
+          .select('*')
+          .single();
+        return normalizeRoScrollPost(assertOk({ data, error }));
+      }
+      const st = await readFallbackState();
+      const idx = st.posts.findIndex((p) => p.id === id);
+      if (idx === -1) throw new Error('Video və ya şəkil tapılmadı');
+      st.posts[idx] = { ...st.posts[idx], ...patch };
+      await writeFallbackState(st);
+      return st.posts[idx];
+    },
+
+    async getAllRoScrollFollows() {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_follows')
+          .select('follower_id, following_id');
+        return (assertOk({ data, error }) || []).map((r) => ({
+          follower_id: String(r.follower_id),
+          following_id: String(r.following_id),
+        }));
+      }
+      const st = await readFallbackState();
+      return st.follows;
+    },
+
+    async toggleRoScrollFollow(followerId, followingId) {
+      if (followerId === followingId) throw new Error('Özünüzü izləyə bilməzsiniz');
+      if (await hasRoScrollTables()) {
+        const { data: existing } = await supabase
+          .from('roscroll_follows')
+          .select('follower_id')
+          .eq('follower_id', followerId)
+          .eq('following_id', followingId)
+          .maybeSingle();
+        if (existing) {
+          await supabase
+            .from('roscroll_follows')
+            .delete()
+            .eq('follower_id', followerId)
+            .eq('following_id', followingId);
+          return false;
+        }
+        const { error } = await supabase
+          .from('roscroll_follows')
+          .insert({ follower_id: followerId, following_id: followingId });
+        assertOk({ data: null, error });
+        return true;
+      }
+      const st = await readFallbackState();
+      const idx = st.follows.findIndex(
+        (f) => f.follower_id === followerId && f.following_id === followingId,
+      );
+      if (idx !== -1) {
+        st.follows.splice(idx, 1);
+        await writeFallbackState(st);
+        return false;
+      }
+      st.follows.push({ follower_id: followerId, following_id: followingId });
+      await writeFallbackState(st);
+      return true;
+    },
+
+    async getAllRoScrollLikes() {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_likes')
+          .select('post_id, account_id');
+        return (assertOk({ data, error }) || []).map((r) => ({
+          post_id: String(r.post_id),
+          account_id: String(r.account_id),
+        }));
+      }
+      const st = await readFallbackState();
+      return st.likes;
+    },
+
+    async toggleRoScrollLike(postId, accountId) {
+      if (await hasRoScrollTables()) {
+        const { data: existing } = await supabase
+          .from('roscroll_likes')
+          .select('post_id')
+          .eq('post_id', postId)
+          .eq('account_id', accountId)
+          .maybeSingle();
+        if (existing) {
+          await supabase
+            .from('roscroll_likes')
+            .delete()
+            .eq('post_id', postId)
+            .eq('account_id', accountId);
+          return false;
+        }
+        const { error } = await supabase
+          .from('roscroll_likes')
+          .insert({ post_id: postId, account_id: accountId });
+        assertOk({ data: null, error });
+        return true;
+      }
+      const st = await readFallbackState();
+      const idx = st.likes.findIndex((l) => l.post_id === postId && l.account_id === accountId);
+      if (idx !== -1) {
+        st.likes.splice(idx, 1);
+        await writeFallbackState(st);
+        return false;
+      }
+      st.likes.push({ post_id: postId, account_id: accountId });
+      await writeFallbackState(st);
+      return true;
+    },
+
+    async recordRoScrollView(postId, viewerAccountId) {
+      const post = await this.getRoScrollPostById(postId);
+      if (!post) return { counted: false, realViewsCount: 0 };
+      if (post.author_id === viewerAccountId) {
+        return { counted: false, realViewsCount: post.real_views_count };
+      }
+
+      if (await hasRoScrollTables()) {
+        const { data: existing } = await supabase
+          .from('roscroll_views')
+          .select('post_id')
+          .eq('post_id', postId)
+          .eq('viewer_account_id', viewerAccountId)
+          .maybeSingle();
+        if (existing) {
+          return { counted: false, realViewsCount: post.real_views_count };
+        }
+        const { error: insErr } = await supabase
+          .from('roscroll_views')
+          .insert({ post_id: postId, viewer_account_id: viewerAccountId });
+        if (insErr) {
+          return { counted: false, realViewsCount: post.real_views_count };
+        }
+        const nextViews = post.real_views_count + 1;
+        await supabase
+          .from('roscroll_posts')
+          .update({ real_views_count: nextViews })
+          .eq('id', postId);
+        return { counted: true, realViewsCount: nextViews };
+      }
+
+      const st = await readFallbackState();
+      const already = st.views.some(
+        (v) => v.post_id === postId && v.viewer_account_id === viewerAccountId,
+      );
+      if (already) {
+        return { counted: false, realViewsCount: post.real_views_count };
+      }
+      st.views.push({ post_id: postId, viewer_account_id: viewerAccountId });
+      const pIdx = st.posts.findIndex((p) => p.id === postId);
+      let nextViews = post.real_views_count;
+      if (pIdx !== -1) {
+        st.posts[pIdx].real_views_count = (st.posts[pIdx].real_views_count || 0) + 1;
+        nextViews = st.posts[pIdx].real_views_count;
+      }
+      await writeFallbackState(st);
+      return { counted: true, realViewsCount: nextViews };
+    },
+
+    async getRoScrollComments(postId) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_comments')
+          .select('*')
+          .eq('post_id', postId)
+          .order('created_at', { ascending: true });
+        return (assertOk({ data, error }) || []).map(normalizeRoScrollComment);
+      }
+      const st = await readFallbackState();
+      return st.comments
+        .filter((c) => c.post_id === postId)
+        .sort((a, b) => a.created_at - b.created_at);
+    },
+
+    async getAllRoScrollCommentCounts() {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase.from('roscroll_comments').select('post_id');
+        const rows = assertOk({ data, error }) || [];
+        const map: Record<string, number> = {};
+        for (const r of rows) {
+          const pid = String(r.post_id);
+          map[pid] = (map[pid] || 0) + 1;
+        }
+        return map;
+      }
+      const st = await readFallbackState();
+      const map: Record<string, number> = {};
+      for (const c of st.comments) map[c.post_id] = (map[c.post_id] || 0) + 1;
+      return map;
+    },
+
+    async getRoScrollCommentById(id) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_comments')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle();
+        assertOk({ data, error });
+        return data ? normalizeRoScrollComment(data) : null;
+      }
+      const st = await readFallbackState();
+      return st.comments.find((c) => c.id === id) ?? null;
+    },
+
+    async createRoScrollComment(c) {
+      if (await hasRoScrollTables()) {
+        const { data, error } = await supabase
+          .from('roscroll_comments')
+          .insert(c)
+          .select('*')
+          .single();
+        return normalizeRoScrollComment(assertOk({ data, error }));
+      }
+      const st = await readFallbackState();
+      st.comments.push(c);
+      await writeFallbackState(st);
+      return c;
+    },
+
+    async deleteRoScrollComment(id) {
+      if (await hasRoScrollTables()) {
+        const { error } = await supabase.from('roscroll_comments').delete().eq('id', id);
+        assertOk({ data: null, error });
+        return;
+      }
+      const st = await readFallbackState();
+      st.comments = st.comments.filter((c) => c.id !== id);
+      await writeFallbackState(st);
     },
   };
 }

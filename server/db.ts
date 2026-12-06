@@ -104,6 +104,73 @@ db.exec(`
     created_at INTEGER NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS roscroll_accounts (
+    id TEXT PRIMARY KEY,
+    chat_user_id TEXT UNIQUE,
+    handle TEXT UNIQUE NOT NULL,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    password_enc TEXT NOT NULL,
+    avatar_url TEXT,
+    bio TEXT NOT NULL DEFAULT '',
+    follower_boost INTEGER NOT NULL DEFAULT 0,
+    tutorial_completed INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS roscroll_posts (
+    id TEXT PRIMARY KEY,
+    author_id TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    media_url TEXT NOT NULL,
+    caption TEXT NOT NULL DEFAULT '',
+    music_id TEXT,
+    music_title TEXT,
+    music_url TEXT,
+    mute_original_audio INTEGER NOT NULL DEFAULT 0,
+    real_views_count INTEGER NOT NULL DEFAULT 0,
+    views_boost INTEGER NOT NULL DEFAULT 0,
+    likes_boost INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (author_id) REFERENCES roscroll_accounts(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_roscroll_posts_time ON roscroll_posts(created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS roscroll_follows (
+    follower_id TEXT NOT NULL,
+    following_id TEXT NOT NULL,
+    PRIMARY KEY (follower_id, following_id),
+    FOREIGN KEY (follower_id) REFERENCES roscroll_accounts(id) ON DELETE CASCADE,
+    FOREIGN KEY (following_id) REFERENCES roscroll_accounts(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS roscroll_likes (
+    post_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    PRIMARY KEY (post_id, account_id),
+    FOREIGN KEY (post_id) REFERENCES roscroll_posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id) REFERENCES roscroll_accounts(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS roscroll_views (
+    post_id TEXT NOT NULL,
+    viewer_account_id TEXT NOT NULL,
+    PRIMARY KEY (post_id, viewer_account_id),
+    FOREIGN KEY (post_id) REFERENCES roscroll_posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (viewer_account_id) REFERENCES roscroll_accounts(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS roscroll_comments (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (post_id) REFERENCES roscroll_posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (author_id) REFERENCES roscroll_accounts(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_roscroll_comments_post ON roscroll_comments(post_id, created_at ASC);
 `);
 
 try {

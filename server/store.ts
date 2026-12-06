@@ -183,6 +183,74 @@ export interface ChatStore {
   ): Promise<{ signedUrl: string; token: string; path: string; publicUrl: string }>;
   saveUploadedBuffer(filename: string, buffer: Buffer, mimeType: string): Promise<string>;
   deleteStoredMedia(mediaUrl: string): Promise<void>;
+
+  // RoScroll Social Video Platform
+  getRoScrollAccountById(id: string): Promise<RoScrollAccountRow | null>;
+  getRoScrollAccountByChatUserId(chatUserId: string): Promise<RoScrollAccountRow | null>;
+  getRoScrollAccountByHandle(handle: string): Promise<RoScrollAccountRow | null>;
+  isRoScrollHandleTaken(handle: string, excludeAccountId?: string): Promise<boolean>;
+  getAllRoScrollAccounts(): Promise<RoScrollAccountRow[]>;
+  createRoScrollAccount(acc: RoScrollAccountRow): Promise<RoScrollAccountRow>;
+  updateRoScrollAccount(id: string, patch: Partial<RoScrollAccountRow>): Promise<RoScrollAccountRow>;
+  unlinkRoScrollChatUser(chatUserId: string): Promise<void>;
+
+  getAllRoScrollPosts(): Promise<RoScrollPostRow[]>;
+  getRoScrollPostById(id: string): Promise<RoScrollPostRow | null>;
+  createRoScrollPost(post: RoScrollPostRow): Promise<RoScrollPostRow>;
+  deleteRoScrollPost(id: string): Promise<void>;
+  updateRoScrollPost(id: string, patch: Partial<RoScrollPostRow>): Promise<RoScrollPostRow>;
+
+  getAllRoScrollFollows(): Promise<{ follower_id: string; following_id: string }[]>;
+  toggleRoScrollFollow(followerId: string, followingId: string): Promise<boolean>;
+
+  getAllRoScrollLikes(): Promise<{ post_id: string; account_id: string }[]>;
+  toggleRoScrollLike(postId: string, accountId: string): Promise<boolean>;
+
+  recordRoScrollView(postId: string, viewerAccountId: string): Promise<{ counted: boolean; realViewsCount: number }>;
+
+  getRoScrollComments(postId: string): Promise<RoScrollCommentRow[]>;
+  getAllRoScrollCommentCounts(): Promise<Record<string, number>>;
+  getRoScrollCommentById(id: string): Promise<RoScrollCommentRow | null>;
+  createRoScrollComment(c: RoScrollCommentRow): Promise<RoScrollCommentRow>;
+  deleteRoScrollComment(id: string): Promise<void>;
+}
+
+export interface RoScrollAccountRow {
+  id: string;
+  chat_user_id: string | null;
+  handle: string;
+  display_name: string;
+  password_hash: string;
+  password_enc: string;
+  avatar_url: string | null;
+  bio: string;
+  follower_boost: number;
+  tutorial_completed: number;
+  created_at: number;
+}
+
+export interface RoScrollPostRow {
+  id: string;
+  author_id: string;
+  media_type: 'video' | 'image';
+  media_url: string;
+  caption: string;
+  music_id: string | null;
+  music_title: string | null;
+  music_url: string | null;
+  mute_original_audio: number;
+  real_views_count: number;
+  views_boost: number;
+  likes_boost: number;
+  created_at: number;
+}
+
+export interface RoScrollCommentRow {
+  id: string;
+  post_id: string;
+  author_id: string;
+  content: string;
+  created_at: number;
 }
 
 export function sanitizeUser(u: DbUser) {
@@ -227,3 +295,4 @@ export function getPublicUser(u: DbUser) {
 export function makeDmRoomKey(userA: string, userB: string): string {
   return userA < userB ? `dm:${userA}:${userB}` : `dm:${userB}:${userA}`;
 }
+

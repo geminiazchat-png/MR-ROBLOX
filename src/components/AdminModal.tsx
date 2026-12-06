@@ -2,11 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
+  Clapperboard,
   Copy,
   Edit3,
+  Eye,
+  Heart,
   Image as ImageIcon,
   Lock,
   MicOff,
+  Minus,
   Palette,
   Phone,
   PhoneCall,
@@ -25,11 +29,13 @@ import {
 import { ASSETS, apiFetch, uploadMediaFile } from '../api';
 import {
   AdminActiveCallRecord,
+  AdminRoScrollAccount,
   AdminUserRecord,
   GroupChat,
   LockedMsgTheme,
   MSG_THEME_CATALOG,
   PhoneRequestRecord,
+  RoScrollPost,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
@@ -43,7 +49,7 @@ interface AdminModalProps {
   onDataChanged: () => void;
 }
 
-type AdminTab = 'users' | 'create_user' | 'groups' | 'requests' | 'calls';
+type AdminTab = 'users' | 'create_user' | 'groups' | 'requests' | 'calls' | 'roscroll';
 
 export function AdminModal({
   me,
@@ -56,6 +62,13 @@ export function AdminModal({
   const [groups, setGroups] = useState<GroupChat[]>([]);
   const [serverActiveCalls, setServerActiveCalls] = useState<AdminActiveCallRecord[]>([]);
   const [requests, setRequests] = useState<PhoneRequestRecord[]>([]);
+  const [roAccounts, setRoAccounts] = useState<AdminRoScrollAccount[]>([]);
+  const [roPosts, setRoPosts] = useState<RoScrollPost[]>([]);
+  const [selectedRoAccountId, setSelectedRoAccountId] = useState<string>('');
+  const [selectedRoPostId, setSelectedRoPostId] = useState<string>('');
+  const [followerAmount, setFollowerAmount] = useState<string>('50');
+  const [postMetricAmount, setPostMetricAmount] = useState<string>('100');
+  const [roBusy, setRoBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -105,10 +118,31 @@ export function AdminModal({
       setGroups(data.groups);
       setServerActiveCalls(data.activeCalls || []);
       setRequests(data.phoneRequests);
+      await loadRoScrollOverview();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Məlumatlar yüklənmədi');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadRoScrollOverview() {
+    try {
+      const ro = await apiFetch<{
+        accounts: AdminRoScrollAccount[];
+        posts: RoScrollPost[];
+      }>('/api/admin/roscroll/overview');
+      setRoAccounts(ro.accounts);
+      setRoPosts(ro.posts);
+      if (ro.accounts.length > 0) {
+        setSelectedRoAccountId((prev) =>
+          prev && ro.accounts.some((a) => a.id === prev) ? prev : ro.accounts[0].id,
+        );
+      } else {
+        setSelectedRoAccountId('');
+      }
+    } catch {
+      // Ignore if unavailable
     }
   }
 
@@ -370,6 +404,81 @@ export function AdminModal({
     }
   }
 
+  async function handleBoostFollowers(mode: 'add' | 'remove') {
+    if (!selectedRoAccountId) {
+      setErrorMsg('Zəhmət olmasa RoScroll profili seçin');
+      return;
+    }
+    const qty = Math.floor(Number(followerAmount));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setErrorMsg('Düzgün takipçi sayı daxil edin (minimum 1)');
+      return;
+    }
+    setRoBusy(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ accounts: AdminRoScrollAccount[]; posts: RoScrollPost[] }>(
+        '/api/admin/roscroll/boost-followers',
+        {
+          method: 'POST',
+          body: JSON.stringify({ accountId: selectedRoAccountId, amount: qty, mode }),
+        },
+      );
+      setRoAccounts(res.accounts);
+      setRoPosts(res.posts);
+      onDataChanged();
+      const target = res.accounts.find((a) => a.id === selectedRoAccountId);
+      flashStatus(
+        `@${target?.handle || 'profil'} üçün ${qty} takipçi ${
+          mode === 'add' ? 'göndərildi' : 'silindi'
+        }!`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    } finally {
+      setRoBusy(false);
+    }
+  }
+
+  async function handleBoostPostMetricFor(
+    postId: string,
+    metric: 'views' | 'likes',
+    mode: 'add' | 'remove',
+  ) {
+    if (!postId) {
+      setErrorMsg('Zəhmət olmasa əvvəlcə video və ya şəkil seçin');
+      return;
+    }
+    const qty = Math.floor(Number(postMetricAmount));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setErrorMsg('Düzgün say daxil edin (minimum 1)');
+      return;
+    }
+    setRoBusy(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ accounts: AdminRoScrollAccount[]; posts: RoScrollPost[] }>(
+        '/api/admin/roscroll/boost-post',
+        {
+          method: 'POST',
+          body: JSON.stringify({ postId, metric, amount: qty, mode }),
+        },
+      );
+      setRoAccounts(res.accounts);
+      setRoPosts(res.posts);
+      onDataChanged();
+      flashStatus(
+        `Seçilən videoya ${qty} ${metric === 'views' ? 'baxış' : 'bəyənmə'} ${
+          mode === 'add' ? 'göndərildi' : 'silindi'
+        }!`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    } finally {
+      setRoBusy(false);
+    }
+  }
+
   const pendingCount = requests.filter((r) => r.status === 'pending').length;
 
   return (
@@ -471,6 +580,22 @@ export function AdminModal({
           >
             <PhoneCall className="h-3.5 w-3.5" />
             Aktiv zənglər {activeCalls.length > 0 ? `(${activeCalls.length})` : ''}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setTab('roscroll');
+              loadRoScrollOverview();
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              tab === 'roscroll'
+                ? 'bg-white text-rose-600 shadow-sm dark:bg-slate-800 dark:text-rose-400'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+            }`}
+          >
+            <Clapperboard className="h-3.5 w-3.5" />
+            RoScroll İdarəsi ({roAccounts.length})
           </button>
         </div>
 
@@ -1089,6 +1214,277 @@ export function AdminModal({
                         </div>
                       ))}
                     </div>
+                  )}
+                </motion.div>
+              )}
+
+              {tab === 'roscroll' && (
+                <motion.div
+                  key="tab-roscroll"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  className="space-y-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-bold">
+                        RoScroll Takipçi, Baxış və Bəyənmə İdarəetməsi
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        İstənilən RoScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={loadRoScrollOverview}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Yenilə
+                    </button>
+                  </div>
+
+                  {roAccounts.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
+                      Hələ heç bir RoScroll hesabı yaradılmayıb.
+                    </div>
+                  ) : (
+                    (() => {
+                      const selectedAcc =
+                        roAccounts.find((a) => a.id === selectedRoAccountId) || roAccounts[0];
+                      const accPosts = roPosts.filter((p) => p.authorId === selectedAcc?.id);
+                      const activePost =
+                        accPosts.find((p) => p.id === selectedRoPostId) || accPosts[0] || null;
+                      const effectivePostId = activePost?.id || '';
+
+                      return (
+                        <div className="grid gap-5 lg:grid-cols-2">
+                          {/* Follower Boost / Remove Card */}
+                          <div className="rounded-2xl border border-slate-200 p-4 space-y-4 dark:border-slate-800">
+                            <div>
+                              <label className="mb-1.5 block text-xs font-bold">
+                                1. RoScroll Profilini seçin
+                              </label>
+                              <select
+                                value={selectedAcc?.id || ''}
+                                onChange={(e) => {
+                                  const nextId = e.target.value;
+                                  setSelectedRoAccountId(nextId);
+                                  const firstPost = roPosts.find((p) => p.authorId === nextId);
+                                  setSelectedRoPostId(firstPost?.id || '');
+                                }}
+                                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-900"
+                              >
+                                {roAccounts.map((acc) => (
+                                  <option key={acc.id} value={acc.id}>
+                                    @{acc.handle} ({acc.displayName}) — {acc.followersCount} takipçi
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {selectedAcc && (
+                              <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/70">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <Avatar
+                                    src={selectedAcc.avatarUrl}
+                                    name={selectedAcc.displayName}
+                                    size="md"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="truncate text-xs font-bold">
+                                      {selectedAcc.displayName} (@{selectedAcc.handle})
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      Takipçi: <span className="font-mono-num font-bold">{selectedAcc.followersCount}</span> · Video/Şəkil: {selectedAcc.postsCount}
+                                    </div>
+                                    {selectedAcc.linkedChatUsername && (
+                                      <div className="text-[10px] text-blue-500">
+                                        Bağlı hesab: {selectedAcc.linkedChatUsername}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyPassword(selectedAcc.id, selectedAcc.passwordPlain)
+                                  }
+                                  title="RoScroll şifrəsini kopyala"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-slate-200/70 dark:border-slate-700 dark:hover:bg-slate-800"
+                                >
+                                  {copiedUserId === selectedAcc.id ? (
+                                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="h-3.5 w-3.5" />
+                                  )}
+                                  Şifrə
+                                </button>
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="mb-1.5 block text-xs font-bold">
+                                Takipçi sayı
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                value={followerAmount}
+                                onChange={(e) => setFollowerAmount(e.target.value)}
+                                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono-num outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-900"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                disabled={roBusy}
+                                onClick={() => handleBoostFollowers('add')}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                Takipçi göndər
+                              </button>
+                              <button
+                                type="button"
+                                disabled={roBusy}
+                                onClick={() => handleBoostFollowers('remove')}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-600 py-2.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                                Takipçi sil
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Post Views & Likes Boost / Remove Card */}
+                          <div className="rounded-2xl border border-slate-200 p-4 space-y-4 dark:border-slate-800">
+                            <div>
+                              <label className="mb-1.5 block text-xs font-bold">
+                                2. @{selectedAcc?.handle} profilinin videosunu / şəklini seçin
+                              </label>
+                              {accPosts.length === 0 ? (
+                                <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
+                                  Bu profilin hələ paylaşdığı video və ya şəkil yoxdur.
+                                </div>
+                              ) : (
+                                <select
+                                  value={effectivePostId}
+                                  onChange={(e) => setSelectedRoPostId(e.target.value)}
+                                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-900"
+                                >
+                                  {accPosts.map((p, i) => (
+                                    <option key={p.id} value={p.id}>
+                                      #{i + 1} [{p.mediaType === 'video' ? 'Video' : 'Şəkil'}]{' '}
+                                      {p.caption ? p.caption.slice(0, 36) : 'Başlıqsız paylaşım'} —{' '}
+                                      {p.viewsCount} baxış · {p.likesCount} bəyənmə
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+
+                            {activePost && (
+                              <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900/70">
+                                {activePost.mediaType === 'video' ? (
+                                  <video
+                                    src={activePost.mediaUrl}
+                                    muted
+                                    className="h-14 w-11 rounded-lg bg-black object-cover shrink-0"
+                                  />
+                                ) : (
+                                  <img
+                                    src={activePost.mediaUrl}
+                                    alt=""
+                                    className="h-14 w-11 rounded-lg bg-black object-cover shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate text-xs font-bold">
+                                    {activePost.caption || 'Başlıqsız paylaşım'}
+                                  </div>
+                                  <div className="mt-1 flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <span className="inline-flex items-center gap-1 font-mono-num">
+                                      <Eye className="h-3.5 w-3.5 text-blue-500" />
+                                      {activePost.viewsCount} baxış
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 font-mono-num">
+                                      <Heart className="h-3.5 w-3.5 text-rose-500" />
+                                      {activePost.likesCount} bəyənmə
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="mb-1.5 block text-xs font-bold">
+                                Baxış / Bəyənmə sayı
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                value={postMetricAmount}
+                                onChange={(e) => setPostMetricAmount(e.target.value)}
+                                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono-num outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-900"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                disabled={roBusy || !effectivePostId}
+                                onClick={() => {
+                                  if (effectivePostId !== selectedRoPostId) {
+                                    setSelectedRoPostId(effectivePostId);
+                                  }
+                                  handleBoostPostMetricFor(effectivePostId, 'views', 'add');
+                                }}
+                                className="inline-flex items-center justify-center gap-1 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                Baxış göndər
+                              </button>
+                              <button
+                                type="button"
+                                disabled={roBusy || !effectivePostId}
+                                onClick={() =>
+                                  handleBoostPostMetricFor(effectivePostId, 'views', 'remove')
+                                }
+                                className="inline-flex items-center justify-center gap-1 rounded-xl border border-blue-300 bg-blue-50 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                                Baxış sil
+                              </button>
+                              <button
+                                type="button"
+                                disabled={roBusy || !effectivePostId}
+                                onClick={() =>
+                                  handleBoostPostMetricFor(effectivePostId, 'likes', 'add')
+                                }
+                                className="inline-flex items-center justify-center gap-1 rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                <Heart className="h-3.5 w-3.5" />
+                                Bəyənmə göndər
+                              </button>
+                              <button
+                                type="button"
+                                disabled={roBusy || !effectivePostId}
+                                onClick={() =>
+                                  handleBoostPostMetricFor(effectivePostId, 'likes', 'remove')
+                                }
+                                className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-300 bg-rose-50 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                                Bəyənmə sil
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()
                   )}
                 </motion.div>
               )}

@@ -152,3 +152,57 @@ export type ActiveChatTarget =
   | { kind: 'dm'; userId: string }
   | { kind: 'group'; groupId: string }
   | null;
+
+export interface RoScrollAccount {
+  id: string;
+  chatUserId: string | null;
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  bio: string;
+  followersCount: number;
+  followingCount: number;
+  totalLikesCount: number;
+  tutorialCompleted: boolean;
+  createdAt: number;
+}
+
+export interface RoScrollPost {
+  id: string;
+  authorId: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  authorAvatarUrl: string | null;
+  authorChatUserId: string | null;
+  mediaType: 'video' | 'image';
+  mediaUrl: string;
+  caption: string;
+  musicId: string | null;
+  musicTitle: string | null;
+  musicUrl: string | null;
+  muteOriginalAudio: boolean;
+  likesCount: number;
+  commentsCount: number;
+  viewsCount: number;
+  likedByMe: boolean;
+  followedByMe: boolean;
+  createdAt: number;
+}
+
+export interface RoScrollComment {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorHandle: string;
+  authorDisplayName: string;
+  authorAvatarUrl: string | null;
+  content: string;
+  createdAt: number;
+}
+
+export interface AdminRoScrollAccount extends RoScrollAccount {
+  passwordPlain: string;
+  linkedChatUsername: string | null;
+  postsCount: number;
+}
+

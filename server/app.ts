@@ -18,6 +18,9 @@ import {
   LOCKED_MSG_THEME_IDS,
   makeDmRoomKey,
   RealtimeEmitter,
+  RoScrollAccountRow,
+  RoScrollCommentRow,
+  RoScrollPostRow,
   sanitizeUser,
 } from './store.ts';
 
@@ -104,7 +107,13 @@ function clearSessionCookie(req: express.Request, res: express.Response) {
 
 function isValidMediaUrl(url: unknown): url is string {
   if (typeof url !== 'string' || !url) return false;
-  if (url.startsWith('/uploads/') || url.startsWith('/src/assets/images/')) return true;
+  if (
+    url.startsWith('/uploads/') ||
+    url.startsWith('/src/assets/images/') ||
+    url.startsWith('/assets/')
+  ) {
+    return true;
+  }
   const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
   if (supaUrl && url.startsWith(`${supaUrl}/storage/v1/object/public/roblox-chat-media/`)) {
     return true;
@@ -1180,6 +1189,699 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       res.json({ ok: true, decision });
+    }),
+  );
+
+  // --- ROSCROLL SOCIAL VIDEO PLATFORM ROUTES ---
+  function normalizeRoHandle(raw: string): string {
+    return raw.trim().replace(/^@+/, '').toLowerCase();
+  }
+
+  async function buildRoScrollSnapshot(viewerChatUserId: string) {
+    const [accountsRaw, postsRaw, follows, likes, commentCounts] = await Promise.all([
+      store.getAllRoScrollAccounts(),
+      store.getAllRoScrollPosts(),
+      store.getAllRoScrollFollows(),
+      store.getAllRoScrollLikes(),
+      store.getAllRoScrollCommentCounts(),
+    ]);
+
+    const myRaw = accountsRaw.find((a) => a.chat_user_id === viewerChatUserId) || null;
+    const myAccountId = myRaw?.id || null;
+
+    const realFollowersMap = new Map<string, number>();
+    const followingCountMap = new Map<string, number>();
+    const myFollowingSet = new Set<string>();
+    for (const f of follows) {
+      realFollowersMap.set(f.following_id, (realFollowersMap.get(f.following_id) || 0) + 1);
+      followingCountMap.set(f.follower_id, (followingCountMap.get(f.follower_id) || 0) + 1);
+      if (myAccountId && f.follower_id === myAccountId) {
+        myFollowingSet.add(f.following_id);
+      }
+    }
+
+    const realLikesPerPost = new Map<string, number>();
+    const myLikedSet = new Set<string>();
+    for (const l of likes) {
+      realLikesPerPost.set(l.post_id, (realLikesPerPost.get(l.post_id) || 0) + 1);
+      if (myAccountId && l.account_id === myAccountId) {
+        myLikedSet.add(l.post_id);
+      }
+    }
+
+    const totalLikesPerAccount = new Map<string, number>();
+    const postsCountPerAccount = new Map<string, number>();
+    for (const p of postsRaw) {
+      const postLikes = Math.max(0, (realLikesPerPost.get(p.id) || 0) + (p.likes_boost || 0));
+      totalLikesPerAccount.set(p.author_id, (totalLikesPerAccount.get(p.author_id) || 0) + postLikes);
+      postsCountPerAccount.set(p.author_id, (postsCountPerAccount.get(p.author_id) || 0) + 1);
+    }
+
+    const accountById = new Map<string, RoScrollAccountRow>();
+    for (const a of accountsRaw) accountById.set(a.id, a);
+
+    const serializeAccount = (a: RoScrollAccountRow) => ({
+      id: a.id,
+      chatUserId: a.chat_user_id,
+      handle: a.handle,
+      displayName: a.display_name,
+      avatarUrl: a.avatar_url,
+      bio: a.bio || '',
+      followersCount: Math.max(0, (realFollowersMap.get(a.id) || 0) + (a.follower_boost || 0)),
+      followingCount: followingCountMap.get(a.id) || 0,
+      totalLikesCount: totalLikesPerAccount.get(a.id) || 0,
+      tutorialCompleted: Boolean(a.tutorial_completed),
+      createdAt: a.created_at,
+    });
+
+    const accounts = accountsRaw.map(serializeAccount);
+    const posts = postsRaw.map((p: RoScrollPostRow) => {
+      const author = accountById.get(p.author_id);
+      return {
+        id: p.id,
+        authorId: p.author_id,
+        authorHandle: author?.handle || 'istifadeci',
+        authorDisplayName: author?.display_name || 'RoScroll İstifadəçisi',
+        authorAvatarUrl: author?.avatar_url || null,
+        authorChatUserId: author?.chat_user_id || null,
+        mediaType: p.media_type,
+        mediaUrl: p.media_url,
+        caption: p.caption || '',
+        musicId: p.music_id || null,
+        musicTitle: p.music_title || null,
+        musicUrl: p.music_url || null,
+        muteOriginalAudio: Boolean(p.mute_original_audio),
+        likesCount: Math.max(0, (realLikesPerPost.get(p.id) || 0) + (p.likes_boost || 0)),
+        commentsCount: commentCounts[p.id] || 0,
+        viewsCount: Math.max(0, (p.real_views_count || 0) + (p.views_boost || 0)),
+        likedByMe: myLikedSet.has(p.id),
+        followedByMe: myFollowingSet.has(p.author_id),
+        createdAt: p.created_at,
+      };
+    });
+
+    return {
+      myAccount: myRaw ? serializeAccount(myRaw) : null,
+      accounts,
+      posts,
+      likedPostIds: Array.from(myLikedSet),
+      followingAccountIds: Array.from(myFollowingSet),
+      _meta: {
+        realFollowersMap,
+        realLikesPerPost,
+        postsCountPerAccount,
+      },
+    };
+  }
+
+  async function buildAdminRoScrollOverview() {
+    const vKey = await store.getVaultKey();
+    const [accountsRaw, chatUsers, snap] = await Promise.all([
+      store.getAllRoScrollAccounts(),
+      store.getAllUsers(),
+      buildRoScrollSnapshot('__admin__'),
+    ]);
+    const chatUserMap = new Map(chatUsers.map((u) => [u.id, u.username]));
+    const accMap = new Map(snap.accounts.map((a) => [a.id, a]));
+
+    const accounts = accountsRaw.map((raw) => {
+      const ser = accMap.get(raw.id)!;
+      return {
+        ...ser,
+        passwordPlain: decryptVaultPassword(raw.password_enc, vKey),
+        linkedChatUsername: raw.chat_user_id ? chatUserMap.get(raw.chat_user_id) || null : null,
+        postsCount: snap._meta.postsCountPerAccount.get(raw.id) || 0,
+      };
+    });
+
+    return {
+      accounts,
+      posts: snap.posts,
+    };
+  }
+
+  app.get(
+    '/api/roscroll/bootstrap',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      res.json({
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/account/register',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { displayName, handle, password, avatarUrl, bio } = req.body ?? {};
+      if (typeof displayName !== 'string' || typeof handle !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Ad, takma ad və şifrə daxil edin' });
+        return;
+      }
+      const cleanName = displayName.trim();
+      const rawHandle = handle.trim().replace(/^@+/, '');
+      if (!cleanName) {
+        res.status(400).json({ error: 'Görünən ad daxil edin' });
+        return;
+      }
+      if (!rawHandle || hasWhitespace(rawHandle) || hasWhitespace(password)) {
+        res.status(400).json({ error: 'Takma ad və şifrədə boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanHandle = normalizeRoHandle(rawHandle);
+      if (cleanHandle.length < 2) {
+        res.status(400).json({ error: 'Takma ad minimum 2 simvol olmalıdır' });
+        return;
+      }
+      if (password.length < 4) {
+        res.status(400).json({ error: 'RoScroll şifrəsi minimum 4 simvol olmalıdır' });
+        return;
+      }
+      if (await store.isRoScrollHandleTaken(cleanHandle)) {
+        res.status(409).json({ error: 'Bu takma ad (@handle) artıq istifadə olunur' });
+        return;
+      }
+
+      // Auto-unlink any previously linked RoScroll account on this chat user
+      await store.unlinkRoScrollChatUser(authUser.id);
+      const vKey = await store.getVaultKey();
+      const safeBio = typeof bio === 'string' ? bio.trim().slice(0, 180) : '';
+      const safeAvatar = isValidMediaUrl(avatarUrl) ? avatarUrl : null;
+
+      await store.createRoScrollAccount({
+        id: `rs-${crypto.randomUUID()}`,
+        chat_user_id: authUser.id,
+        handle: cleanHandle,
+        display_name: cleanName.slice(0, 40),
+        password_hash: hashPassword(password),
+        password_enc: encryptVaultPassword(password, vKey),
+        avatar_url: safeAvatar,
+        bio: safeBio,
+        follower_boost: 0,
+        tutorial_completed: 1,
+        created_at: Date.now(),
+      });
+
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/account/login',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { handle, password } = req.body ?? {};
+      if (typeof handle !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Takma ad və şifrə daxil edin' });
+        return;
+      }
+      const rawHandle = handle.trim().replace(/^@+/, '');
+      if (!rawHandle || !password || hasWhitespace(rawHandle) || hasWhitespace(password)) {
+        res.status(400).json({ error: 'Takma ad və şifrədə boşluq ola bilməz' });
+        return;
+      }
+      const cleanHandle = normalizeRoHandle(rawHandle);
+      const acc = await store.getRoScrollAccountByHandle(cleanHandle);
+      if (!acc || !verifyPassword(password, acc.password_hash)) {
+        res.status(401).json({ error: 'RoScroll takma adı və ya şifrəsi yanlışdır' });
+        return;
+      }
+
+      await store.unlinkRoScrollChatUser(authUser.id);
+      await store.updateRoScrollAccount(acc.id, {
+        chat_user_id: authUser.id,
+        tutorial_completed: 1,
+      });
+
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/account/logout',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      await store.unlinkRoScrollChatUser(authUser.id);
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      res.json({
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/account/update',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      if (!myAcc) {
+        res.status(404).json({ error: 'RoScroll hesabınız tapılmadı' });
+        return;
+      }
+
+      const { displayName, handle, password, avatarUrl, bio } = req.body ?? {};
+      const patch: Partial<RoScrollAccountRow> = {};
+
+      if (typeof displayName === 'string' && displayName.trim()) {
+        patch.display_name = displayName.trim().slice(0, 40);
+      }
+
+      if (typeof handle === 'string' && handle.trim()) {
+        const rawHandle = handle.trim().replace(/^@+/, '');
+        if (hasWhitespace(rawHandle)) {
+          res.status(400).json({ error: 'Takma adda boşluq ola bilməz' });
+          return;
+        }
+        const cleanHandle = normalizeRoHandle(rawHandle);
+        if (cleanHandle.length < 2) {
+          res.status(400).json({ error: 'Takma ad minimum 2 simvol olmalıdır' });
+          return;
+        }
+        if (cleanHandle !== myAcc.handle && (await store.isRoScrollHandleTaken(cleanHandle, myAcc.id))) {
+          res.status(409).json({ error: 'Bu takma ad artıq tutulub' });
+          return;
+        }
+        patch.handle = cleanHandle;
+      }
+
+      // RoScroll password update (completely independent of ROBLOX CHAT password)
+      if (typeof password === 'string' && password.length > 0) {
+        if (hasWhitespace(password)) {
+          res.status(400).json({ error: 'Şifrədə boşluq ola bilməz' });
+          return;
+        }
+        if (password.length < 4) {
+          res.status(400).json({ error: 'Şifrə minimum 4 simvol olmalıdır' });
+          return;
+        }
+        const vKey = await store.getVaultKey();
+        patch.password_hash = hashPassword(password);
+        patch.password_enc = encryptVaultPassword(password, vKey);
+      }
+
+      if (avatarUrl === null) {
+        patch.avatar_url = null;
+      } else if (isValidMediaUrl(avatarUrl)) {
+        patch.avatar_url = avatarUrl;
+      }
+
+      if (typeof bio === 'string') {
+        patch.bio = bio.trim().slice(0, 180);
+      }
+
+      await store.updateRoScrollAccount(myAcc.id, patch);
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/posts',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      if (!myAcc) {
+        res.status(403).json({ error: 'Paylaşım etmək üçün əvvəlcə RoScroll hesabı yaradın' });
+        return;
+      }
+
+      const { mediaType, mediaUrl, caption, musicId, musicTitle, musicUrl, muteOriginalAudio } =
+        req.body ?? {};
+      if (mediaType !== 'video' && mediaType !== 'image') {
+        res.status(400).json({ error: 'Yalnız video və ya şəkil yükləmək olar' });
+        return;
+      }
+      if (!isValidMediaUrl(mediaUrl)) {
+        res.status(400).json({ error: 'Yüklənən media faylı tapılmadı' });
+        return;
+      }
+
+      const safeMusicId = typeof musicId === 'string' && musicId.trim() ? musicId.trim() : null;
+      const safeMusicTitle =
+        typeof musicTitle === 'string' && musicTitle.trim() ? musicTitle.trim().slice(0, 80) : null;
+      const safeMusicUrl = isValidMediaUrl(musicUrl) ? musicUrl : null;
+      const safeCaption = typeof caption === 'string' ? caption.trim().slice(0, 300) : '';
+
+      const postId = `rspost-${crypto.randomUUID()}`;
+      await store.createRoScrollPost({
+        id: postId,
+        author_id: myAcc.id,
+        media_type: mediaType,
+        media_url: mediaUrl,
+        caption: safeCaption,
+        music_id: safeMusicId,
+        music_title: safeMusicTitle,
+        music_url: safeMusicUrl,
+        mute_original_audio: muteOriginalAudio ? 1 : 0,
+        real_views_count: 0,
+        views_boost: 0,
+        likes_boost: 0,
+        created_at: Date.now(),
+      });
+
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({
+        createdPostId: postId,
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.delete(
+    '/api/roscroll/posts/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const post = await store.getRoScrollPostById(req.params.id);
+      if (!post) {
+        res.status(404).json({ error: 'Paylaşım tapılmadı' });
+        return;
+      }
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      const isAuthor = Boolean(myAcc && post.author_id === myAcc.id);
+      if (!isAuthor && authUser.role !== 'admin') {
+        res.status(403).json({ error: 'Bu paylaşımı silməyə icazəniz yoxdur' });
+        return;
+      }
+
+      if (post.media_url) await store.deleteStoredMedia(post.media_url);
+      if (post.music_url) await store.deleteStoredMedia(post.music_url);
+      await store.deleteRoScrollPost(post.id);
+
+      const snap = await buildRoScrollSnapshot(authUser.id);
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({
+        ok: true,
+        myAccount: snap.myAccount,
+        accounts: snap.accounts,
+        posts: snap.posts,
+        likedPostIds: snap.likedPostIds,
+        followingAccountIds: snap.followingAccountIds,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/posts/:id/like',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      if (!myAcc) {
+        res.status(403).json({ error: 'Bəyənmək üçün əvvəlcə RoScroll hesabınıza daxil olun' });
+        return;
+      }
+      const post = await store.getRoScrollPostById(req.params.id);
+      if (!post) {
+        res.status(404).json({ error: 'Video tapılmadı' });
+        return;
+      }
+      const liked = await store.toggleRoScrollLike(post.id, myAcc.id);
+      const likes = (await store.getAllRoScrollLikes()).filter((l) => l.post_id === post.id);
+      const likesCount = Math.max(0, likes.length + (post.likes_boost || 0));
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({ ok: true, postId: post.id, liked, likesCount });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/posts/:id/view',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const post = await store.getRoScrollPostById(req.params.id);
+      if (!post) {
+        res.status(404).json({ error: 'Video tapılmadı' });
+        return;
+      }
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      const authorAcc = await store.getRoScrollAccountById(post.author_id);
+
+      // Creator NEVER counts a view on their own post
+      if (
+        (myAcc && post.author_id === myAcc.id) ||
+        (authorAcc?.chat_user_id && authorAcc.chat_user_id === authUser.id)
+      ) {
+        res.json({
+          counted: false,
+          viewsCount: Math.max(0, (post.real_views_count || 0) + (post.views_boost || 0)),
+        });
+        return;
+      }
+
+      const viewerKey = myAcc ? myAcc.id : `chat:${authUser.id}`;
+      const { counted, realViewsCount } = await store.recordRoScrollView(post.id, viewerKey);
+      const viewsCount = Math.max(0, realViewsCount + (post.views_boost || 0));
+      if (counted) {
+        await realtime.broadcastAll({ type: 'roscroll:updated' });
+      }
+      res.json({ counted, viewsCount });
+    }),
+  );
+
+  app.get(
+    '/api/roscroll/posts/:id/comments',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const [commentsRaw, accountsRaw] = await Promise.all([
+        store.getRoScrollComments(req.params.id),
+        store.getAllRoScrollAccounts(),
+      ]);
+      const accMap = new Map(accountsRaw.map((a) => [a.id, a]));
+      const comments = commentsRaw.map((c: RoScrollCommentRow) => {
+        const a = accMap.get(c.author_id);
+        return {
+          id: c.id,
+          postId: c.post_id,
+          authorId: c.author_id,
+          authorHandle: a?.handle || 'istifadeci',
+          authorDisplayName: a?.display_name || 'RoScroll İstifadəçisi',
+          authorAvatarUrl: a?.avatar_url || null,
+          content: c.content,
+          createdAt: c.created_at,
+        };
+      });
+      res.json({ comments });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/posts/:id/comments',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      if (!myAcc) {
+        res.status(403).json({ error: 'Yorum yazmaq üçün əvvəlcə RoScroll hesabınıza daxil olun' });
+        return;
+      }
+      const post = await store.getRoScrollPostById(req.params.id);
+      if (!post) {
+        res.status(404).json({ error: 'Paylaşım tapılmadı' });
+        return;
+      }
+      const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+      if (!content) {
+        res.status(400).json({ error: 'Yorum boş ola bilməz' });
+        return;
+      }
+      const created = await store.createRoScrollComment({
+        id: `rscmt-${crypto.randomUUID()}`,
+        post_id: post.id,
+        author_id: myAcc.id,
+        content: content.slice(0, 400),
+        created_at: Date.now(),
+      });
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({
+        comment: {
+          id: created.id,
+          postId: created.post_id,
+          authorId: created.author_id,
+          authorHandle: myAcc.handle,
+          authorDisplayName: myAcc.display_name,
+          authorAvatarUrl: myAcc.avatar_url,
+          content: created.content,
+          createdAt: created.created_at,
+        },
+      });
+    }),
+  );
+
+  app.delete(
+    '/api/roscroll/comments/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const c = await store.getRoScrollCommentById(req.params.id);
+      if (!c) {
+        res.status(404).json({ error: 'Yorum tapılmadı' });
+        return;
+      }
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      const post = await store.getRoScrollPostById(c.post_id);
+      const canDelete =
+        authUser.role === 'admin' ||
+        (myAcc && (c.author_id === myAcc.id || post?.author_id === myAcc.id));
+      if (!canDelete) {
+        res.status(403).json({ error: 'Bu yorumu silməyə icazəniz yoxdur' });
+        return;
+      }
+      await store.deleteRoScrollComment(c.id);
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/roscroll/accounts/:id/follow',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
+      if (!myAcc) {
+        res.status(403).json({ error: 'Takib etmək üçün əvvəlcə RoScroll hesabınıza daxil olun' });
+        return;
+      }
+      const targetAcc = await store.getRoScrollAccountById(req.params.id);
+      if (!targetAcc) {
+        res.status(404).json({ error: 'Hesab tapılmadı' });
+        return;
+      }
+      if (targetAcc.id === myAcc.id || targetAcc.chat_user_id === authUser.id) {
+        res.status(400).json({ error: 'Heç kim özü özünü takib edə bilməz' });
+        return;
+      }
+
+      const following = await store.toggleRoScrollFollow(myAcc.id, targetAcc.id);
+      const follows = await store.getAllRoScrollFollows();
+      const realFollowers = follows.filter((f) => f.following_id === targetAcc.id).length;
+      const followersCount = Math.max(0, realFollowers + (targetAcc.follower_boost || 0));
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({ ok: true, targetAccountId: targetAcc.id, following, followersCount });
+    }),
+  );
+
+  // --- ADMIN ROSCROLL MANAGEMENT ---
+  app.get(
+    '/api/admin/roscroll/overview',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (_req, res) => {
+      const overview = await buildAdminRoScrollOverview();
+      res.json(overview);
+    }),
+  );
+
+  app.post(
+    '/api/admin/roscroll/boost-followers',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const { accountId, amount, mode } = req.body ?? {};
+      const qty = Math.floor(Number(amount));
+      if (typeof accountId !== 'string' || !accountId || !Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: 'Hesab və düzgün say (minimum 1) daxil edin' });
+        return;
+      }
+      const acc = await store.getRoScrollAccountById(accountId);
+      if (!acc) {
+        res.status(404).json({ error: 'RoScroll hesabı tapılmadı' });
+        return;
+      }
+      const follows = await store.getAllRoScrollFollows();
+      const realFollowers = follows.filter((f) => f.following_id === acc.id).length;
+      const delta = mode === 'remove' ? -qty : qty;
+      const nextBoost = Math.max(-realFollowers, (acc.follower_boost || 0) + delta);
+      await store.updateRoScrollAccount(acc.id, { follower_boost: nextBoost });
+
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      const overview = await buildAdminRoScrollOverview();
+      res.json(overview);
+    }),
+  );
+
+  app.post(
+    '/api/admin/roscroll/boost-post',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const { postId, metric, amount, mode } = req.body ?? {};
+      const qty = Math.floor(Number(amount));
+      if (
+        typeof postId !== 'string' ||
+        !postId ||
+        (metric !== 'views' && metric !== 'likes') ||
+        !Number.isFinite(qty) ||
+        qty <= 0
+      ) {
+        res.status(400).json({ error: 'Video, növ və düzgün say (minimum 1) seçin' });
+        return;
+      }
+      const post = await store.getRoScrollPostById(postId);
+      if (!post) {
+        res.status(404).json({ error: 'Video/şəkil tapılmadı' });
+        return;
+      }
+
+      const delta = mode === 'remove' ? -qty : qty;
+      if (metric === 'views') {
+        const nextViewsBoost = Math.max(-(post.real_views_count || 0), (post.views_boost || 0) + delta);
+        await store.updateRoScrollPost(post.id, { views_boost: nextViewsBoost });
+      } else {
+        const likes = (await store.getAllRoScrollLikes()).filter((l) => l.post_id === post.id);
+        const realLikes = likes.length;
+        const nextLikesBoost = Math.max(-realLikes, (post.likes_boost || 0) + delta);
+        await store.updateRoScrollPost(post.id, { likes_boost: nextLikesBoost });
+      }
+
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      const overview = await buildAdminRoScrollOverview();
+      res.json(overview);
     }),
   );
 

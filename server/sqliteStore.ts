@@ -1,7 +1,16 @@
 import fs from 'fs';
 import path from 'path';
 import { db, uploadsDir, vaultKey } from './db.ts';
-import { ChatStore, DbUser, GroupRecord, MessageRow, PhoneRequestJoined } from './store.ts';
+import {
+  ChatStore,
+  DbUser,
+  GroupRecord,
+  MessageRow,
+  PhoneRequestJoined,
+  RoScrollAccountRow,
+  RoScrollCommentRow,
+  RoScrollPostRow,
+} from './store.ts';
 
 export function createSqliteStore(): ChatStore {
   return {
@@ -408,6 +417,265 @@ export function createSqliteStore(): ChatStore {
           // Ignore
         }
       }
+    },
+
+    // --- ROSCROLL METHODS ---
+    async getRoScrollAccountById(id) {
+      const row = db
+        .prepare('SELECT * FROM roscroll_accounts WHERE id = ?')
+        .get(id) as RoScrollAccountRow | undefined;
+      return row ?? null;
+    },
+
+    async getRoScrollAccountByChatUserId(chatUserId) {
+      const row = db
+        .prepare('SELECT * FROM roscroll_accounts WHERE chat_user_id = ?')
+        .get(chatUserId) as RoScrollAccountRow | undefined;
+      return row ?? null;
+    },
+
+    async getRoScrollAccountByHandle(handle) {
+      const row = db
+        .prepare('SELECT * FROM roscroll_accounts WHERE LOWER(handle) = LOWER(?)')
+        .get(handle) as RoScrollAccountRow | undefined;
+      return row ?? null;
+    },
+
+    async isRoScrollHandleTaken(handle, excludeAccountId) {
+      const row = excludeAccountId
+        ? db
+            .prepare('SELECT id FROM roscroll_accounts WHERE LOWER(handle) = LOWER(?) AND id != ?')
+            .get(handle, excludeAccountId)
+        : db.prepare('SELECT id FROM roscroll_accounts WHERE LOWER(handle) = LOWER(?)').get(handle);
+      return Boolean(row);
+    },
+
+    async getAllRoScrollAccounts() {
+      return db
+        .prepare('SELECT * FROM roscroll_accounts ORDER BY created_at DESC')
+        .all() as RoScrollAccountRow[];
+    },
+
+    async createRoScrollAccount(acc) {
+      if (acc.chat_user_id) {
+        db.prepare('UPDATE roscroll_accounts SET chat_user_id = NULL WHERE chat_user_id = ?').run(
+          acc.chat_user_id,
+        );
+      }
+      db.prepare(
+        `INSERT INTO roscroll_accounts (
+          id, chat_user_id, handle, display_name, password_hash, password_enc,
+          avatar_url, bio, follower_boost, tutorial_completed, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        acc.id,
+        acc.chat_user_id,
+        acc.handle,
+        acc.display_name,
+        acc.password_hash,
+        acc.password_enc,
+        acc.avatar_url,
+        acc.bio,
+        acc.follower_boost,
+        acc.tutorial_completed,
+        acc.created_at,
+      );
+      return (await this.getRoScrollAccountById(acc.id))!;
+    },
+
+    async updateRoScrollAccount(id, patch) {
+      const current = await this.getRoScrollAccountById(id);
+      if (!current) throw new Error('RoScroll hesabı tapılmadı');
+      if (patch.chat_user_id) {
+        db.prepare(
+          'UPDATE roscroll_accounts SET chat_user_id = NULL WHERE chat_user_id = ? AND id != ?',
+        ).run(patch.chat_user_id, id);
+      }
+      const next = { ...current, ...patch };
+      db.prepare(
+        `UPDATE roscroll_accounts SET
+          chat_user_id = ?, handle = ?, display_name = ?, password_hash = ?, password_enc = ?,
+          avatar_url = ?, bio = ?, follower_boost = ?, tutorial_completed = ?
+         WHERE id = ?`,
+      ).run(
+        next.chat_user_id,
+        next.handle,
+        next.display_name,
+        next.password_hash,
+        next.password_enc,
+        next.avatar_url,
+        next.bio,
+        next.follower_boost,
+        next.tutorial_completed,
+        id,
+      );
+      return (await this.getRoScrollAccountById(id))!;
+    },
+
+    async unlinkRoScrollChatUser(chatUserId) {
+      db.prepare('UPDATE roscroll_accounts SET chat_user_id = NULL WHERE chat_user_id = ?').run(
+        chatUserId,
+      );
+    },
+
+    async getAllRoScrollPosts() {
+      return db
+        .prepare('SELECT * FROM roscroll_posts ORDER BY created_at DESC')
+        .all() as RoScrollPostRow[];
+    },
+
+    async getRoScrollPostById(id) {
+      const row = db
+        .prepare('SELECT * FROM roscroll_posts WHERE id = ?')
+        .get(id) as RoScrollPostRow | undefined;
+      return row ?? null;
+    },
+
+    async createRoScrollPost(post) {
+      db.prepare(
+        `INSERT INTO roscroll_posts (
+          id, author_id, media_type, media_url, caption, music_id, music_title,
+          music_url, mute_original_audio, real_views_count, views_boost, likes_boost, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        post.id,
+        post.author_id,
+        post.media_type,
+        post.media_url,
+        post.caption,
+        post.music_id,
+        post.music_title,
+        post.music_url,
+        post.mute_original_audio,
+        post.real_views_count,
+        post.views_boost,
+        post.likes_boost,
+        post.created_at,
+      );
+      return (await this.getRoScrollPostById(post.id))!;
+    },
+
+    async deleteRoScrollPost(id) {
+      db.prepare('DELETE FROM roscroll_posts WHERE id = ?').run(id);
+    },
+
+    async updateRoScrollPost(id, patch) {
+      const current = await this.getRoScrollPostById(id);
+      if (!current) throw new Error('Video və ya şəkil tapılmadı');
+      const next = { ...current, ...patch };
+      db.prepare(
+        `UPDATE roscroll_posts SET
+          caption = ?, real_views_count = ?, views_boost = ?, likes_boost = ?
+         WHERE id = ?`,
+      ).run(next.caption, next.real_views_count, next.views_boost, next.likes_boost, id);
+      return (await this.getRoScrollPostById(id))!;
+    },
+
+    async getAllRoScrollFollows() {
+      return db
+        .prepare('SELECT follower_id, following_id FROM roscroll_follows')
+        .all() as { follower_id: string; following_id: string }[];
+    },
+
+    async toggleRoScrollFollow(followerId, followingId) {
+      if (followerId === followingId) throw new Error('Özünüzü izləyə bilməzsiniz');
+      const existing = db
+        .prepare('SELECT 1 FROM roscroll_follows WHERE follower_id = ? AND following_id = ?')
+        .get(followerId, followingId);
+      if (existing) {
+        db.prepare('DELETE FROM roscroll_follows WHERE follower_id = ? AND following_id = ?').run(
+          followerId,
+          followingId,
+        );
+        return false;
+      }
+      db.prepare('INSERT INTO roscroll_follows (follower_id, following_id) VALUES (?, ?)').run(
+        followerId,
+        followingId,
+      );
+      return true;
+    },
+
+    async getAllRoScrollLikes() {
+      return db
+        .prepare('SELECT post_id, account_id FROM roscroll_likes')
+        .all() as { post_id: string; account_id: string }[];
+    },
+
+    async toggleRoScrollLike(postId, accountId) {
+      const existing = db
+        .prepare('SELECT 1 FROM roscroll_likes WHERE post_id = ? AND account_id = ?')
+        .get(postId, accountId);
+      if (existing) {
+        db.prepare('DELETE FROM roscroll_likes WHERE post_id = ? AND account_id = ?').run(
+          postId,
+          accountId,
+        );
+        return false;
+      }
+      db.prepare('INSERT INTO roscroll_likes (post_id, account_id) VALUES (?, ?)').run(
+        postId,
+        accountId,
+      );
+      return true;
+    },
+
+    async recordRoScrollView(postId, viewerAccountId) {
+      const post = await this.getRoScrollPostById(postId);
+      if (!post) return { counted: false, realViewsCount: 0 };
+      if (post.author_id === viewerAccountId) {
+        return { counted: false, realViewsCount: post.real_views_count };
+      }
+      const existing = db
+        .prepare('SELECT 1 FROM roscroll_views WHERE post_id = ? AND viewer_account_id = ?')
+        .get(postId, viewerAccountId);
+      if (existing) {
+        return { counted: false, realViewsCount: post.real_views_count };
+      }
+      const tx = db.transaction(() => {
+        db.prepare(
+          'INSERT OR IGNORE INTO roscroll_views (post_id, viewer_account_id) VALUES (?, ?)',
+        ).run(postId, viewerAccountId);
+        db.prepare(
+          'UPDATE roscroll_posts SET real_views_count = real_views_count + 1 WHERE id = ?',
+        ).run(postId);
+      });
+      tx();
+      const updated = await this.getRoScrollPostById(postId);
+      return { counted: true, realViewsCount: updated?.real_views_count ?? post.real_views_count + 1 };
+    },
+
+    async getRoScrollComments(postId) {
+      return db
+        .prepare('SELECT * FROM roscroll_comments WHERE post_id = ? ORDER BY created_at ASC')
+        .all(postId) as RoScrollCommentRow[];
+    },
+
+    async getAllRoScrollCommentCounts() {
+      const rows = db
+        .prepare('SELECT post_id, COUNT(*) as cnt FROM roscroll_comments GROUP BY post_id')
+        .all() as { post_id: string; cnt: number }[];
+      const map: Record<string, number> = {};
+      for (const r of rows) map[r.post_id] = r.cnt;
+      return map;
+    },
+
+    async getRoScrollCommentById(id) {
+      const row = db
+        .prepare('SELECT * FROM roscroll_comments WHERE id = ?')
+        .get(id) as RoScrollCommentRow | undefined;
+      return row ?? null;
+    },
+
+    async createRoScrollComment(c) {
+      db.prepare(
+        'INSERT INTO roscroll_comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).run(c.id, c.post_id, c.author_id, c.content, c.created_at);
+      return c;
+    },
+
+    async deleteRoScrollComment(id) {
+      db.prepare('DELETE FROM roscroll_comments WHERE id = ?').run(id);
     },
   };
 }
