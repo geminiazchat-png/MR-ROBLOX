@@ -1,6 +1,9 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { registerServiceWorker } from './pushNotifications';
+
+registerServiceWorker();
 
 if (typeof document !== 'undefined') {
   const blockZoom = (e: Event) => e.preventDefault();

@@ -1,19 +1,29 @@
 import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Bell,
+  BellRing,
   Camera,
   Check,
+  Download,
   Image as ImageIcon,
   Lock,
   Moon,
   Phone,
   Send,
+  Share,
   Sparkles,
   Sun,
   User,
   X,
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
+import {
+  getPushCapabilityStatus,
+  PushCapabilityStatus,
+  requestAndEnablePush,
+  usePWAInstall,
+} from '../pushNotifications';
 import { MSG_THEME_CATALOG, MsgTheme, ThemeMode, UserMe } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
@@ -27,6 +37,7 @@ interface ProfileModalProps {
   onPhoneRequested: () => void;
   onOpenCameraForAvatar: (onCaptured: (url: string) => void) => void;
   onPasswordLengthChange?: (len: number) => void;
+  onPushStatusChanged?: (status: PushCapabilityStatus) => void;
   isTourActive?: boolean;
 }
 
@@ -38,6 +49,7 @@ export function ProfileModal({
   onPhoneRequested,
   onOpenCameraForAvatar,
   onPasswordLengthChange,
+  onPushStatusChanged,
   isTourActive = false,
 }: ProfileModalProps) {
   const [username, setUsername] = useState(me.username);
@@ -51,7 +63,27 @@ export function ProfileModal({
   const [reqLoading, setReqLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [pushStatus, setPushStatus] = useState<PushCapabilityStatus>(() =>
+    getPushCapabilityStatus(),
+  );
+  const [enablingPush, setEnablingPush] = useState(false);
+  const { canInstall, isInstalled, promptInstall } = usePWAInstall();
   const fileRef = useRef<HTMLInputElement>(null);
+
+  async function handleEnablePhonePush() {
+    setEnablingPush(true);
+    setError('');
+    setSuccess('');
+    const res = await requestAndEnablePush();
+    setPushStatus(res.status);
+    onPushStatusChanged?.(res.status);
+    setEnablingPush(false);
+    if (res.ok) {
+      setSuccess('Telefon bildirişləri aktiv edildi!');
+    } else if (res.error) {
+      setError(res.error);
+    }
+  }
 
   const phoneEditable = me.role === 'admin' || me.canChangePhone;
 
@@ -282,6 +314,75 @@ export function ProfileModal({
                   <Send className="h-3.5 w-3.5" />
                   {pendingPhoneRequest ? 'İstək göndərilib' : reqLoading ? 'Göndərilir...' : 'İcazə istə'}
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* Phone Push Notifications & PWA Install */}
+          <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <Bell className="h-3.5 w-3.5 text-blue-500" />
+                Telefon Bildirişləri (iPhone və Android)
+              </span>
+              {pushStatus === 'granted' && (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                  <Check className="h-3 w-3" />
+                  Aktivdir
+                </span>
+              )}
+            </div>
+
+            {pushStatus === 'ios-needs-install' ? (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-slate-200 space-y-1.5">
+                <div className="font-bold text-blue-700 dark:text-blue-300">
+                  iPhone-da bildiriş almaq üçün 2 addım:
+                </div>
+                <p className="leading-relaxed">
+                  1. Safari-də aşağıdakı <strong className="inline-flex items-center gap-1"><Share className="inline h-3 w-3" /> Paylaş</strong> düyməsinə toxunun və <strong>"Ana Ekrana Əlavə Et"</strong> seçin.
+                </p>
+                <p className="leading-relaxed">
+                  2. Ana ekranda yaranan <strong>ROBLOX CHAT</strong> ikonundan açın və bildirişlərə icazə verin.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  {pushStatus === 'granted'
+                    ? 'Yeni mesaj və zənglər telefonunuza profil şəkli ilə gələcək.'
+                    : pushStatus === 'denied'
+                      ? 'Bildiriş bloklanıb — telefon/brauzer ayarlarından açın.'
+                      : pushStatus === 'unsupported'
+                        ? 'Bu brauzerdə bildiriş dəstəyi yoxdur.'
+                        : 'Mesaj, səs, şəkil, video və zənglər telefona bildiriş kimi gəlsin.'}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(pushStatus === 'default' || pushStatus === 'granted') && (
+                    <button
+                      type="button"
+                      disabled={enablingPush}
+                      onClick={handleEnablePhonePush}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      <BellRing className="h-3.5 w-3.5" />
+                      {enablingPush
+                        ? 'Aktiv edilir...'
+                        : pushStatus === 'granted'
+                          ? 'Cihazı yenilə'
+                          : 'Bildirişləri aktiv et'}
+                    </button>
+                  )}
+                  {canInstall && !isInstalled && (
+                    <button
+                      type="button"
+                      onClick={() => promptInstall()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Tətbiqi yüklə
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -84,12 +84,63 @@ ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE phone_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 
--- Media storage bucket (public read for chat images/videos/voice notes, uploads signed by backend)
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('roblox-chat-media', 'roblox-chat-media', true)
-ON CONFLICT (id) DO UPDATE SET public = true;
+-- Media storage bucket (ROBLOX CHAT + RoScroll videolar, şəkillər və musiqilər üçün)
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'roblox-chat-media',
+  'roblox-chat-media',
+  true,
+  62914560,
+  ARRAY[
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'audio/webm',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/wave',
+    'audio/x-wav'
+  ]
+)
+ON CONFLICT (id) DO UPDATE SET
+  public = true,
+  file_size_limit = 62914560,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
 
--- RoScroll Tables
+DROP POLICY IF EXISTS "Public read roblox-chat-media" ON storage.objects;
+CREATE POLICY "Public read roblox-chat-media"
+  ON storage.objects FOR SELECT
+  USING (bucket_id = 'roblox-chat-media');
+
+DROP POLICY IF EXISTS "Service insert roblox-chat-media" ON storage.objects;
+CREATE POLICY "Service insert roblox-chat-media"
+  ON storage.objects FOR INSERT
+  WITH CHECK (bucket_id = 'roblox-chat-media');
+
+DROP POLICY IF EXISTS "Service update roblox-chat-media" ON storage.objects;
+CREATE POLICY "Service update roblox-chat-media"
+  ON storage.objects FOR UPDATE
+  USING (bucket_id = 'roblox-chat-media');
+
+DROP POLICY IF EXISTS "Service delete roblox-chat-media" ON storage.objects;
+CREATE POLICY "Service delete roblox-chat-media"
+  ON storage.objects FOR DELETE
+  USING (bucket_id = 'roblox-chat-media');
+
+-- ============================================================================
+-- RoScroll (TikTok bölməsi) Cədvəlləri
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS roscroll_accounts (
   id TEXT PRIMARY KEY,
   chat_user_id TEXT UNIQUE,
@@ -103,6 +154,9 @@ CREATE TABLE IF NOT EXISTS roscroll_accounts (
   tutorial_completed INTEGER NOT NULL DEFAULT 1,
   created_at BIGINT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_roscroll_accounts_chat_user ON roscroll_accounts(chat_user_id);
+CREATE INDEX IF NOT EXISTS idx_roscroll_accounts_handle ON roscroll_accounts(LOWER(handle));
 
 CREATE TABLE IF NOT EXISTS roscroll_posts (
   id TEXT PRIMARY KEY,
@@ -121,6 +175,7 @@ CREATE TABLE IF NOT EXISTS roscroll_posts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_roscroll_posts_time ON roscroll_posts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roscroll_posts_author ON roscroll_posts(author_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS roscroll_follows (
   follower_id TEXT NOT NULL REFERENCES roscroll_accounts(id) ON DELETE CASCADE,
@@ -136,7 +191,7 @@ CREATE TABLE IF NOT EXISTS roscroll_likes (
 
 CREATE TABLE IF NOT EXISTS roscroll_views (
   post_id TEXT NOT NULL REFERENCES roscroll_posts(id) ON DELETE CASCADE,
-  viewer_account_id TEXT NOT NULL REFERENCES roscroll_accounts(id) ON DELETE CASCADE,
+  viewer_account_id TEXT NOT NULL,
   PRIMARY KEY (post_id, viewer_account_id)
 );
 
@@ -157,3 +212,23 @@ ALTER TABLE roscroll_likes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE roscroll_views ENABLE ROW LEVEL SECURITY;
 ALTER TABLE roscroll_comments ENABLE ROW LEVEL SECURITY;
 
+-- ============================================================================
+-- Web Push Bildiriş Cədvəli (iOS Safari PWA & Android Chrome)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
+
+ALTER TABLE push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+-- PostgREST schema cache-ni dərhal yenilə
+NOTIFY pgrst, 'reload schema';

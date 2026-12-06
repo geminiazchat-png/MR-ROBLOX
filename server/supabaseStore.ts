@@ -1,6 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
+import * as webpushNs from 'web-push';
 import { encryptVaultPassword, hashPassword } from './crypto.ts';
+
+const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 import {
   ALL_MSG_THEME_IDS,
   AllowedMsgTheme,
@@ -10,6 +13,7 @@ import {
   MessageRow,
   NotificationRow,
   PhoneRequestJoined,
+  PushSubscriptionRow,
   RealtimeEmitter,
   RoScrollAccountRow,
   RoScrollCommentRow,
@@ -184,19 +188,85 @@ function normalizeRoScrollComment(r: Record<string, unknown>): RoScrollCommentRo
 export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   let seededDone = false;
   let cachedVaultKey: Buffer | null = null;
+  let cachedVapidKeys: { publicKey: string; privateKey: string } | null = null;
   let roscrollTablesOk: boolean | null = null;
+  let pushTableOk: boolean | null = null;
 
-  async function hasRoScrollTables(): Promise<boolean> {
-    if (roscrollTablesOk !== null) return roscrollTablesOk;
+  function isMissingTableError(error: { message: string; code?: string } | null): boolean {
+    if (!error) return false;
+    return (
+      error.code === '42P01' ||
+      error.code === 'PGRST205' ||
+      error.message.includes('Could not find the table') ||
+      error.message.includes('does not exist')
+    );
+  }
+
+  async function hasPushTable(): Promise<boolean> {
+    if (pushTableOk === true) return true;
     const { error } = await supabase
-      .from('roscroll_accounts')
+      .from('push_subscriptions')
       .select('id', { count: 'exact', head: true });
-    if (error && (error.code === '42P01' || error.message.includes('Could not find the table') || error.message.includes('does not exist'))) {
-      roscrollTablesOk = false;
+    if (error) {
+      if (isMissingTableError(error)) {
+        pushTableOk = false;
+        return false;
+      }
       return false;
     }
-    roscrollTablesOk = !error;
-    return roscrollTablesOk;
+    pushTableOk = true;
+    return true;
+  }
+
+  async function readPushFallback(): Promise<PushSubscriptionRow[]> {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'push_subs_v1')
+      .maybeSingle();
+    assertOk({ data, error });
+    if (data?.value) {
+      try {
+        const parsed = JSON.parse(data.value);
+        if (Array.isArray(parsed)) return parsed as PushSubscriptionRow[];
+      } catch {
+        // Fallback to empty
+      }
+    }
+    return [];
+  }
+
+  async function writePushFallback(list: PushSubscriptionRow[]): Promise<void> {
+    const { error } = await supabase
+      .from('app_settings')
+      .upsert({ key: 'push_subs_v1', value: JSON.stringify(list) }, { onConflict: 'key' });
+    assertOk({ data: null, error });
+  }
+
+  async function hasRoScrollTables(): Promise<boolean> {
+    if (roscrollTablesOk === true) return true;
+    const requiredTables = [
+      'roscroll_accounts',
+      'roscroll_posts',
+      'roscroll_follows',
+      'roscroll_likes',
+      'roscroll_views',
+      'roscroll_comments',
+    ] as const;
+    const checks = await Promise.all(
+      requiredTables.map((tbl) => supabase.from(tbl).select('*', { count: 'exact', head: true })),
+    );
+    for (const c of checks) {
+      if (c.error) {
+        if (isMissingTableError(c.error)) {
+          roscrollTablesOk = false;
+          return false;
+        }
+        return false;
+      }
+    }
+    roscrollTablesOk = true;
+    return true;
   }
 
   async function readFallbackState(): Promise<RoScrollFallbackState> {
@@ -1225,6 +1295,96 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       const st = await readFallbackState();
       st.comments = st.comments.filter((c) => c.id !== id);
       await writeFallbackState(st);
+    },
+
+    // --- WEB PUSH NOTIFICATIONS ---
+    async getOrCreateVapidKeys() {
+      const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
+      const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
+      if (envPub && envPriv) {
+        return { publicKey: envPub, privateKey: envPriv };
+      }
+      if (cachedVapidKeys) return cachedVapidKeys;
+
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'vapid_keys_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(data.value) as { publicKey?: string; privateKey?: string };
+          if (parsed.publicKey && parsed.privateKey) {
+            cachedVapidKeys = { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+            return cachedVapidKeys;
+          }
+        } catch {
+          // Regenerate if malformed
+        }
+      }
+
+      const fresh = webpush.generateVAPIDKeys();
+      const { error: insErr } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'vapid_keys_v1', value: JSON.stringify(fresh) }, { onConflict: 'key' });
+      assertOk({ data: null, error: insErr });
+      cachedVapidKeys = fresh;
+      return fresh;
+    },
+
+    async savePushSubscription(sub) {
+      if (await hasPushTable()) {
+        const { error } = await supabase
+          .from('push_subscriptions')
+          .upsert(sub, { onConflict: 'endpoint' });
+        assertOk({ data: null, error });
+        return;
+      }
+      const list = await readPushFallback();
+      const next = list.filter((s) => s.endpoint !== sub.endpoint);
+      next.push(sub);
+      await writePushFallback(next);
+    },
+
+    async deletePushSubscriptionByEndpoint(endpoint) {
+      if (await hasPushTable()) {
+        const { error } = await supabase
+          .from('push_subscriptions')
+          .delete()
+          .eq('endpoint', endpoint);
+        assertOk({ data: null, error });
+        return;
+      }
+      const list = await readPushFallback();
+      const next = list.filter((s) => s.endpoint !== endpoint);
+      if (next.length !== list.length) {
+        await writePushFallback(next);
+      }
+    },
+
+    async getPushSubscriptionsForUsers(userIds) {
+      const unique = Array.from(new Set(userIds.filter(Boolean)));
+      if (unique.length === 0) return [];
+      if (await hasPushTable()) {
+        const { data, error } = await supabase
+          .from('push_subscriptions')
+          .select('*')
+          .in('user_id', unique);
+        return (assertOk({ data, error }) || []).map((r) => ({
+          id: String(r.id),
+          user_id: String(r.user_id),
+          endpoint: String(r.endpoint),
+          p256dh: String(r.p256dh),
+          auth: String(r.auth),
+          user_agent: String(r.user_agent || ''),
+          created_at: Number(r.created_at || Date.now()),
+        }));
+      }
+      const list = await readPushFallback();
+      const set = new Set(unique);
+      return list.filter((s) => set.has(s.user_id));
     },
   };
 }

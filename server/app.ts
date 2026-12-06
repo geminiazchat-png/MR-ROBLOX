@@ -23,6 +23,7 @@ import {
   RoScrollPostRow,
   sanitizeUser,
 } from './store.ts';
+import { sendPushToUsers } from './push.ts';
 
 export const COOKIE_NAME = 'rc_session';
 
@@ -682,6 +683,26 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const participants = await store.getRoomParticipantIds(roomKey);
       await realtime.sendToUsers(participants, { type: 'chat:message', message: payload });
 
+      const recipientIds = participants.filter((id) => id !== authUser.id);
+      if (recipientIds.length > 0) {
+        let groupName: string | undefined;
+        if (roomKey.startsWith('group:')) {
+          const grp = await store.getGroupById(roomKey.slice('group:'.length));
+          groupName = grp?.name || undefined;
+        }
+        await sendPushToUsers(store, recipientIds, {
+          kind: 'message',
+          roomKey,
+          senderId: authUser.id,
+          senderName: authUser.username,
+          senderAvatarUrl: authUser.avatar_url,
+          groupName,
+          msgType: msgType as 'text' | 'image' | 'video' | 'audio',
+          preview: textContent.slice(0, 120),
+          mediaUrl: safeMediaUrl,
+        }).catch(() => {});
+      }
+
       res.json({ message: payload });
     }),
   );
@@ -856,6 +877,112 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         });
       }
       res.json({ ok: true });
+    }),
+  );
+
+  // --- WEB PUSH SUBSCRIPTIONS & CALL PUSH ALERTS ---
+  app.get(
+    '/api/push/vapid-public-key',
+    requireAuth,
+    asyncRoute(async (_req, res) => {
+      const keys = await store.getOrCreateVapidKeys();
+      res.json({ publicKey: keys.publicKey });
+    }),
+  );
+
+  app.post(
+    '/api/push/subscribe',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { endpoint, keys } = req.body ?? {};
+      const p256dh = keys?.p256dh;
+      const auth = keys?.auth;
+      if (
+        typeof endpoint !== 'string' ||
+        !endpoint.startsWith('https://') ||
+        typeof p256dh !== 'string' ||
+        !p256dh ||
+        typeof auth !== 'string' ||
+        !auth
+      ) {
+        res.status(400).json({ error: 'Keçərsiz bildiriş abunəliyi məlumatı' });
+        return;
+      }
+
+      await store.savePushSubscription({
+        id: `psub-${crypto.randomUUID()}`,
+        user_id: authUser.id,
+        endpoint,
+        p256dh,
+        auth,
+        user_agent: String(req.headers['user-agent'] || '').slice(0, 240),
+        created_at: Date.now(),
+      });
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/push/unsubscribe',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const { endpoint } = req.body ?? {};
+      if (typeof endpoint === 'string' && endpoint) {
+        await store.deletePushSubscriptionByEndpoint(endpoint);
+      }
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/calls/notify',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { kind, targetUserId, groupId, isVideo, action } = req.body ?? {};
+      const callAction = action === 'ended' ? 'ended' : 'incoming';
+
+      if (kind === 'group' && typeof groupId === 'string' && groupId) {
+        const roomKey = `group:${groupId}`;
+        if (!(await store.canAccessRoom(authUser.id, roomKey))) {
+          res.status(403).json({ error: 'Bu qrupa giriş icazəniz yoxdur' });
+          return;
+        }
+        const grp = await store.getGroupById(groupId);
+        const members = (await store.getRoomParticipantIds(roomKey)).filter(
+          (id) => id !== authUser.id,
+        );
+        await sendPushToUsers(store, members, {
+          kind: 'call',
+          roomKey,
+          senderId: authUser.id,
+          senderName: authUser.username,
+          senderAvatarUrl: authUser.avatar_url,
+          groupName: grp?.name || 'Qrup',
+          isVideo: Boolean(isVideo),
+          callAction,
+        }).catch(() => {});
+        res.json({ ok: true });
+        return;
+      }
+
+      if (typeof targetUserId === 'string' && targetUserId && targetUserId !== authUser.id) {
+        const roomKey = makeDmRoomKey(authUser.id, targetUserId);
+        await sendPushToUsers(store, [targetUserId], {
+          kind: 'call',
+          roomKey,
+          senderId: authUser.id,
+          senderName: authUser.username,
+          senderAvatarUrl: authUser.avatar_url,
+          isVideo: Boolean(isVideo),
+          callAction,
+        }).catch(() => {});
+        res.json({ ok: true });
+        return;
+      }
+
+      res.status(400).json({ error: 'Zəng hədəfi düzgün deyil' });
     }),
   );
 

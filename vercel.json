@@ -8,7 +8,7 @@
       "destination": "/api/index?path=$1"
     },
     {
-      "source": "/((?!api/|assets/|src/).*)",
+      "source": "/((?!api/|assets/|src/|sw\\.js$|manifest\\.webmanifest$|pwa-|apple-touch-icon).*)",
       "destination": "/index.html"
     }
   ]

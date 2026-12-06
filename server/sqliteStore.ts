@@ -1,12 +1,16 @@
 import fs from 'fs';
 import path from 'path';
+import * as webpushNs from 'web-push';
 import { db, uploadsDir, vaultKey } from './db.ts';
+
+const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 import {
   ChatStore,
   DbUser,
   GroupRecord,
   MessageRow,
   PhoneRequestJoined,
+  PushSubscriptionRow,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
@@ -676,6 +680,68 @@ export function createSqliteStore(): ChatStore {
 
     async deleteRoScrollComment(id) {
       db.prepare('DELETE FROM roscroll_comments WHERE id = ?').run(id);
+    },
+
+    // --- WEB PUSH NOTIFICATIONS ---
+    async getOrCreateVapidKeys() {
+      const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
+      const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
+      if (envPub && envPriv) {
+        return { publicKey: envPub, privateKey: envPriv };
+      }
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('vapid_keys_v1') as { value: string } | undefined;
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value) as { publicKey?: string; privateKey?: string };
+          if (parsed.publicKey && parsed.privateKey) {
+            return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+          }
+        } catch {
+          // Regenerate if malformed
+        }
+      }
+      const keys = webpush.generateVAPIDKeys();
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'vapid_keys_v1',
+        JSON.stringify(keys),
+      );
+      return keys;
+    },
+
+    async savePushSubscription(sub) {
+      db.prepare(
+        `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           user_id = excluded.user_id,
+           p256dh = excluded.p256dh,
+           auth = excluded.auth,
+           user_agent = excluded.user_agent,
+           created_at = excluded.created_at`,
+      ).run(
+        sub.id,
+        sub.user_id,
+        sub.endpoint,
+        sub.p256dh,
+        sub.auth,
+        sub.user_agent,
+        sub.created_at,
+      );
+    },
+
+    async deletePushSubscriptionByEndpoint(endpoint) {
+      db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
+    },
+
+    async getPushSubscriptionsForUsers(userIds) {
+      const unique = Array.from(new Set(userIds.filter(Boolean)));
+      if (unique.length === 0) return [];
+      const placeholders = unique.map(() => '?').join(',');
+      return db
+        .prepare(`SELECT * FROM push_subscriptions WHERE user_id IN (${placeholders})`)
+        .all(...unique) as PushSubscriptionRow[];
     },
   };
 }

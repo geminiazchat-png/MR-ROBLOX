@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell,
+  BellRing,
   Camera,
   Clapperboard,
+  Download,
   Image as ImageIcon,
   LogOut,
   Maximize2,
@@ -18,6 +20,7 @@ import {
   Search,
   Send,
   Settings,
+  Share,
   Shield,
   Square,
   Sun,
@@ -45,6 +48,15 @@ import {
   startCallKeepAlive,
   stopCallKeepAlive,
 } from '../callKeepAlive';
+import {
+  clearRoomNotifications,
+  getPushCapabilityStatus,
+  PushCapabilityStatus,
+  requestAndEnablePush,
+  syncPushSubscription,
+  unsubscribeCurrentDevicePush,
+  usePWAInstall,
+} from '../pushNotifications';
 import { requestMediaStream, startUniversalVoiceRecorder, VoiceRecorderController } from '../media';
 import {
   ActiveChatTarget,
@@ -126,6 +138,15 @@ export function ChatWorkspace({
   >(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [toast, setToast] = useState<{ title: string; body: string } | null>(null);
+
+  // Phone Push Notifications & PWA Install state
+  const [pushStatus, setPushStatus] = useState<PushCapabilityStatus>(() =>
+    getPushCapabilityStatus(),
+  );
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
+  const [showIosGuideModal, setShowIosGuideModal] = useState(false);
+  const { canInstall, isInstalled, promptInstall } = usePWAInstall();
 
   // Composer state
   const [textInput, setTextInput] = useState('');
@@ -301,6 +322,26 @@ export function ChatWorkspace({
       setAdminPendingCount(data.adminPendingRequestsCount);
       setActiveTarget((cur) => {
         if (cur) return cur;
+        const urlRoom =
+          typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('room')
+            : null;
+        if (urlRoom) {
+          if (urlRoom.startsWith('group:')) {
+            const gid = urlRoom.slice('group:'.length);
+            if (data.groups.some((g) => g.id === gid)) {
+              return { kind: 'group', groupId: gid };
+            }
+          } else if (urlRoom.startsWith('dm:')) {
+            const parts = urlRoom.split(':');
+            if (parts.length === 3) {
+              const otherId = parts[1] === data.me.id ? parts[2] : parts[1];
+              if (data.users.some((u) => u.id === otherId)) {
+                return { kind: 'dm', userId: otherId };
+              }
+            }
+          }
+        }
         if (data.groups.length > 0) return { kind: 'group', groupId: data.groups[0].id };
         const firstOther = data.users.find((u) => u.id !== data.me.id);
         if (firstOther) return { kind: 'dm', userId: firstOther.id };
@@ -313,11 +354,44 @@ export function ChatWorkspace({
 
   useEffect(() => {
     loadBootstrap();
+    syncPushSubscription()
+      .then((res) => setPushStatus(res.status))
+      .catch(() => {});
   }, [loadBootstrap]);
 
-  // Fetch messages when activeRoomKey changes
+  // Open target chat room when user taps a phone push notification
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object' || msg.type !== 'rc-open-room') return;
+      const roomKey = typeof msg.roomKey === 'string' ? msg.roomKey : '';
+      if (!roomKey) return;
+      setWorkspaceMode('chat');
+      setMobileSidebarOpen(false);
+      if (roomKey.startsWith('group:')) {
+        setActiveTarget({ kind: 'group', groupId: roomKey.slice('group:'.length) });
+      } else if (roomKey.startsWith('dm:')) {
+        const parts = roomKey.split(':');
+        if (parts.length === 3) {
+          const otherId = parts[1] === meRef.current.id ? parts[2] : parts[1];
+          if (otherId) setActiveTarget({ kind: 'dm', userId: otherId });
+        }
+      }
+      clearRoomNotifications(roomKey);
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
+
+  // Fetch messages when activeRoomKey changes & clear tray notifications for opened room
   useEffect(() => {
     if (!activeRoomKey) return;
+    if (document.visibilityState === 'visible') {
+      clearRoomNotifications(activeRoomKey);
+    }
     let active = true;
     apiFetch<{ messages: ChatMessage[] }>(
       `/api/chat/messages?roomKey=${encodeURIComponent(activeRoomKey)}`,
@@ -1495,6 +1569,15 @@ export function ChatWorkspace({
       if (!sent) {
         throw new Error('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
       }
+      apiFetch('/api/calls/notify', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'direct',
+          targetUserId: targetUser.id,
+          isVideo,
+          action: 'incoming',
+        }),
+      }).catch(() => {});
     } catch (err: unknown) {
       cleanupDirectCall();
       showToast(
@@ -1582,14 +1665,33 @@ export function ChatWorkspace({
     const targetId = pendingOfferRef.current?.fromUserId || callStateRef.current?.peer.id;
     if (targetId) {
       sendRealtimeSignal({ type: 'call:reject', targetUserId: targetId, reason: 'Rədd edildi' });
+      apiFetch('/api/calls/notify', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'direct',
+          targetUserId: targetId,
+          action: 'ended',
+        }),
+      }).catch(() => {});
     }
     cleanupDirectCall();
   }
 
   function hangupCall() {
-    const targetId = callStateRef.current?.peer.id;
+    const curCall = callStateRef.current;
+    const targetId = curCall?.peer.id;
     if (targetId) {
       sendRealtimeSignal({ type: 'call:end', targetUserId: targetId });
+      if (curCall?.status === 'outgoing') {
+        apiFetch('/api/calls/notify', {
+          method: 'POST',
+          body: JSON.stringify({
+            kind: 'direct',
+            targetUserId: targetId,
+            action: 'ended',
+          }),
+        }).catch(() => {});
+      }
     }
     cleanupDirectCall();
   }
@@ -1659,6 +1761,15 @@ export function ChatWorkspace({
     setGroupCallFullscreen(activeHasVideo);
     setJoinedVoiceGroupId(groupId);
     sendRealtimeSignal({ type: 'voice:group-join', groupId, isVideo: activeHasVideo });
+    apiFetch('/api/calls/notify', {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: 'group',
+        groupId,
+        isVideo: activeHasVideo,
+        action: 'incoming',
+      }),
+    }).catch(() => {});
 
     if (realtimeModeRef.current === 'supabase') {
       const existingPeers = (groupVoiceRoomsRef.current[groupId] || []).filter(
@@ -1961,10 +2072,28 @@ export function ChatWorkspace({
     }
   }
 
+  async function handleEnablePushFromWorkspace() {
+    if (pushStatus === 'ios-needs-install') {
+      setShowIosGuideModal(true);
+      return;
+    }
+    setEnablingPush(true);
+    const res = await requestAndEnablePush();
+    setPushStatus(res.status);
+    setEnablingPush(false);
+    if (res.ok) {
+      setPushBannerDismissed(true);
+      showToast('Bildirişlər aktivdir', 'Yeni mesaj və zənglər telefonunuza göndəriləcək.');
+    } else if (res.error) {
+      showToast('Telefon bildirişi', res.error);
+    }
+  }
+
   async function handleLogout() {
     cleanupDirectCall();
     leaveGroupVoice();
     sessionStorage.removeItem('rc_tab_alive');
+    await unsubscribeCurrentDevicePush().catch(() => {});
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     onLoggedOut();
   }
@@ -2115,6 +2244,41 @@ export function ChatWorkspace({
                       Bağla
                     </button>
                   </div>
+                  <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        Telefon bildirişləri
+                      </span>
+                      {pushStatus === 'granted' ? (
+                        <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                          Aktiv
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={enablingPush}
+                          onClick={handleEnablePushFromWorkspace}
+                          className="rounded-lg bg-blue-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          {pushStatus === 'ios-needs-install'
+                            ? 'iPhone təlimatı'
+                            : enablingPush
+                              ? 'Gözləyin...'
+                              : 'Aktiv et'}
+                        </button>
+                      )}
+                    </div>
+                    {canInstall && !isInstalled && (
+                      <button
+                        type="button"
+                        onClick={() => promptInstall()}
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Tətbiqi telefona yüklə
+                      </button>
+                    )}
+                  </div>
                   <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
                     {notifications.length === 0 ? (
                       <div className="py-6 text-center text-xs text-slate-400">
@@ -2173,6 +2337,55 @@ export function ChatWorkspace({
           </button>
         </div>
       </header>
+
+      {/* Compact Phone Push / Install Prompt Banner */}
+      {(pushStatus === 'default' || pushStatus === 'ios-needs-install') &&
+        !pushBannerDismissed &&
+        !callState &&
+        !joinedVoiceGroupId && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs dark:border-blue-900/50 dark:bg-blue-950/35 sm:px-6">
+            <div className="flex min-w-0 items-center gap-2 text-blue-900 dark:text-blue-200">
+              <BellRing className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <span className="truncate text-[11px] sm:text-xs font-medium">
+                {pushStatus === 'ios-needs-install'
+                  ? 'iPhone-da bildiriş almaq üçün Ana Ekrana əlavə edin'
+                  : 'Yeni mesaj və zənglər telefonunuza bildiriş kimi gəlsin'}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {canInstall && !isInstalled && (
+                <button
+                  type="button"
+                  onClick={() => promptInstall()}
+                  className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-300"
+                >
+                  <Download className="h-3 w-3" />
+                  Yüklə
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={enablingPush}
+                onClick={handleEnablePushFromWorkspace}
+                className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {pushStatus === 'ios-needs-install'
+                  ? 'Necə?'
+                  : enablingPush
+                    ? 'Gözləyin...'
+                    : 'Aktiv et'}
+              </button>
+              <button
+                type="button"
+                aria-label="Bağla"
+                onClick={() => setPushBannerDismissed(true)}
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Live WebRTC Voice & Video Call Bar (docked cleanly below header) */}
       <CallOverlay
@@ -2891,6 +3104,7 @@ export function ChatWorkspace({
               setMe(u);
               onMeChange(u);
             }}
+            onPushStatusChanged={(next) => setPushStatus(next)}
             onPhoneRequested={() => setPendingPhoneRequest(true)}
             onOpenCameraForAvatar={(onCaptured) =>
               setCameraModal({ mode: 'avatar', onCaptured })
@@ -3164,6 +3378,68 @@ export function ChatWorkspace({
             </motion.div>
           );
         })()}
+      </AnimatePresence>
+
+      {/* iPhone Safari Add-to-Home-Screen Push Guide Modal */}
+      <AnimatePresence>
+        {showIosGuideModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowIosGuideModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131A26]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                <div className="flex items-center gap-2 font-display text-sm font-bold">
+                  <BellRing className="h-4 w-4 text-blue-500" />
+                  <span>iPhone Bildiriş Təlimatı</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowIosGuideModal(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-4 space-y-3 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                <p>
+                  Apple iOS qaydalarına görə bildirişlərin gəlməsi üçün sayt Ana Ekrana əlavə olunmalıdır:
+                </p>
+                <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
+                  <strong>1.</strong> Safari-də ekranın altındakı{' '}
+                  <span className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400">
+                    <Share className="inline h-3.5 w-3.5" /> Paylaş
+                  </span>{' '}
+                  düyməsinə toxunun.
+                </div>
+                <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
+                  <strong>2.</strong> Açılan menyudan{' '}
+                  <strong>"Ana Ekrana Əlavə Et" (Add to Home Screen)</strong> seçib <strong>Əlavə et</strong> deyin.
+                </div>
+                <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
+                  <strong>3.</strong> Ana ekranda yaranan <strong>ROBLOX CHAT</strong> ikonundan açın və{' '}
+                  <strong>"Aktiv et"</strong> düyməsinə basın.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIosGuideModal(false)}
+                className="mt-4 w-full rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
+              >
+                Başa düşdüm
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
       </AnimatePresence>
 
       {/* Image Lightbox */}

@@ -213,6 +213,22 @@ export interface ChatStore {
   getRoScrollCommentById(id: string): Promise<RoScrollCommentRow | null>;
   createRoScrollComment(c: RoScrollCommentRow): Promise<RoScrollCommentRow>;
   deleteRoScrollComment(id: string): Promise<void>;
+
+  // Web Push Notifications
+  getOrCreateVapidKeys(): Promise<{ publicKey: string; privateKey: string }>;
+  savePushSubscription(sub: PushSubscriptionRow): Promise<void>;
+  deletePushSubscriptionByEndpoint(endpoint: string): Promise<void>;
+  getPushSubscriptionsForUsers(userIds: string[]): Promise<PushSubscriptionRow[]>;
+}
+
+export interface PushSubscriptionRow {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string;
+  created_at: number;
 }
 
 export interface RoScrollAccountRow {
