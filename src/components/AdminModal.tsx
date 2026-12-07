@@ -31,6 +31,8 @@ import {
   AdminActiveCallRecord,
   AdminRoScrollAccount,
   AdminUserRecord,
+  BADGE_CATALOG,
+  BadgeType,
   GroupChat,
   LockedMsgTheme,
   MSG_THEME_CATALOG,
@@ -40,7 +42,7 @@ import {
 } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
-import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+import { resolveAccountBadges, VerifiedBadge, VerifiedBadges } from './VerifiedBadge';
 
 interface AdminModalProps {
   me: UserMe;
@@ -89,6 +91,7 @@ export function AdminModal({
   const [newPhone, setNewPhone] = useState('');
   const [newAvatar, setNewAvatar] = useState<string | null>(null);
   const [newUnlockedThemes, setNewUnlockedThemes] = useState<LockedMsgTheme[]>([]);
+  const [newBadges, setNewBadges] = useState<BadgeType[]>([]);
   const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
   const newUserFileRef = useRef<HTMLInputElement>(null);
 
@@ -186,6 +189,14 @@ export function AdminModal({
     );
   }
 
+  function toggleNewUserBadge(badgeId: BadgeType) {
+    setNewBadges((prev) => {
+      if (prev.includes(badgeId)) return prev.filter((b) => b !== badgeId);
+      if (prev.length >= 3) return prev;
+      return [...prev, badgeId];
+    });
+  }
+
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg('');
@@ -198,6 +209,7 @@ export function AdminModal({
           phone: newPhone,
           avatarUrl: newAvatar,
           unlockedThemes: newUnlockedThemes,
+          badges: newBadges,
         }),
       });
       setNewUsername('');
@@ -205,12 +217,39 @@ export function AdminModal({
       setNewPhone('');
       setNewAvatar(null);
       setNewUnlockedThemes([]);
+      setNewBadges([]);
       await loadOverview();
       onDataChanged();
       setTab('users');
       flashStatus('Yeni hesab yaradıldı!');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Hesab yaradılmadı');
+    }
+  }
+
+  async function toggleUserBadge(u: AdminUserRecord, badgeId: BadgeType) {
+    const current = resolveAccountBadges(u.badges, u.username, u.id);
+    const has = current.includes(badgeId);
+    if (!has && current.length >= 3) {
+      setErrorMsg('1 hesaba maksimum 3 tik verilə bilər.');
+      return;
+    }
+    const next = has ? current.filter((b) => b !== badgeId) : [...current, badgeId];
+    const meta = BADGE_CATALOG.find((b) => b.id === badgeId);
+    try {
+      await apiFetch(`/api/admin/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ badges: next }),
+      });
+      await loadOverview();
+      onDataChanged();
+      flashStatus(
+        `${u.username} üçün ${meta?.title || badgeId} (${meta?.meaning || ''}) ${
+          has ? 'silindi' : 'verildi'
+        }.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Tik yenilənmədi');
     }
   }
 
@@ -681,12 +720,14 @@ export function AdminModal({
                           <th className="px-4 py-3 font-semibold">Hesab</th>
                           <th className="px-4 py-3 font-semibold">Parol</th>
                           <th className="px-4 py-3 font-semibold">Telefon nömrəsi</th>
+                          <th className="px-4 py-3 font-semibold">Tiklər (max 3)</th>
                           <th className="px-4 py-3 font-semibold">Kilidli temalar</th>
                           <th className="px-4 py-3 text-right font-semibold">Əməliyyatlar</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                         {users.map((u) => {
+                          const userBadges = resolveAccountBadges(u.badges, u.username, u.id);
                           return (
                             <tr
                               key={u.id}
@@ -698,7 +739,7 @@ export function AdminModal({
                                   <div>
                                     <div className="flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
                                       <span>{u.username}</span>
-                                      {isVerifiedAccount(u.username, u.id) && <VerifiedBadge />}
+                                      <VerifiedBadges badges={u.badges} username={u.username} userId={u.id} />
                                     </div>
                                     <div className="text-[11px] text-slate-500">
                                       {u.role === 'admin' ? 'Admin (MR ROBLOX CHAT)' : 'İstifadəçi'}
@@ -728,6 +769,29 @@ export function AdminModal({
                               </td>
                               <td className="px-4 py-3 font-mono-num text-slate-700 dark:text-slate-300">
                                 {u.phone ? u.phone : <span className="text-slate-400">Qeyd edilməyib</span>}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {BADGE_CATALOG.map((b) => {
+                                    const active = userBadges.includes(b.id);
+                                    return (
+                                      <button
+                                        key={b.id}
+                                        type="button"
+                                        onClick={() => toggleUserBadge(u, b.id)}
+                                        title={`${b.title} — ${b.meaning}`}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                                          active
+                                            ? `${b.bgClass} ${b.borderClass} text-slate-900 dark:text-white`
+                                            : 'border-slate-200 bg-slate-50 text-slate-400 opacity-70 hover:opacity-100 dark:border-slate-700 dark:bg-slate-800'
+                                        }`}
+                                      >
+                                        <VerifiedBadge badge={b.id} sizeClass="h-3.5 w-3.5" />
+                                        <span>{b.title.split(' ')[0]}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </td>
                               <td className="px-4 py-3">
                                 <div className="flex max-w-[300px] flex-wrap items-center gap-1">
@@ -879,6 +943,34 @@ export function AdminModal({
                     </div>
                   </div>
 
+                  <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span>Başlanğıc tiklər (1 nəfərə max 3 tik)</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {BADGE_CATALOG.map((b) => {
+                        const checked = newBadges.includes(b.id);
+                        return (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => toggleNewUserBadge(b.id)}
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                              checked
+                                ? `${b.bgClass} ${b.borderClass} text-slate-900 dark:text-white`
+                                : 'border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400'
+                            }`}
+                          >
+                            <VerifiedBadge badge={b.id} sizeClass="h-4 w-4" />
+                            <span>
+                              {b.title} ({b.meaning})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
@@ -972,7 +1064,7 @@ export function AdminModal({
                                 <Avatar src={u.avatarUrl} name={u.username} size="xs" />
                                 <span className="inline-flex items-center gap-1 text-xs font-semibold">
                                   {u.username}
-                                  {isVerifiedAccount(u.username, u.id) && <VerifiedBadge />}
+                                  <VerifiedBadges badges={u.badges} username={u.username} userId={u.id} />
                                 </span>
                               </div>
                               <input
@@ -1173,7 +1265,7 @@ export function AdminModal({
                                   />
                                   <span className="inline-flex items-center gap-1 text-xs font-semibold">
                                     {uname}
-                                    {isVerifiedAccount(uname, pid) && <VerifiedBadge />}
+                                    <VerifiedBadges badges={participant?.badges} username={uname} userId={pid} />
                                   </span>
                                   {pid !== me.id && (
                                     <div className="flex flex-wrap items-center gap-1">
@@ -1293,8 +1385,9 @@ export function AdminModal({
                                     size="md"
                                   />
                                   <div className="min-w-0">
-                                    <div className="truncate text-xs font-bold">
-                                      {selectedAcc.displayName} (@{selectedAcc.handle})
+                                    <div className="flex items-center gap-1 truncate text-xs font-bold">
+                                      <span className="truncate">{selectedAcc.displayName} (@{selectedAcc.handle})</span>
+                                      <VerifiedBadges badges={selectedAcc.badges} />
                                     </div>
                                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                       Takipçi: <span className="font-mono-num font-bold">{selectedAcc.followersCount}</span> · Video/Şəkil: {selectedAcc.postsCount}

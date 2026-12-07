@@ -229,6 +229,56 @@ export interface ChatStore {
     userB?: string,
     groupId?: string,
   ): Promise<void>;
+
+  // Badges & Message Replies
+  getUserBadgesMap(): Promise<Record<string, BadgeType[]>>;
+  setUserBadges(userId: string, badges: BadgeType[]): Promise<void>;
+  getMessageRepliesMap(): Promise<Record<string, MessageReplyMeta>>;
+  saveMessageReply(messageId: string, reply: MessageReplyMeta): Promise<void>;
+  deleteMessageReply(messageId: string): Promise<void>;
+}
+
+export type BadgeType = 'blue' | 'yellow' | 'green';
+
+export const ALLOWED_BADGE_TYPES: BadgeType[] = ['blue', 'yellow', 'green'];
+
+export interface MessageReplyMeta {
+  messageId: string;
+  senderName: string;
+  snippet: string;
+}
+
+export function sanitizeBadgeList(input: unknown): BadgeType[] {
+  if (!Array.isArray(input)) return [];
+  const out: BadgeType[] = [];
+  for (const item of input) {
+    if (
+      (item === 'blue' || item === 'yellow' || item === 'green') &&
+      !out.includes(item)
+    ) {
+      out.push(item);
+      if (out.length >= 3) break;
+    }
+  }
+  return out;
+}
+
+export function getDefaultBadgesForUser(u: { id: string; username: string }): BadgeType[] {
+  const norm = String(u.username || '').trim().toLocaleUpperCase('az');
+  if (u.id === 'user-tofiq-admin' || norm === 'TOFİQ' || norm === 'TOFIQ') {
+    return ['blue'];
+  }
+  return [];
+}
+
+export function resolveUserBadges(
+  u: { id: string; username: string },
+  badgesMap?: Record<string, BadgeType[]>,
+): BadgeType[] {
+  if (badgesMap && Object.prototype.hasOwnProperty.call(badgesMap, u.id)) {
+    return sanitizeBadgeList(badgesMap[u.id]);
+  }
+  return getDefaultBadgesForUser(u);
 }
 
 export interface PendingCallRecord {
@@ -291,7 +341,7 @@ export interface RoScrollCommentRow {
   created_at: number;
 }
 
-export function sanitizeUser(u: DbUser) {
+export function sanitizeUser(u: DbUser, badgesMap?: Record<string, BadgeType[]>) {
   let unlocked: string[] = [];
   try {
     unlocked = JSON.parse(u.unlocked_themes || '[]');
@@ -310,10 +360,11 @@ export function sanitizeUser(u: DbUser) {
     firstLoginCompleted: Boolean(u.first_login_completed),
     canChangePhone: Boolean(u.can_change_phone),
     createdAt: Number(u.created_at),
+    badges: resolveUserBadges(u, badgesMap),
   };
 }
 
-export function getPublicUser(u: DbUser) {
+export function getPublicUser(u: DbUser, badgesMap?: Record<string, BadgeType[]>) {
   let unlocked: string[] = [];
   try {
     unlocked = JSON.parse(u.unlocked_themes || '[]');
@@ -327,6 +378,7 @@ export function getPublicUser(u: DbUser) {
     avatarUrl: u.avatar_url,
     activeMsgTheme: u.active_msg_theme,
     unlockedThemes: unlocked,
+    badges: resolveUserBadges(u, badgesMap),
   };
 }
 

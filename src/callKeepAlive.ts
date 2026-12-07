@@ -1,6 +1,8 @@
-// Helper to keep WebRTC calls alive in background on iOS Safari & Android Chrome
-// using a real looped PCM WAV <audio> element (Android Foreground Media Service lock),
-// MediaSession metadata + position state, Web Audio keepalive, and Screen WakeLock.
+// Device-aware VoIP call keep-alive for iPhone (iOS Safari PWA), Android (Chrome), Windows & macOS
+// Prevents background audio muting (both incoming playback and outgoing microphone capture)
+// while keeping calls active until the browser/PWA itself is closed.
+
+import { DeviceType, getSelectedDevice } from './deviceProfile';
 
 let audioCtx: AudioContext | null = null;
 let oscNode: OscillatorNode | null = null;
@@ -11,10 +13,53 @@ let keepAliveHeartbeatId: number | null = null;
 let wakeLockSentinel: { release: () => Promise<void> } | null = null;
 let activeKeepAlive = false;
 let keepAliveStartedAt = 0;
+let activeDeviceProfile: DeviceType = getSelectedDevice();
 
-function createInaudibleWavBlobUrl(): string {
-  // 2 seconds of 8kHz 16-bit mono PCM with ultra-low 1-LSB alternating dither
-  // so Android Chrome does not treat it as zero-audio and keeps Media Foreground Service alive.
+// Track failover WebAudio remote stream mirrors only when <audio>.play() is blocked in background
+const failoverMirrors = new Map<
+  HTMLMediaElement,
+  { source: MediaStreamAudioSourceNode; gain: GainNode }
+>();
+
+export function setCallDeviceProfile(device: DeviceType) {
+  activeDeviceProfile = device;
+  ensureVoipAudioSession();
+}
+
+export function getCallDeviceProfile(): DeviceType {
+  return activeDeviceProfile;
+}
+
+export function isIphoneCallMode(): boolean {
+  if (activeDeviceProfile === 'iphone') return true;
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent || '';
+    const isClassicIos = /iphone|ipad|ipod/i.test(ua);
+    const isIpadOs =
+      navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1;
+    return isClassicIos || isIpadOs;
+  }
+  return false;
+}
+
+export function ensureVoipAudioSession() {
+  if (typeof navigator === 'undefined') return;
+  try {
+    const navAny = navigator as unknown as { audioSession?: { type?: string } };
+    if (navAny.audioSession && 'type' in navAny.audioSession) {
+      if (navAny.audioSession.type !== 'play-and-record') {
+        navAny.audioSession.type = 'play-and-record';
+      }
+    }
+  } catch {
+    // Ignore if AudioSession API is unavailable or read-only
+  }
+}
+
+function createSubAudibleWavBlobUrl(): string {
+  // 2 seconds of 8kHz 16-bit mono PCM with an 18Hz sub-audible sine wave (+/- 180 / 32767)
+  // Above Chromium/Android silence-detection floor so Android Foreground Media Service
+  // does not suspend WebRTC microphone capture or remote audio playback when backgrounded.
   const sampleRate = 8000;
   const numSamples = sampleRate * 2;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
@@ -39,8 +84,8 @@ function createInaudibleWavBlobUrl(): string {
   view.setUint32(40, numSamples * 2, true);
 
   for (let i = 0; i < numSamples; i++) {
-    // Alternating +/- 2 out of 32767 (-84 dB, completely inaudible yet non-silent stream)
-    view.setInt16(44 + i * 2, i % 2 === 0 ? 2 : -2, true);
+    const sample = Math.round(Math.sin((2 * Math.PI * 18 * i) / sampleRate) * 180);
+    view.setInt16(44 + i * 2, sample, true);
   }
 
   const blob = new Blob([buffer], { type: 'audio/wav' });
@@ -49,20 +94,24 @@ function createInaudibleWavBlobUrl(): string {
 
 function ensureKeepAliveAudioElement() {
   if (typeof document === 'undefined') return;
+  // On iOS Safari, an extra <audio> element competes with WebRTC play-and-record audio route;
+  // rely on navigator.audioSession = 'play-and-record' + MediaSession instead.
+  if (isIphoneCallMode()) return;
+
   if (!keepAliveBlobUrl) {
-    keepAliveBlobUrl = createInaudibleWavBlobUrl();
+    keepAliveBlobUrl = createSubAudibleWavBlobUrl();
   }
   if (!keepAliveAudioEl) {
     const el = document.createElement('audio');
     el.src = keepAliveBlobUrl;
     el.loop = true;
-    el.volume = 0.03;
+    el.volume = 0.25;
     el.preload = 'auto';
     el.setAttribute('playsinline', 'true');
     el.setAttribute('webkit-playsinline', 'true');
     el.style.display = 'none';
     el.onpause = () => {
-      if (activeKeepAlive) {
+      if (activeKeepAlive && !isIphoneCallMode()) {
         el.play().catch(() => {});
       }
     };
@@ -70,8 +119,54 @@ function ensureKeepAliveAudioElement() {
     keepAliveAudioEl = el;
   }
   keepAliveAudioEl.muted = false;
-  keepAliveAudioEl.volume = 0.03;
+  keepAliveAudioEl.volume = 0.25;
   keepAliveAudioEl.play().catch(() => {});
+}
+
+function ensureAudioContext() {
+  if (typeof window === 'undefined') return null;
+  if (!audioCtx) {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (Ctx) {
+      audioCtx = new Ctx();
+    }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+export function attachRemoteAudioFailover(el: HTMLAudioElement | null) {
+  if (!el || !el.srcObject || failoverMirrors.has(el)) return;
+  if (!(el.srcObject instanceof MediaStream)) return;
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+  try {
+    const source = ctx.createMediaStreamSource(el.srcObject);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(1, ctx.currentTime);
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    failoverMirrors.set(el, { source, gain });
+  } catch {
+    // Ignore WebAudio mirror failure
+  }
+}
+
+export function detachRemoteAudioFailover(el: HTMLAudioElement | null) {
+  if (!el) return;
+  const entry = failoverMirrors.get(el);
+  if (!entry) return;
+  try {
+    entry.source.disconnect();
+    entry.gain.disconnect();
+  } catch {
+    // Ignore
+  }
+  failoverMirrors.delete(el);
 }
 
 export async function requestCallWakeLock() {
@@ -90,8 +185,9 @@ export async function requestCallWakeLock() {
 
 export function resumeKeepAliveAudio() {
   if (!activeKeepAlive) return;
+  ensureVoipAudioSession();
   try {
-    if (keepAliveAudioEl && keepAliveAudioEl.paused) {
+    if (!isIphoneCallMode() && keepAliveAudioEl && keepAliveAudioEl.paused) {
       keepAliveAudioEl.play().catch(() => {});
     }
     if (audioCtx && audioCtx.state === 'suspended') {
@@ -106,6 +202,7 @@ export function resumeKeepAliveAudio() {
 }
 
 export function primeCallKeepAlive(peerTitle: string, isVideo: boolean, onHangup?: () => void) {
+  ensureVoipAudioSession();
   startCallKeepAlive(peerTitle, isVideo, onHangup);
 }
 
@@ -119,10 +216,13 @@ export function startCallKeepAlive(
   }
   activeKeepAlive = true;
 
-  // 1. Real looped PCM <audio> element holds Android Chrome Foreground Media Service in background
+  // 0. Lock iOS/WebKit AudioSession to duplex VoIP play-and-record
+  ensureVoipAudioSession();
+
+  // 1. Sub-audible looped PCM <audio> element holds Android/Desktop Media Foreground Service
   ensureKeepAliveAudioElement();
 
-  // 2. MediaSession API signals Android Chrome & iOS Safari that an active call is running
+  // 2. MediaSession API signals Android Chrome, Desktop & iOS Safari that an active call is running
   try {
     if ('mediaSession' in navigator) {
       const ms = navigator.mediaSession;
@@ -168,30 +268,25 @@ export function startCallKeepAlive(
     // Ignore MediaSession errors
   }
 
-  // 3. Secondary Web Audio oscillator prevents OS audio thread suspension
-  try {
-    if (!audioCtx) {
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (Ctx) {
-        audioCtx = new Ctx();
-        oscNode = audioCtx.createOscillator();
-        gainNode = audioCtx.createGain();
-        oscNode.frequency.setValueAtTime(110, audioCtx.currentTime);
-        gainNode.gain.setValueAtTime(0.00015, audioCtx.currentTime);
+  // 3. Secondary Web Audio oscillator prevents OS audio thread suspension (non-iOS only)
+  if (!isIphoneCallMode()) {
+    try {
+      const ctx = ensureAudioContext();
+      if (ctx && !oscNode) {
+        oscNode = ctx.createOscillator();
+        gainNode = ctx.createGain();
+        oscNode.frequency.setValueAtTime(19, ctx.currentTime);
+        gainNode.gain.setValueAtTime(0.0005, ctx.currentTime);
         oscNode.connect(gainNode);
-        gainNode.connect(audioCtx.destination);
+        gainNode.connect(ctx.destination);
         oscNode.start();
       }
-    } else if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+    } catch {
+      // Ignore Web Audio errors
     }
-  } catch {
-    // Ignore Web Audio errors
   }
 
-  // 4. Periodic heartbeat while call is active to keep Android MediaSession alive
+  // 4. Frequent 3-second heartbeat while call is active keeps Android/Desktop audio threads awake
   if (!keepAliveHeartbeatId) {
     keepAliveHeartbeatId = window.setInterval(() => {
       if (!activeKeepAlive) return;
@@ -207,7 +302,7 @@ export function startCallKeepAlive(
       } catch {
         // Ignore
       }
-    }, 10000);
+    }, 3000);
   }
 
   // 5. Screen WakeLock
@@ -221,6 +316,8 @@ export function stopCallKeepAlive() {
     window.clearInterval(keepAliveHeartbeatId);
     keepAliveHeartbeatId = null;
   }
+
+  Array.from(failoverMirrors.keys()).forEach((el) => detachRemoteAudioFailover(el));
 
   if (keepAliveAudioEl) {
     try {

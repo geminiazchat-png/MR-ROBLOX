@@ -321,37 +321,76 @@ export function clearRoomNotifications(roomKey: string | null): void {
     .catch(() => {});
 }
 
+let globalDeferredPrompt: BeforeInstallPromptEvent | null = null;
+let globalInstallListenersBound = false;
+const installSubscribers = new Set<() => void>();
+
+function notifyInstallSubscribers() {
+  installSubscribers.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // Ignore
+    }
+  });
+}
+
+export function initGlobalPWAInstallListener(): void {
+  if (globalInstallListenersBound || typeof window === 'undefined') return;
+  globalInstallListenersBound = true;
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    globalDeferredPrompt = e as BeforeInstallPromptEvent;
+    notifyInstallSubscribers();
+  });
+  window.addEventListener('appinstalled', () => {
+    globalDeferredPrompt = null;
+    notifyInstallSubscribers();
+  });
+}
+
+if (typeof window !== 'undefined') {
+  initGlobalPWAInstallListener();
+}
+
+export async function triggerGlobalPWAInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
+  if (!globalDeferredPrompt) return 'unavailable';
+  try {
+    await globalDeferredPrompt.prompt();
+    const choice = await globalDeferredPrompt.userChoice;
+    globalDeferredPrompt = null;
+    notifyInstallSubscribers();
+    return choice.outcome === 'accepted' ? 'accepted' : 'dismissed';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
+    () => globalDeferredPrompt,
+  );
   const [isInstalled, setIsInstalled] = useState(() => isStandaloneMode());
   const isIOS = isIosDevice();
 
   useEffect(() => {
     registerServiceWorker();
+    initGlobalPWAInstallListener();
 
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    const sync = () => {
+      setDeferredPrompt(globalDeferredPrompt);
+      setIsInstalled(isStandaloneMode());
     };
-    const installedHandler = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handler);
-    window.addEventListener('appinstalled', installedHandler);
+    installSubscribers.add(sync);
+    sync();
     return () => {
-      window.removeEventListener('beforeinstallprompt', handler);
-      window.removeEventListener('appinstalled', installedHandler);
+      installSubscribers.delete(sync);
     };
   }, []);
 
   async function promptInstall(): Promise<boolean> {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const choice = await deferredPrompt.userChoice;
-    setDeferredPrompt(null);
-    if (choice.outcome === 'accepted') {
+    const res = await triggerGlobalPWAInstall();
+    if (res === 'accepted') {
       setIsInstalled(true);
       return true;
     }

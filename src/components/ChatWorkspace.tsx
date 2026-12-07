@@ -42,6 +42,10 @@ import {
   uploadMediaFile,
 } from '../api';
 import {
+  attachRemoteAudioFailover,
+  detachRemoteAudioFailover,
+  ensureVoipAudioSession,
+  getCallDeviceProfile,
   primeCallKeepAlive,
   requestCallWakeLock,
   resumeKeepAliveAudio,
@@ -66,6 +70,7 @@ import {
   AppNotification,
   ChatMessage,
   GroupChat,
+  MessageReplyMeta,
   MSG_THEME_CATALOG,
   PublicUser,
   UserMe,
@@ -78,7 +83,7 @@ import { ChatMessageBubble } from './ChatMessageBubble';
 import { ProfileModal } from './ProfileModal';
 import { RoScrollView } from './RoScrollView';
 import { SpotlightTour } from './SpotlightTour';
-import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+import { VerifiedBadges } from './VerifiedBadge';
 
 interface ChatWorkspaceProps {
   initialMe: UserMe;
@@ -152,11 +157,13 @@ export function ChatWorkspace({
 
   // Composer state
   const [textInput, setTextInput] = useState('');
+  const [replyingTo, setReplyingTo] = useState<MessageReplyMeta | null>(null);
   const [sendingText, setSendingText] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [recordingAudio, setRecordingAudio] = useState(false);
   const [audioSeconds, setAudioSeconds] = useState(0);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const textInputRef = useRef<HTMLInputElement>(null);
   const voiceControllerRef = useRef<VoiceRecorderController | null>(null);
   const audioTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -216,6 +223,10 @@ export function ChatWorkspace({
   const [groupCallFullscreen, setGroupCallFullscreen] = useState(false);
   const joinedGroupWithVideoRef = useRef(joinedGroupWithVideo);
   joinedGroupWithVideoRef.current = joinedGroupWithVideo;
+  const groupMutedRef = useRef(groupMuted);
+  groupMutedRef.current = groupMuted;
+  const groupVideoOffRef = useRef(groupVideoOff);
+  groupVideoOffRef.current = groupVideoOff;
   const voiceJoinedAtRef = useRef<number | null>(null);
   const [groupLocalStream, setGroupLocalStream] = useState<MediaStream | null>(null);
   const [groupRemoteStreams, setGroupRemoteStreams] = useState<Record<string, MediaStream>>({});
@@ -245,6 +256,7 @@ export function ChatWorkspace({
         avatarUrl: curMe.avatarUrl,
         unlockedThemes: curMe.unlockedThemes,
         activeMsgTheme: curMe.activeMsgTheme,
+        badges: curMe.badges || [],
       };
       supaChannelRef.current
         .send({
@@ -535,6 +547,7 @@ export function ChatWorkspace({
 
   // Fetch messages when activeRoomKey changes & clear tray notifications for opened room
   useEffect(() => {
+    setReplyingTo(null);
     if (!activeRoomKey) return;
     if (document.visibilityState === 'visible') {
       clearRoomNotifications(activeRoomKey);
@@ -566,8 +579,14 @@ export function ChatWorkspace({
       if (aud.srcObject) {
         aud
           .play()
-          .then(() => setAudioBlocked(false))
-          .catch(() => setAudioBlocked(true));
+          .then(() => {
+            detachRemoteAudioFailover(aud);
+            setAudioBlocked(false);
+          })
+          .catch(() => {
+            attachRemoteAudioFailover(aud);
+            setAudioBlocked(true);
+          });
       } else {
         setAudioBlocked(false);
       }
@@ -576,7 +595,10 @@ export function ChatWorkspace({
       ga.muted = false;
       ga.volume = 1;
       if (ga.srcObject) {
-        ga.play().catch(() => {});
+        ga
+          .play()
+          .then(() => detachRemoteAudioFailover(ga))
+          .catch(() => attachRemoteAudioFailover(ga));
       }
     }
   }, []);
@@ -602,6 +624,7 @@ export function ChatWorkspace({
     }
     remoteStreamRef.current = null;
     if (remoteAudioRef.current) {
+      detachRemoteAudioFailover(remoteAudioRef.current);
       remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
     }
@@ -634,8 +657,14 @@ export function ChatWorkspace({
           aud.volume = 1;
           aud
             .play()
-            .then(() => setAudioBlocked(false))
-            .catch(() => setAudioBlocked(true));
+            .then(() => {
+              detachRemoteAudioFailover(aud);
+              setAudioBlocked(false);
+            })
+            .catch(() => {
+              attachRemoteAudioFailover(aud);
+              setAudioBlocked(true);
+            });
         }
       };
 
@@ -727,6 +756,7 @@ export function ChatWorkspace({
     groupRemoteStreamsRef.current.clear();
     groupPendingIceRef.current.clear();
     for (const aud of groupAudiosRef.current.values()) {
+      detachRemoteAudioFailover(aud);
       aud.srcObject = null;
       aud.remove();
     }
@@ -802,7 +832,10 @@ export function ChatWorkspace({
             audio.srcObject = new MediaStream(audioTracks);
             audio.muted = false;
             audio.volume = 1;
-            audio.play().catch(() => {});
+            audio
+              .play()
+              .then(() => detachRemoteAudioFailover(audio!))
+              .catch(() => attachRemoteAudioFailover(audio!));
           }
         };
         ev.track.onunmute = syncGroupPeerMedia;
@@ -953,6 +986,7 @@ export function ChatWorkspace({
             avatarUrl: '',
             unlockedThemes: [],
             activeMsgTheme: 'none',
+            badges: [],
           };
         const isVideo = Boolean(data.isVideo);
         pendingOfferRef.current = {
@@ -1322,31 +1356,109 @@ export function ChatWorkspace({
 
   useEffect(() => {
     let unloadSent = false;
+    let bgWatchdogId: number | null = null;
+    let disconnectedSince: number | null = null;
+
+    const maintainBackgroundCallAudio = () => {
+      const activeDirect = callStateRef.current;
+      const activeGroup = joinedVoiceGroupRef.current;
+      if (!activeDirect && !activeGroup) return;
+
+      ensureVoipAudioSession();
+      resumeKeepAliveAudio();
+
+      // Ensure outgoing microphone audio tracks remain live and enabled (unless user muted)
+      if (activeDirect && localStreamRef.current) {
+        for (const t of localStreamRef.current.getAudioTracks()) {
+          if (t.enabled !== !activeDirect.muted) {
+            t.enabled = !activeDirect.muted;
+          }
+        }
+      }
+      if (activeGroup && groupStreamRef.current) {
+        const isMuted = groupMutedRef.current;
+        for (const t of groupStreamRef.current.getAudioTracks()) {
+          if (t.enabled !== !isMuted) {
+            t.enabled = !isMuted;
+          }
+        }
+      }
+
+      // Ensure incoming audio stays unmuted and actively playing
+      unlockRemoteAudio();
+
+      // Recover WebRTC connection if ICE drops briefly in mobile background
+      const pc = pcRef.current;
+      if (pc && (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected')) {
+        if (!disconnectedSince) disconnectedSince = Date.now();
+        if (Date.now() - disconnectedSince > 2200 && pc.signalingState === 'stable') {
+          disconnectedSince = Date.now();
+          try {
+            pc.restartIce();
+          } catch {
+            // Ignore
+          }
+        }
+      } else {
+        disconnectedSince = null;
+      }
+    };
+
+    const stopWatchdog = () => {
+      if (bgWatchdogId) {
+        window.clearInterval(bgWatchdogId);
+        bgWatchdogId = null;
+      }
+    };
 
     const handleVisibilityChange = () => {
       // NEVER terminate calls when tab goes hidden / user switches apps on iPhone or Android!
+      const dev = getCallDeviceProfile();
+      const isMobileDev = dev === 'iphone' || dev === 'android';
+
       if (document.visibilityState === 'hidden') {
         if (callStateRef.current || joinedVoiceGroupRef.current) {
-          // Immediately nudge keepalive PCM audio & call audio on Android Chrome tab switch
-          resumeKeepAliveAudio();
-          unlockRemoteAudio();
-          window.setTimeout(() => {
-            if (callStateRef.current || joinedVoiceGroupRef.current) {
-              resumeKeepAliveAudio();
-              unlockRemoteAudio();
-            }
-          }, 180);
-          window.setTimeout(() => {
-            if (callStateRef.current || joinedVoiceGroupRef.current) {
-              resumeKeepAliveAudio();
-              unlockRemoteAudio();
-            }
-          }, 600);
+          // Temporarily pause local camera video in mobile background so OS camera lock
+          // does not freeze bidirectional RTP audio streams.
+          if (isMobileDev) {
+            localStreamRef.current?.getVideoTracks().forEach((t) => {
+              t.enabled = false;
+            });
+            groupStreamRef.current?.getVideoTracks().forEach((t) => {
+              t.enabled = false;
+            });
+          }
+
+          maintainBackgroundCallAudio();
+          window.setTimeout(maintainBackgroundCallAudio, 200);
+          window.setTimeout(maintainBackgroundCallAudio, 750);
+
+          if (!bgWatchdogId) {
+            bgWatchdogId = window.setInterval(maintainBackgroundCallAudio, 1500);
+          }
         }
         return;
       }
 
       if (document.visibilityState === 'visible') {
+        stopWatchdog();
+        disconnectedSince = null;
+
+        // Restore camera capture state when returning to foreground
+        if (callStateRef.current && localStreamRef.current) {
+          const vidOff = callStateRef.current.videoOff;
+          localStreamRef.current.getVideoTracks().forEach((t) => {
+            t.enabled = !vidOff;
+          });
+        }
+        if (joinedVoiceGroupRef.current && groupStreamRef.current) {
+          const gVidOff = groupVideoOffRef.current;
+          groupStreamRef.current.getVideoTracks().forEach((t) => {
+            t.enabled = !gVidOff;
+          });
+        }
+
+        ensureVoipAudioSession();
         resumeKeepAliveAudio();
         requestCallWakeLock();
         unlockRemoteAudio();
@@ -1413,6 +1525,7 @@ export function ChatWorkspace({
     window.addEventListener('pagehide', handleBrowserCloseOnly);
 
     return () => {
+      stopWatchdog();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', handleBrowserCloseOnly);
@@ -1658,7 +1771,8 @@ export function ChatWorkspace({
 
   async function startDirectCall(targetUser: PublicUser, isVideo = false) {
     if (callState || callStateRef.current) return;
-    // Prime Android Chrome MediaSession + looped PCM <audio> synchronously inside user tap gesture
+    // Prime Android Chrome MediaSession + iOS play-and-record AudioSession inside user tap gesture
+    ensureVoipAudioSession();
     primeCallKeepAlive(targetUser.username, isVideo);
     unlockRemoteAudio();
 
@@ -1758,7 +1872,8 @@ export function ChatWorkspace({
     const pending = pendingOfferRef.current;
     const current = callStateRef.current || callState;
     if (!pending || !current) return;
-    // Prime Android Chrome MediaSession + looped PCM <audio> synchronously inside user tap gesture
+    // Prime Android Chrome MediaSession + iOS play-and-record AudioSession inside user tap gesture
+    ensureVoipAudioSession();
     primeCallKeepAlive(current.peer.username, pending.isVideo);
     unlockRemoteAudio();
 
@@ -1898,6 +2013,7 @@ export function ChatWorkspace({
     }
     if (joinedVoiceGroupId) leaveGroupVoice();
     const grpTitle = groupsRef.current.find((g) => g.id === groupId)?.name || 'Qrup zəngi';
+    ensureVoipAudioSession();
     primeCallKeepAlive(grpTitle, withVideo);
     unlockRemoteAudio();
 
@@ -2040,15 +2156,47 @@ export function ChatWorkspace({
   }
 
   // --- MESSAGING & MEDIA ---
+  function handleSelectReplyMessage(msg: ChatMessage) {
+    const senderName =
+      msg.senderId === me.id
+        ? me.username
+        : usersMap.get(msg.senderId)?.username || 'İstifadəçi';
+    const fallbackLabel =
+      msg.type === 'image'
+        ? 'Şəkil'
+        : msg.type === 'video'
+          ? 'Video'
+          : msg.type === 'audio'
+            ? 'Səsli mesaj'
+            : '';
+    const rawText = (msg.content || '').trim() || fallbackLabel;
+    const normalized = rawText.replace(/\s+/g, ' ');
+    const snippet = Array.from(normalized).slice(0, 15).join('');
+    setReplyingTo({
+      messageId: msg.id,
+      senderName,
+      snippet,
+    });
+    window.setTimeout(() => textInputRef.current?.focus(), 40);
+  }
+
   async function sendChatMessage(
     type: 'text' | 'image' | 'video' | 'audio',
     content: string,
     mediaUrl?: string,
   ) {
     if (!activeRoomKey) return;
+    const activeReply = replyingTo;
+    setReplyingTo(null);
     const res = await apiFetch<{ message: ChatMessage }>('/api/chat/messages', {
       method: 'POST',
-      body: JSON.stringify({ roomKey: activeRoomKey, type, content, mediaUrl }),
+      body: JSON.stringify({
+        roomKey: activeRoomKey,
+        type,
+        content,
+        mediaUrl,
+        replyTo: activeReply || undefined,
+      }),
     });
     setLastMessages((prev) => ({ ...prev, [activeRoomKey]: res.message }));
     setMessagesByRoom((prev) => {
@@ -2753,7 +2901,7 @@ export function ChatWorkspace({
                           <div className="flex items-center justify-between gap-1">
                             <span className="flex items-center gap-1 truncate text-xs font-bold">
                               <span className="truncate">{u.username}</span>
-                              {isVerifiedAccount(u.username, u.id) && <VerifiedBadge />}
+                              <VerifiedBadges badges={u.badges} username={u.username} userId={u.id} />
                             </span>
                             {last && (
                               <span className="text-[10px] text-slate-400 font-mono-num">
@@ -2794,7 +2942,7 @@ export function ChatWorkspace({
               <div className="min-w-0">
                 <div className="flex items-center gap-1 truncate text-xs font-bold">
                   <span className="truncate">{me.username}</span>
-                  {isVerifiedAccount(me.username, me.id) && <VerifiedBadge />}
+                  <VerifiedBadges badges={me.badges} username={me.username} userId={me.id} />
                 </div>
                 <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                   {(() => {
@@ -2857,9 +3005,7 @@ export function ChatWorkspace({
                       <div className="min-w-0">
                         <h2 className="flex items-center gap-1 truncate font-display text-sm font-bold">
                           <span className="truncate">{activeDmUser.username}</span>
-                          {isVerifiedAccount(activeDmUser.username, activeDmUser.id) && (
-                            <VerifiedBadge />
-                          )}
+                          <VerifiedBadges badges={activeDmUser.badges} username={activeDmUser.username} userId={activeDmUser.id} />
                         </h2>
                         <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                           {activeRoomKey && typingByRoom[activeRoomKey]
@@ -3028,7 +3174,7 @@ export function ChatWorkspace({
                         >
                           {hasVid && <Video className="h-3 w-3 text-blue-500" />}
                           <span>{uname}</span>
-                          {isVerifiedAccount(uname, pid) && <VerifiedBadge />}
+                          <VerifiedBadges badges={pu?.badges} username={uname} userId={pid} />
                           {me.role === 'admin' && pid !== me.id && (
                             <div className="ml-1 inline-flex items-center gap-1">
                               <button
@@ -3153,6 +3299,7 @@ export function ChatWorkspace({
                         canDelete={isMine || me.role === 'admin'}
                         showSenderHeader={showHeader}
                         onImageClick={(url) => setLightboxUrl(url)}
+                        onReply={handleSelectReplyMessage}
                         onDeleteForEveryone={handleDeleteMessage}
                       />
                     );
@@ -3163,6 +3310,36 @@ export function ChatWorkspace({
 
               {/* Composer */}
               <div className="shrink-0 border-t border-slate-200 bg-white px-2.5 py-2.5 sm:px-4 sm:py-3 dark:border-slate-800 dark:bg-[#131A26]">
+                <AnimatePresence>
+                  {replyingTo && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 6 }}
+                      transition={{ duration: 0.16 }}
+                      className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs dark:border-blue-900/60 dark:bg-blue-950/35"
+                    >
+                      <div className="min-w-0 flex-1 border-l-2 border-blue-600 pl-2">
+                        <div className="truncate font-bold text-blue-700 dark:text-blue-300">
+                          {replyingTo.senderName}
+                        </div>
+                        <div className="truncate text-slate-600 dark:text-slate-300">
+                          {replyingTo.snippet || 'Media'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReplyingTo(null)}
+                        aria-label="Cavabdan imtina et"
+                        title="Ləğv et"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
                 {recordingAudio ? (
                   <div className="flex min-w-0 items-center justify-between gap-2 sm:gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 sm:px-4 dark:border-red-900/50 dark:bg-red-950/30">
                     <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-red-600 dark:text-red-400">
@@ -3229,6 +3406,7 @@ export function ChatWorkspace({
                     </button>
 
                     <input
+                      ref={textInputRef}
                       type="text"
                       value={textInput}
                       onChange={(e) => handleTyping(e.target.value)}
@@ -3478,7 +3656,7 @@ export function ChatWorkspace({
                         <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2">
                           <div className="inline-flex items-center gap-1.5 rounded-xl bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur-md">
                             <span className="truncate">{uname}</span>
-                            {isVerifiedAccount(pu?.username || '', pid) && <VerifiedBadge />}
+                            <VerifiedBadges badges={pu?.badges} username={pu?.username || ''} userId={pid} />
                           </div>
 
                           {me.role === 'admin' && !isSelf && (

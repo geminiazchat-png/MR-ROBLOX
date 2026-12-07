@@ -14,7 +14,7 @@ import {
 import { formatDuration } from '../api';
 import { PublicUser } from '../types';
 import { Avatar } from './Avatar';
-import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+import { VerifiedBadges } from './VerifiedBadge';
 
 export interface ActiveCallSession {
   status: 'outgoing' | 'incoming' | 'connected';
@@ -156,7 +156,6 @@ export function CallOverlay({
     };
   }, [call?.status]);
 
-  const peerVerified = call ? isVerifiedAccount(call.peer.username, call.peer.id) : false;
   const showVideoStage = Boolean(call?.isVideo && call.status === 'connected');
 
   return (
@@ -256,7 +255,7 @@ export function CallOverlay({
 
                 <h2 className="mt-4 flex items-center justify-center gap-1.5 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                   <span>{call.peer.username}</span>
-                  {peerVerified && <VerifiedBadge />}
+                  <VerifiedBadges badges={call.peer.badges} username={call.peer.username} userId={call.peer.id} />
                 </h2>
 
                 <div className="mt-2 flex items-center justify-center gap-2 text-sm font-semibold">
@@ -314,7 +313,7 @@ export function CallOverlay({
               <div className="mb-auto mt-1 flex flex-col items-center">
                 <div className="inline-flex items-center gap-1.5 rounded-2xl bg-black/45 px-4 py-1.5 backdrop-blur-md border border-white/15">
                   <span className="font-display text-sm sm:text-base font-bold">{call.peer.username}</span>
-                  {peerVerified && <VerifiedBadge />}
+                  <VerifiedBadges badges={call.peer.badges} username={call.peer.username} userId={call.peer.id} />
                   <span className="text-white/50">·</span>
                   <span className="font-mono-num text-xs sm:text-sm font-semibold text-emerald-300">
                     {formatDuration(elapsed)}
@@ -500,7 +499,7 @@ export function CallOverlay({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1 truncate font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
                     <span className="truncate">{call.peer.username}</span>
-                    {peerVerified && <VerifiedBadge />}
+                    <VerifiedBadges badges={call.peer.badges} username={call.peer.username} userId={call.peer.id} />
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                     {call.status === 'connected' ? (

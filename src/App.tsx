@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { apiFetch } from './api';
+import { setCallDeviceProfile } from './callKeepAlive';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { DeviceOnboardingModal } from './components/DeviceOnboardingModal';
 import { LoginScreen } from './components/LoginScreen';
+import {
+  getSelectedDevice,
+  hasCompletedDeviceOnboarding,
+} from './deviceProfile';
 import { registerServiceWorker } from './pushNotifications';
 import { UserMe } from './types';
 
 export default function App() {
   const [me, setMe] = useState<UserMe | null>(null);
   const [booting, setBooting] = useState(true);
+  const [deviceModalOpen, setDeviceModalOpen] = useState(() => !hasCompletedDeviceOnboarding());
+  const [deviceModalStep, setDeviceModalStep] = useState<1 | 3>(1);
 
   const handleLoggedOut = useCallback(() => {
     setMe(null);
@@ -16,6 +24,15 @@ export default function App() {
 
   useEffect(() => {
     registerServiceWorker();
+    setCallDeviceProfile(getSelectedDevice());
+
+    const openListener = (ev: Event) => {
+      const custom = ev as CustomEvent<{ step?: 1 | 3 }>;
+      setDeviceModalStep(custom.detail?.step === 3 ? 3 : 1);
+      setDeviceModalOpen(true);
+    };
+    window.addEventListener('rc-open-device-onboarding', openListener);
+
     apiFetch<{ user: UserMe | null; sessionPersistent?: boolean }>('/api/auth/me')
       .then(async (res) => {
         if (!res.user) {
@@ -37,6 +54,10 @@ export default function App() {
       .finally(() => {
         setBooting(false);
       });
+
+    return () => {
+      window.removeEventListener('rc-open-device-onboarding', openListener);
+    };
   }, []);
 
   // Keep <html> .dark class & viewport/iOS status bar synchronized with user's themeMode
@@ -76,6 +97,16 @@ export default function App() {
       ) : (
         <LoginScreen onSuccess={setMe} />
       )}
+      <DeviceOnboardingModal
+        open={deviceModalOpen}
+        initialStep={deviceModalStep}
+        allowClose={hasCompletedDeviceOnboarding()}
+        onComplete={(dev) => {
+          setCallDeviceProfile(dev);
+          setDeviceModalOpen(false);
+        }}
+        onClose={() => setDeviceModalOpen(false)}
+      />
     </MotionConfig>
   );
 }

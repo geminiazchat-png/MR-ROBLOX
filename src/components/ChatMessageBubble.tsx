@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Pause, Play, Trash2, Volume2, X } from 'lucide-react';
+import { CornerUpLeft, Pause, Play, Trash2, Volume2, X } from 'lucide-react';
 import { formatTime } from '../api';
 import { ChatMessage, PublicUser } from '../types';
 import { Avatar } from './Avatar';
-import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+import { VerifiedBadges } from './VerifiedBadge';
 
 interface ChatMessageBubbleProps {
   message: ChatMessage;
@@ -13,6 +13,7 @@ interface ChatMessageBubbleProps {
   canDelete: boolean;
   showSenderHeader: boolean;
   onImageClick: (url: string) => void;
+  onReply?: (message: ChatMessage) => void;
   onDeleteForEveryone: (messageId: string) => Promise<void>;
 }
 
@@ -100,6 +101,9 @@ function VoiceNotePlayer({ url, isGold }: { url: string; isGold: boolean }) {
   );
 }
 
+const SWIPE_TRIGGER_PX = 38;
+const SWIPE_MAX_PX = 66;
+
 export function ChatMessageBubble({
   message,
   sender,
@@ -107,6 +111,7 @@ export function ChatMessageBubble({
   canDelete,
   showSenderHeader,
   onImageClick,
+  onReply,
   onDeleteForEveryone,
 }: ChatMessageBubbleProps) {
   const theme = message.msgTheme || 'none';
@@ -117,9 +122,23 @@ export function ChatMessageBubble({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [dragX, setDragX] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const dragXRef = useRef(0);
   const holdTimerRef = useRef<number | null>(null);
-  const holdOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const swipeRef = useRef<{
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    axis: 'pending' | 'horizontal' | 'vertical';
+  }>({
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    axis: 'pending',
+  });
   const justHeldRef = useRef(false);
+  const justSwipedRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -135,29 +154,79 @@ export function ChatMessageBubble({
   }
 
   function handlePointerDown(e: React.PointerEvent) {
-    if (!canDelete) return;
     if (e.button === 2) return;
     justHeldRef.current = false;
-    holdOriginRef.current = { x: e.clientX, y: e.clientY };
-    clearHoldTimer();
-    holdTimerRef.current = window.setTimeout(() => {
-      justHeldRef.current = true;
-      setMenuOpen(true);
-    }, 480);
-  }
-
-  function handlePointerMove(e: React.PointerEvent) {
-    if (!holdOriginRef.current) return;
-    const dx = Math.abs(e.clientX - holdOriginRef.current.x);
-    const dy = Math.abs(e.clientY - holdOriginRef.current.y);
-    if (dx > 10 || dy > 10) {
+    justSwipedRef.current = false;
+    swipeRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      axis: 'pending',
+    };
+    if (canDelete) {
       clearHoldTimer();
+      holdTimerRef.current = window.setTimeout(() => {
+        justHeldRef.current = true;
+        setMenuOpen(true);
+      }, 480);
     }
   }
 
-  function handlePointerEnd() {
+  function handlePointerMove(e: React.PointerEvent) {
+    const s = swipeRef.current;
+    if (s.pointerId !== e.pointerId) return;
+    const dx = e.clientX - s.startX;
+    const dy = e.clientY - s.startY;
+
+    if (Math.abs(dx) > 9 || Math.abs(dy) > 9) {
+      clearHoldTimer();
+    }
+
+    if (s.axis === 'vertical') return;
+
+    if (s.axis === 'pending') {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.1) {
+        s.axis = 'vertical';
+        return;
+      }
+      if (dx > 10 && dx > Math.abs(dy) * 1.15 && onReply) {
+        s.axis = 'horizontal';
+        setDragging(true);
+      } else {
+        return;
+      }
+    }
+
+    if (s.axis === 'horizontal') {
+      const clamped = Math.max(0, Math.min(SWIPE_MAX_PX, dx * 0.72));
+      dragXRef.current = clamped;
+      setDragX(clamped);
+    }
+  }
+
+  function handlePointerEnd(e: React.PointerEvent) {
     clearHoldTimer();
-    holdOriginRef.current = null;
+    const s = swipeRef.current;
+    if (s.pointerId !== e.pointerId) return;
+
+    const finalX = dragXRef.current;
+    if (s.axis === 'horizontal') {
+      justSwipedRef.current = true;
+      if (finalX >= SWIPE_TRIGGER_PX && onReply) {
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          // Ignore vibration restriction
+        }
+        onReply(message);
+      }
+    }
+
+    s.pointerId = null;
+    s.axis = 'pending';
+    dragXRef.current = 0;
+    setDragging(false);
+    setDragX(0);
   }
 
   function handleContextMenu(e: React.MouseEvent) {
@@ -192,12 +261,31 @@ export function ChatMessageBubble({
               : 'rounded-2xl rounded-bl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-[#161F2E] dark:text-slate-100'
       }`}
     >
+      {/* Quoted Reply Header */}
+      {message.replyTo && (
+        <div
+          className={`mb-1.5 rounded-lg border-l-2 px-2 py-1 text-[11px] leading-snug ${
+            isGold
+              ? 'border-amber-950/60 bg-amber-950/10 text-amber-950'
+              : isMine || isFrameTheme || isGradientFill
+                ? 'border-white/70 bg-black/20 text-white'
+                : 'border-blue-500 bg-slate-100 text-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+          }`}
+        >
+          <div className="font-bold truncate">{message.replyTo.senderName}</div>
+          <div className="truncate opacity-85">
+            {message.replyTo.snippet || 'Media'}
+          </div>
+        </div>
+      )}
+
       {message.type === 'image' && message.mediaUrl && (
         <button
           type="button"
           onClick={() => {
-            if (justHeldRef.current) {
+            if (justHeldRef.current || justSwipedRef.current) {
               justHeldRef.current = false;
+              justSwipedRef.current = false;
               return;
             }
             onImageClick(message.mediaUrl!);
@@ -247,7 +335,7 @@ export function ChatMessageBubble({
     </div>
   );
 
-  const senderVerified = isVerifiedAccount(sender?.username, sender?.id);
+  const swipeReady = dragX >= SWIPE_TRIGGER_PX;
 
   return (
     <motion.div
@@ -255,8 +343,35 @@ export function ChatMessageBubble({
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.92 }}
       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+      style={{
+        touchAction: 'pan-y',
+        transform: dragX > 0 ? `translate3d(${dragX}px, 0, 0)` : undefined,
+        transition: dragging ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+      }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onContextMenu={handleContextMenu}
       className={`relative flex items-end gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}`}
     >
+      {/* Left Swipe Reply Indicator */}
+      {dragX > 6 && (
+        <div
+          style={{
+            opacity: Math.min(1, dragX / SWIPE_TRIGGER_PX),
+            transform: `translate3d(${-dragX + 6}px, -50%, 0) scale(${swipeReady ? 1.12 : 0.9})`,
+          }}
+          className={`pointer-events-none absolute top-1/2 left-0 flex h-8 w-8 items-center justify-center rounded-full shadow-md transition-colors ${
+            swipeReady
+              ? 'bg-blue-600 text-white'
+              : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+          }`}
+        >
+          <CornerUpLeft className="h-4 w-4" />
+        </div>
+      )}
+
       {!isMine && (
         <div className="w-8 shrink-0">
           {showSenderHeader && (
@@ -266,12 +381,7 @@ export function ChatMessageBubble({
       )}
 
       <div
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd}
-        onPointerCancel={handlePointerEnd}
-        onContextMenu={handleContextMenu}
-        title={canDelete ? 'Silmək üçün basılı saxlayın' : undefined}
+        title={canDelete ? 'Cavab vermək üçün sağa sürüşdürün · Silmək üçün basılı saxlayın' : 'Cavab vermək üçün sağa sürüşdürün'}
         className={`relative flex max-w-[78%] sm:max-w-[66%] flex-col ${
           isMine ? 'items-end' : 'items-start'
         }`}
@@ -279,7 +389,7 @@ export function ChatMessageBubble({
         {showSenderHeader && !isMine && (
           <span className="mb-1 ml-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             <span>{sender?.username || 'İstifadəçi'}</span>
-            {senderVerified && <VerifiedBadge />}
+            <VerifiedBadges badges={sender?.badges} username={sender?.username} userId={sender?.id} />
           </span>
         )}
 

@@ -835,5 +835,80 @@ export function createSqliteStore(): ChatStore {
         // Ignore
       }
     },
+    // --- BADGES & MESSAGE REPLIES ---
+    async getUserBadgesMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_badges_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const out: Record<string, ('blue' | 'yellow' | 'green')[]> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (Array.isArray(v)) {
+            out[k] = v.filter(
+              (b): b is 'blue' | 'yellow' | 'green' =>
+                b === 'blue' || b === 'yellow' || b === 'green',
+            ).slice(0, 3);
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserBadges(userId, badges) {
+      const map = await this.getUserBadgesMap();
+      const unique: ('blue' | 'yellow' | 'green')[] = [];
+      for (const b of badges) {
+        if ((b === 'blue' || b === 'yellow' || b === 'green') && !unique.includes(b)) {
+          unique.push(b);
+          if (unique.length >= 3) break;
+        }
+      }
+      map[userId] = unique;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_badges_v1',
+        JSON.stringify(map),
+      );
+    },
+
+    async getMessageRepliesMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('msg_replies_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+        return {};
+      } catch {
+        return {};
+      }
+    },
+
+    async saveMessageReply(messageId, reply) {
+      const map = await this.getMessageRepliesMap();
+      map[messageId] = reply;
+      const entries = Object.entries(map);
+      const trimmed = entries.length > 2000 ? Object.fromEntries(entries.slice(-2000)) : map;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'msg_replies_v1',
+        JSON.stringify(trimmed),
+      );
+    },
+
+    async deleteMessageReply(messageId) {
+      const map = await this.getMessageRepliesMap();
+      if (!(messageId in map)) return;
+      delete map[messageId];
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'msg_replies_v1',
+        JSON.stringify(map),
+      );
+    },
   };
 }

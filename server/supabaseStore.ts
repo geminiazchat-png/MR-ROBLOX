@@ -1489,5 +1489,88 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         // Ignore
       }
     },
+    // --- BADGES & MESSAGE REPLIES ---
+    async getUserBadgesMap() {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'user_badges_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return {};
+      try {
+        const parsed = JSON.parse(data.value) as Record<string, unknown>;
+        const out: Record<string, ('blue' | 'yellow' | 'green')[]> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (Array.isArray(v)) {
+            out[k] = v
+              .filter(
+                (b): b is 'blue' | 'yellow' | 'green' =>
+                  b === 'blue' || b === 'yellow' || b === 'green',
+              )
+              .slice(0, 3);
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserBadges(userId, badges) {
+      const map = await this.getUserBadgesMap();
+      const unique: ('blue' | 'yellow' | 'green')[] = [];
+      for (const b of badges) {
+        if ((b === 'blue' || b === 'yellow' || b === 'green') && !unique.includes(b)) {
+          unique.push(b);
+          if (unique.length >= 3) break;
+        }
+      }
+      map[userId] = unique;
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'user_badges_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+    },
+
+    async getMessageRepliesMap() {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'msg_replies_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return {};
+      try {
+        const parsed = JSON.parse(data.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+        return {};
+      } catch {
+        return {};
+      }
+    },
+
+    async saveMessageReply(messageId, reply) {
+      const map = await this.getMessageRepliesMap();
+      map[messageId] = reply;
+      const entries = Object.entries(map);
+      const trimmed = entries.length > 2000 ? Object.fromEntries(entries.slice(-2000)) : map;
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'msg_replies_v1', value: JSON.stringify(trimmed) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+    },
+
+    async deleteMessageReply(messageId) {
+      const map = await this.getMessageRepliesMap();
+      if (!(messageId in map)) return;
+      delete map[messageId];
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'msg_replies_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+    },
   };
 }

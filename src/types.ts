@@ -1,4 +1,50 @@
 export type ThemeMode = 'light' | 'dark';
+export type BadgeType = 'blue' | 'yellow' | 'green';
+
+export const BADGE_CATALOG: {
+  id: BadgeType;
+  title: string;
+  meaning: string;
+  color: string;
+  bgClass: string;
+  borderClass: string;
+  textClass: string;
+}[] = [
+  {
+    id: 'blue',
+    title: 'Mavi tik',
+    meaning: 'Yaradıcı',
+    color: '#1D9BF0',
+    bgClass: 'bg-sky-500/15',
+    borderClass: 'border-sky-500/35',
+    textClass: 'text-sky-400',
+  },
+  {
+    id: 'yellow',
+    title: 'Sarı tik',
+    meaning: 'Onaylanmış istifadəçi',
+    color: '#F59E0B',
+    bgClass: 'bg-amber-500/15',
+    borderClass: 'border-amber-500/35',
+    textClass: 'text-amber-400',
+  },
+  {
+    id: 'green',
+    title: 'Yaşıl tik',
+    meaning: 'Admin',
+    color: '#10B981',
+    bgClass: 'bg-emerald-500/15',
+    borderClass: 'border-emerald-500/35',
+    textClass: 'text-emerald-400',
+  },
+];
+
+export interface MessageReplyMeta {
+  messageId: string;
+  senderName: string;
+  snippet: string;
+}
+
 export type LockedMsgTheme =
   | 'rainbow'
   | 'gold'
@@ -84,6 +130,7 @@ export interface UserMe {
   firstLoginCompleted: boolean;
   canChangePhone: boolean;
   createdAt: number;
+  badges?: BadgeType[];
 }
 
 export interface PublicUser {
@@ -93,6 +140,7 @@ export interface PublicUser {
   avatarUrl: string | null;
   activeMsgTheme: MsgTheme;
   unlockedThemes: LockedMsgTheme[];
+  badges?: BadgeType[];
 }
 
 export interface AdminUserRecord extends UserMe {
@@ -117,6 +165,7 @@ export interface ChatMessage {
   mediaUrl: string | null;
   msgTheme: MsgTheme;
   createdAt: number;
+  replyTo?: MessageReplyMeta | null;
 }
 
 export interface AppNotification {
@@ -165,6 +214,7 @@ export interface RoScrollAccount {
   totalLikesCount: number;
   tutorialCompleted: boolean;
   createdAt: number;
+  badges?: BadgeType[];
 }
 
 export interface RoScrollPost {
@@ -174,6 +224,7 @@ export interface RoScrollPost {
   authorDisplayName: string;
   authorAvatarUrl: string | null;
   authorChatUserId: string | null;
+  authorBadges?: BadgeType[];
   mediaType: 'video' | 'image';
   mediaUrl: string;
   caption: string;
@@ -196,6 +247,7 @@ export interface RoScrollComment {
   authorHandle: string;
   authorDisplayName: string;
   authorAvatarUrl: string | null;
+  authorBadges?: BadgeType[];
   content: string;
   createdAt: number;
 }

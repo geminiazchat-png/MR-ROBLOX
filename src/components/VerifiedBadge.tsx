@@ -1,3 +1,5 @@
+import { BADGE_CATALOG, BadgeType } from '../types';
+
 export function isVerifiedAccount(username?: string | null, userId?: string | null): boolean {
   if (userId === 'user-tofiq-admin') return true;
   if (!username) return false;
@@ -5,21 +7,81 @@ export function isVerifiedAccount(username?: string | null, userId?: string | nu
   return upper === 'TOFİQ' || upper === 'TOFIQ';
 }
 
-export function VerifiedBadge({ className = '' }: { className?: string }) {
+export function resolveAccountBadges(
+  badges?: BadgeType[] | null,
+  username?: string | null,
+  userId?: string | null,
+): BadgeType[] {
+  if (Array.isArray(badges)) {
+    const clean: BadgeType[] = [];
+    for (const b of badges) {
+      if ((b === 'blue' || b === 'yellow' || b === 'green') && !clean.includes(b)) {
+        clean.push(b);
+        if (clean.length >= 3) break;
+      }
+    }
+    return clean;
+  }
+  return isVerifiedAccount(username, userId) ? ['blue'] : [];
+}
+
+const BADGE_META_MAP = new Map(BADGE_CATALOG.map((b) => [b.id, b]));
+
+export function VerifiedBadge({
+  badge = 'blue',
+  className = '',
+  sizeClass = 'h-4 w-4',
+}: {
+  badge?: BadgeType;
+  className?: string;
+  sizeClass?: string;
+}) {
+  const meta = BADGE_META_MAP.get(badge) || BADGE_CATALOG[0];
+  const colorClass =
+    badge === 'yellow'
+      ? 'text-[#F59E0B] drop-shadow-[0_1px_2px_rgba(245,158,11,0.35)]'
+      : badge === 'green'
+        ? 'text-[#10B981] drop-shadow-[0_1px_2px_rgba(16,185,129,0.35)]'
+        : 'text-[#1D9BF0] drop-shadow-[0_1px_2px_rgba(29,155,240,0.35)]';
+
   return (
     <span
-      title="Təsdiqlənmiş hesab (Mavi tik)"
-      aria-label="Təsdiqlənmiş hesab"
+      title={`${meta.title} — ${meta.meaning}`}
+      aria-label={`${meta.title} (${meta.meaning})`}
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >
       <svg
         viewBox="0 0 24 24"
-        className="h-4 w-4 text-[#1D9BF0] drop-shadow-[0_1px_2px_rgba(29,155,240,0.28)]"
+        className={`${sizeClass} ${colorClass}`}
         fill="currentColor"
         aria-hidden="true"
       >
         <path d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.21 2.9.8 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-5.23 1.47 1.36-6.2 6.77z" />
       </svg>
+    </span>
+  );
+}
+
+export function VerifiedBadges({
+  badges,
+  username,
+  userId,
+  className = '',
+  sizeClass = 'h-4 w-4',
+}: {
+  badges?: BadgeType[] | null;
+  username?: string | null;
+  userId?: string | null;
+  className?: string;
+  sizeClass?: string;
+}) {
+  const list = resolveAccountBadges(badges, username, userId);
+  if (list.length === 0) return null;
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-0.5 align-middle ${className}`}>
+      {list.map((b) => (
+        <VerifiedBadge key={b} badge={b} sizeClass={sizeClass} />
+      ))}
     </span>
   );
 }

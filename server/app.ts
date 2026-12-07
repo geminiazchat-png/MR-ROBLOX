@@ -18,9 +18,11 @@ import {
   LOCKED_MSG_THEME_IDS,
   makeDmRoomKey,
   RealtimeEmitter,
+  resolveUserBadges,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  sanitizeBadgeList,
   sanitizeUser,
 } from './store.ts';
 import { sendPushToUsers } from './push.ts';
@@ -149,7 +151,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   app.use(express.json({ limit: '10mb' }));
 
   async function broadcastDirectoryUpdate() {
-    const allUsers = (await store.getAllUsers()).map(getPublicUser);
+    const [rawUsers, badgesMap] = await Promise.all([
+      store.getAllUsers(),
+      store.getUserBadgesMap(),
+    ]);
+    const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap));
     await realtime.broadcastAll({ type: 'directory:users', users: allUsers });
   }
 
@@ -268,7 +274,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       await store.createSession(token, matchedUser.id, expiresAt, persistent);
 
       setSessionCookie(req, res, token, persistent);
-      res.json({ user: sanitizeUser(matchedUser), sessionPersistent: persistent });
+      const badgesMap = await store.getUserBadgesMap();
+      res.json({ user: sanitizeUser(matchedUser, badgesMap), sessionPersistent: persistent });
     }),
   );
 
@@ -294,7 +301,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      res.json({ user: sanitizeUser(session.user), sessionPersistent: session.isPersistent });
+      const badgesMap = await store.getUserBadgesMap();
+      res.json({ user: sanitizeUser(session.user, badgesMap), sessionPersistent: session.isPersistent });
     }),
   );
 
@@ -413,8 +421,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       });
 
       await broadcastDirectoryUpdate();
-      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizeUser(updated) });
-      res.json({ user: sanitizeUser(updated) });
+      const badgesMap = await store.getUserBadgesMap();
+      const sanitizedMe = sanitizeUser(updated, badgesMap);
+      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe });
+      res.json({ user: sanitizedMe });
     }),
   );
 
@@ -542,7 +552,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const allUsers = (await store.getAllUsers()).map(getPublicUser);
+      const [rawUsers, badgesMap, repliesMap] = await Promise.all([
+        store.getAllUsers(),
+        store.getUserBadgesMap(),
+        store.getMessageRepliesMap(),
+      ]);
+      const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap));
       const groups = await store.getGroupsForUser(authUser.id);
 
       const accessibleRooms: string[] = [];
@@ -567,6 +582,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           mediaUrl: last.media_url,
           msgTheme: last.msg_theme,
           createdAt: last.created_at,
+          replyTo: repliesMap[last.id] || null,
         };
       }
 
@@ -576,7 +592,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         authUser.role === 'admin' ? await store.countPendingPhoneRequests() : 0;
 
       res.json({
-        me: sanitizeUser(authUser),
+        me: sanitizeUser(authUser, badgesMap),
         users: allUsers,
         groups,
         lastMessages,
@@ -605,7 +621,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(403).json({ error: 'Bu söhbət otağına giriş icazəniz yoxdur' });
         return;
       }
-      const rows = await store.getMessages(roomKey, 500);
+      const [rows, repliesMap] = await Promise.all([
+        store.getMessages(roomKey, 500),
+        store.getMessageRepliesMap(),
+      ]);
       res.json({
         messages: rows.map((m) => ({
           id: m.id,
@@ -616,6 +635,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           mediaUrl: m.media_url,
           msgTheme: m.msg_theme,
           createdAt: m.created_at,
+          replyTo: repliesMap[m.id] || null,
         })),
       });
     }),
@@ -626,7 +646,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const { roomKey, type, content, mediaUrl } = req.body ?? {};
+      const { roomKey, type, content, mediaUrl, replyTo } = req.body ?? {};
       if (typeof roomKey !== 'string' || !(await store.canAccessRoom(authUser.id, roomKey))) {
         res.status(403).json({ error: 'Bu otağa mesaj göndərmək icazəniz yoxdur' });
         return;
@@ -656,6 +676,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           ? authUser.active_msg_theme
           : 'none';
 
+      let cleanReplyTo: { messageId: string; senderName: string; snippet: string } | null = null;
+      if (
+        replyTo &&
+        typeof replyTo === 'object' &&
+        typeof replyTo.messageId === 'string' &&
+        replyTo.messageId.trim()
+      ) {
+        const senderNameRaw =
+          typeof replyTo.senderName === 'string' ? replyTo.senderName.trim() : 'İstifadəçi';
+        const snippetRaw =
+          typeof replyTo.snippet === 'string' ? replyTo.snippet.replace(/\s+/g, ' ') : '';
+        cleanReplyTo = {
+          messageId: replyTo.messageId.trim().slice(0, 120),
+          senderName: (senderNameRaw || 'İstifadəçi').slice(0, 40),
+          snippet: Array.from(snippetRaw).slice(0, 15).join(''),
+        };
+      }
+
       const msgId = `msg-${crypto.randomUUID()}`;
       const createdAt = Date.now();
       await store.insertMessage({
@@ -669,6 +707,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: createdAt,
       });
 
+      if (cleanReplyTo) {
+        await store.saveMessageReply(msgId, cleanReplyTo);
+      }
+
       const payload = {
         id: msgId,
         roomKey,
@@ -678,6 +720,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         mediaUrl: safeMediaUrl,
         msgTheme: activeTheme,
         createdAt,
+        replyTo: cleanReplyTo,
       };
 
       const participants = await store.getRoomParticipantIds(roomKey);
@@ -734,6 +777,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       await store.deleteMessage(msgId);
+      await store.deleteMessageReply(msgId).catch(() => {});
       if (msg.media_url) {
         await store.deleteStoredMedia(msg.media_url);
       }
@@ -786,9 +830,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAdmin,
     asyncRoute(async (_req, res) => {
       const vKey = await store.getVaultKey();
-      const usersRaw = await store.getAllUsers();
+      const [usersRaw, badgesMap] = await Promise.all([
+        store.getAllUsers(),
+        store.getUserBadgesMap(),
+      ]);
       const users = usersRaw.map((u) => ({
-        ...sanitizeUser(u),
+        ...sanitizeUser(u, badgesMap),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
       const groups = await store.getAllGroups();
@@ -959,6 +1006,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
       const groupMap = new Map(groups.map((g) => [g.id, g]));
 
+      const badgesMap = await store.getUserBadgesMap();
       const calls = pending.map((c) => {
         const caller = userMap.get(c.caller_id);
         let offer: unknown = null;
@@ -974,7 +1022,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           kind: c.kind,
           callerId: c.caller_id,
           caller: caller
-            ? getPublicUser(caller)
+            ? getPublicUser(caller, badgesMap)
             : {
                 id: c.caller_id,
                 username: 'İstifadəçi',
@@ -982,6 +1030,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
                 avatarUrl: null,
                 activeMsgTheme: 'none',
                 unlockedThemes: [],
+                badges: [],
               },
           groupId: c.group_id,
           groupName: c.group_id ? groupMap.get(c.group_id)?.name || 'Qrup' : null,
@@ -1124,7 +1173,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     requireAdmin,
     asyncRoute(async (req, res) => {
-      const { username, password, phone, avatarUrl, role, unlockedThemes } = req.body ?? {};
+      const { username, password, phone, avatarUrl, role, unlockedThemes, badges } = req.body ?? {};
       if (typeof username !== 'string' || typeof password !== 'string') {
         res.status(400).json({ error: 'İstifadəçi adı və şifrə tələb olunur' });
         return;
@@ -1176,10 +1225,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: Date.now(),
       });
 
+      const cleanBadges = sanitizeBadgeList(badges);
+      if (Array.isArray(badges)) {
+        await store.setUserBadges(userId, cleanBadges);
+      }
+
+      const badgesMap = await store.getUserBadgesMap();
       await broadcastDirectoryUpdate();
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
       res.json({
         user: {
-          ...sanitizeUser(created),
+          ...sanitizeUser(created, badgesMap),
           passwordPlain: password,
         },
       });
@@ -1198,8 +1254,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
-      const { username, password, phone, unlockedThemes, activeMsgTheme, canChangePhone } =
-        req.body ?? {};
+      const {
+        username,
+        password,
+        phone,
+        unlockedThemes,
+        activeMsgTheme,
+        canChangePhone,
+        badges,
+      } = req.body ?? {};
       let nextUsername = target.username;
       if (typeof username === 'string' && username.length > 0 && username !== target.username) {
         if (hasWhitespace(username)) {
@@ -1276,12 +1339,19 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         can_change_phone: nextCanChangePhone,
       });
 
+      if (Array.isArray(badges)) {
+        await store.setUserBadges(targetId, sanitizeBadgeList(badges));
+      }
+
+      const badgesMap = await store.getUserBadgesMap();
+      const sanitizedUpdated = sanitizeUser(updated, badgesMap);
       await broadcastDirectoryUpdate();
-      await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizeUser(updated) });
+      await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated });
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
 
       res.json({
         user: {
-          ...sanitizeUser(updated),
+          ...sanitizedUpdated,
           passwordPlain: decryptVaultPassword(updated.password_enc, vKey),
         },
       });
@@ -1431,12 +1501,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const updatedUser = await store.getUserById(pr.user_id);
+      const [updatedUser, badgesMap] = await Promise.all([
+        store.getUserById(pr.user_id),
+        store.getUserBadgesMap(),
+      ]);
       if (updatedUser) {
         await realtime.sendToUser(pr.user_id, {
           type: 'phone:resolved',
           decision,
-          user: sanitizeUser(updatedUser),
+          user: sanitizeUser(updatedUser, badgesMap),
           notification: {
             id: notifId,
             title,
@@ -1458,13 +1531,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function buildRoScrollSnapshot(viewerChatUserId: string) {
-    const [accountsRaw, postsRaw, follows, likes, commentCounts] = await Promise.all([
-      store.getAllRoScrollAccounts(),
-      store.getAllRoScrollPosts(),
-      store.getAllRoScrollFollows(),
-      store.getAllRoScrollLikes(),
-      store.getAllRoScrollCommentCounts(),
-    ]);
+    const [accountsRaw, postsRaw, follows, likes, commentCounts, chatUsers, badgesMap] =
+      await Promise.all([
+        store.getAllRoScrollAccounts(),
+        store.getAllRoScrollPosts(),
+        store.getAllRoScrollFollows(),
+        store.getAllRoScrollLikes(),
+        store.getAllRoScrollCommentCounts(),
+        store.getAllUsers(),
+        store.getUserBadgesMap(),
+      ]);
+
+    const chatUserMap = new Map(chatUsers.map((u) => [u.id, u]));
+    const getRoBadges = (chatUserId: string | null) => {
+      if (!chatUserId) return [];
+      const u = chatUserMap.get(chatUserId);
+      if (u) return resolveUserBadges(u, badgesMap);
+      return badgesMap[chatUserId] || [];
+    };
 
     const myRaw = accountsRaw.find((a) => a.chat_user_id === viewerChatUserId) || null;
     const myAccountId = myRaw?.id || null;
@@ -1512,6 +1596,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       totalLikesCount: totalLikesPerAccount.get(a.id) || 0,
       tutorialCompleted: Boolean(a.tutorial_completed),
       createdAt: a.created_at,
+      badges: getRoBadges(a.chat_user_id),
     });
 
     const accounts = accountsRaw.map(serializeAccount);
@@ -1524,6 +1609,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         authorDisplayName: author?.display_name || 'RoScroll İstifadəçisi',
         authorAvatarUrl: author?.avatar_url || null,
         authorChatUserId: author?.chat_user_id || null,
+        authorBadges: getRoBadges(author?.chat_user_id || null),
         mediaType: p.media_type,
         mediaUrl: p.media_url,
         caption: p.caption || '',
@@ -1947,13 +2033,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     '/api/roscroll/posts/:id/comments',
     requireAuth,
     asyncRoute(async (req, res) => {
-      const [commentsRaw, accountsRaw] = await Promise.all([
+      const [commentsRaw, accountsRaw, chatUsers, badgesMap] = await Promise.all([
         store.getRoScrollComments(req.params.id),
         store.getAllRoScrollAccounts(),
+        store.getAllUsers(),
+        store.getUserBadgesMap(),
       ]);
       const accMap = new Map(accountsRaw.map((a) => [a.id, a]));
+      const chatUserMap = new Map(chatUsers.map((u) => [u.id, u]));
       const comments = commentsRaw.map((c: RoScrollCommentRow) => {
         const a = accMap.get(c.author_id);
+        const cu = a?.chat_user_id ? chatUserMap.get(a.chat_user_id) : undefined;
         return {
           id: c.id,
           postId: c.post_id,
@@ -1961,6 +2051,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorHandle: a?.handle || 'istifadeci',
           authorDisplayName: a?.display_name || 'RoScroll İstifadəçisi',
           authorAvatarUrl: a?.avatar_url || null,
+          authorBadges: cu ? resolveUserBadges(cu, badgesMap) : [],
           content: c.content,
           createdAt: c.created_at,
         };
@@ -1989,13 +2080,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(400).json({ error: 'Yorum boş ola bilməz' });
         return;
       }
-      const created = await store.createRoScrollComment({
-        id: `rscmt-${crypto.randomUUID()}`,
-        post_id: post.id,
-        author_id: myAcc.id,
-        content: content.slice(0, 400),
-        created_at: Date.now(),
-      });
+      const [created, badgesMap] = await Promise.all([
+        store.createRoScrollComment({
+          id: `rscmt-${crypto.randomUUID()}`,
+          post_id: post.id,
+          author_id: myAcc.id,
+          content: content.slice(0, 400),
+          created_at: Date.now(),
+        }),
+        store.getUserBadgesMap(),
+      ]);
       await realtime.broadcastAll({ type: 'roscroll:updated' });
       res.json({
         comment: {
@@ -2005,6 +2099,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorHandle: myAcc.handle,
           authorDisplayName: myAcc.display_name,
           authorAvatarUrl: myAcc.avatar_url,
+          authorBadges: resolveUserBadges(authUser, badgesMap),
           content: created.content,
           createdAt: created.created_at,
         },

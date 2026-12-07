@@ -46,6 +46,7 @@ import {
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
+import { VerifiedBadges } from './VerifiedBadge';
 import { CameraModal } from './CameraModal';
 import { NoSpaceInput } from './NoSpaceInput';
 
@@ -405,13 +406,19 @@ function RoScrollFeedSlide({
 
       {/* Bottom-Left Metadata */}
       <div className="absolute right-20 bottom-5 left-4 z-10 flex flex-col gap-2 text-white">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => onOpenAuthorProfile(post.authorId)}
-            className="text-left font-display text-sm font-extrabold tracking-tight hover:underline"
+            className="inline-flex items-center gap-1 text-left font-display text-sm font-extrabold tracking-tight hover:underline"
           >
-            @{post.authorHandle}
+            <span>@{post.authorHandle}</span>
+            <VerifiedBadges
+              badges={post.authorBadges}
+              username={post.authorDisplayName}
+              userId={post.authorChatUserId}
+              sizeClass="h-3.5 w-3.5"
+            />
           </button>
           <span className="text-xs text-white/70">· {post.authorDisplayName}</span>
           {!isOwnPost && myAccount && (
@@ -1597,7 +1604,14 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               <div className="flex justify-center">
                 <Avatar src={editAvatarUrl} name={myAccount.displayName} size="xl" />
               </div>
-              <div className="mt-3 font-display text-lg font-extrabold">{myAccount.displayName}</div>
+              <div className="mt-3 flex items-center justify-center gap-1 font-display text-lg font-extrabold">
+                <span>{myAccount.displayName}</span>
+                <VerifiedBadges
+                  badges={myAccount.badges ?? currentChatUser.badges}
+                  username={currentChatUser.username}
+                  userId={currentChatUser.id}
+                />
+              </div>
               <div className="text-xs font-semibold text-rose-400">@{myAccount.handle}</div>
               {myAccount.bio && <p className="mt-2 text-xs text-slate-400">{myAccount.bio}</p>}
 
@@ -1952,8 +1966,9 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                         <Avatar src={c.authorAvatarUrl} name={c.authorDisplayName} size="sm" />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-200">
-                              @{c.authorHandle}
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-200">
+                              <span>@{c.authorHandle}</span>
+                              <VerifiedBadges badges={c.authorBadges} sizeClass="h-3.5 w-3.5" />
                             </span>
                             <span className="font-mono-num text-[10px] text-slate-500">
                               {formatTime(c.createdAt)}
@@ -2025,15 +2040,19 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <ArrowLeft className="h-4 w-4" />
                   Geri
                 </button>
-                <span className="text-xs font-extrabold">@{viewingAccount.handle}</span>
+                <span className="inline-flex items-center gap-1 text-xs font-extrabold">
+                  <span>@{viewingAccount.handle}</span>
+                  <VerifiedBadges badges={viewingAccount.badges} sizeClass="h-3.5 w-3.5" />
+                </span>
                 <div className="w-10" />
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
                 <div className="flex flex-col items-center text-center">
                   <Avatar src={viewingAccount.avatarUrl} name={viewingAccount.displayName} size="xl" />
-                  <h3 className="mt-3 font-display text-lg font-extrabold">
-                    {viewingAccount.displayName}
+                  <h3 className="mt-3 flex items-center justify-center gap-1 font-display text-lg font-extrabold">
+                    <span>{viewingAccount.displayName}</span>
+                    <VerifiedBadges badges={viewingAccount.badges} />
                   </h3>
                   <div className="text-xs font-semibold text-rose-400">@{viewingAccount.handle}</div>
                   {viewingAccount.bio && (

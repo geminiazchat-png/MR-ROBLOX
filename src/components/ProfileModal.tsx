@@ -7,11 +7,14 @@ import {
   Check,
   Download,
   Image as ImageIcon,
+  Laptop,
   Lock,
   Moon,
   Phone,
+  PlusSquare,
   Send,
   Share,
+  Smartphone,
   Sparkles,
   Sun,
   User,
@@ -19,15 +22,20 @@ import {
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
 import {
+  DEVICE_META,
+  openDeviceOnboardingModal,
+  useSelectedDevice,
+} from '../deviceProfile';
+import {
   getPushCapabilityStatus,
   PushCapabilityStatus,
   requestAndEnablePush,
   usePWAInstall,
 } from '../pushNotifications';
-import { MSG_THEME_CATALOG, MsgTheme, ThemeMode, UserMe } from '../types';
+import { BADGE_CATALOG, MSG_THEME_CATALOG, MsgTheme, ThemeMode, UserMe } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
-import { isVerifiedAccount, VerifiedBadge } from './VerifiedBadge';
+import { resolveAccountBadges, VerifiedBadge, VerifiedBadges } from './VerifiedBadge';
 
 interface ProfileModalProps {
   me: UserMe;
@@ -68,6 +76,8 @@ export function ProfileModal({
   );
   const [enablingPush, setEnablingPush] = useState(false);
   const { canInstall, isInstalled, promptInstall } = usePWAInstall();
+  const selectedDevice = useSelectedDevice();
+  const myBadges = resolveAccountBadges(me.badges, me.username, me.id);
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function handleEnablePhonePush() {
@@ -191,9 +201,9 @@ export function ProfileModal({
           <div className="flex flex-wrap items-center gap-4">
             <Avatar src={avatarUrl} name={username} size="xl" />
             <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-sm font-semibold">
+              <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold">
                 <span>{username}</span>
-                {isVerifiedAccount(me.username, me.id) && <VerifiedBadge />}
+                <VerifiedBadges badges={me.badges} username={me.username} userId={me.id} />
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -385,6 +395,84 @@ export function ProfileModal({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Selected Device & Add to Home Screen */}
+          <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {selectedDevice === 'windows' || selectedDevice === 'macos' ? (
+                  <Laptop className="h-3.5 w-3.5 text-indigo-500" />
+                ) : (
+                  <Smartphone className="h-3.5 w-3.5 text-indigo-500" />
+                )}
+                Cihazım və Ana Ekran ({DEVICE_META[selectedDevice].shortLabel})
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
+              <span className="text-xs text-slate-600 dark:text-slate-400">
+                {DEVICE_META[selectedDevice].subtitle}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openDeviceOnboardingModal(1)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                >
+                  Cihazı dəyiş
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDeviceOnboardingModal(3)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700"
+                >
+                  <PlusSquare className="h-3.5 w-3.5" />
+                  Ana Ekrana Əlavə Et
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Color Verification Ticks Legend */}
+          <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Hesab Tikləri və Mənaları
+              </span>
+              <span className="text-[11px] text-slate-400">
+                1 hesaba max 3 tik verilə bilər
+              </span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {BADGE_CATALOG.map((item) => {
+                const owned = myBadges.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs ${
+                      owned
+                        ? `${item.bgClass} ${item.borderClass}`
+                        : 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <VerifiedBadge badge={item.id} sizeClass="h-4.5 w-4.5" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
+                        <span>{item.title}</span>
+                        {owned && (
+                          <span className="rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold text-emerald-500">
+                            Sizdə var
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.meaning}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Locked Message Themes */}
