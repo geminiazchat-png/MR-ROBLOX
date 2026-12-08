@@ -20,6 +20,7 @@ import {
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  ThemeRequestRecord,
   UserPlusRecord,
 } from './store.ts';
 
@@ -1691,6 +1692,162 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
           { onConflict: 'key' },
         );
       assertOk({ data: null, error: upErr });
+    },
+
+    // --- USER LAST SEEN & GAMING MESSAGE THEMES ---
+    async getUserLastSeenMap() {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'user_last_seen_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return {};
+      try {
+        const parsed = JSON.parse(data.value) as Record<string, unknown>;
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            out[k] = v;
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async updateUserLastSeen(userId, timestamp = Date.now()) {
+      const map = await this.getUserLastSeenMap();
+      const ts = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
+      map[userId] = ts;
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'user_last_seen_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+      return map;
+    },
+
+    async getThemeRequests() {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'theme_requests_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return [];
+      try {
+        const parsed = JSON.parse(data.value);
+        return Array.isArray(parsed) ? (parsed as ThemeRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createThemeRequest(reqItem) {
+      const list = await this.getThemeRequests();
+      list.unshift(reqItem);
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert(
+          { key: 'theme_requests_v1', value: JSON.stringify(list.slice(0, 300)) },
+          { onConflict: 'key' },
+        );
+      assertOk({ data: null, error });
+    },
+
+    async resolveThemeRequest(requestId, decision, resolvedAt) {
+      const list = await this.getThemeRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: ThemeRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'theme_requests_v1', value: JSON.stringify(list) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+      return updated;
+    },
+
+    async getRoomReadMap(userId) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'user_room_reads_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return {};
+      try {
+        const all = JSON.parse(data.value) as Record<string, Record<string, unknown>>;
+        const mine = all?.[userId];
+        if (!mine || typeof mine !== 'object') return {};
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(mine)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+            out[k] = v;
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async markRoomRead(userId, roomKey, readAt = Date.now()) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'user_room_reads_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      let all: Record<string, Record<string, number>> = {};
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(data.value);
+          if (parsed && typeof parsed === 'object') all = parsed;
+        } catch {
+          all = {};
+        }
+      }
+      const mine = { ...(all[userId] || {}) };
+      const ts = Number.isFinite(readAt) && readAt > 0 ? readAt : Date.now();
+      mine[roomKey] = Math.max(mine[roomKey] || 0, ts);
+      all[userId] = mine;
+      const { error: upErr } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'user_room_reads_v1', value: JSON.stringify(all) }, { onConflict: 'key' });
+      assertOk({ data: null, error: upErr });
+      return mine;
+    },
+
+    async countUnreadForRooms(userId, roomKeys, readMap, fallbackTs) {
+      const out: Record<string, number> = {};
+      if (roomKeys.length === 0) return out;
+      let minCutoff = fallbackTs;
+      for (const rk of roomKeys) {
+        const c = readMap[rk] !== undefined ? readMap[rk] : fallbackTs;
+        if (c < minCutoff) minCutoff = c;
+      }
+      const { data, error } = await supabase
+        .from('messages')
+        .select('room_key, created_at')
+        .in('room_key', roomKeys)
+        .neq('sender_id', userId)
+        .gt('created_at', minCutoff);
+      assertOk({ data, error });
+      for (const row of data || []) {
+        const rk = String(row.room_key);
+        const createdAt = Number(row.created_at || 0);
+        const cutoff = readMap[rk] !== undefined ? readMap[rk] : fallbackTs;
+        if (createdAt > cutoff) {
+          out[rk] = (out[rk] || 0) + 1;
+        }
+      }
+      return out;
     },
   };
 }

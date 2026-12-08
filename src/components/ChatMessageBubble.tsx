@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CornerUpLeft, Pause, Play, Trash2, Volume2, X } from 'lucide-react';
 import { formatTime } from '../api';
-import { ChatMessage, PublicUser } from '../types';
+import { ChatMessage, GAMING_MSG_THEMES, GamingMsgTheme, PublicUser } from '../types';
 import { Avatar } from './Avatar';
+import { MessageThemeFrame } from './MessageThemeFrame';
 import { VerifiedBadges } from './VerifiedBadge';
 
 interface ChatMessageBubbleProps {
@@ -17,7 +18,13 @@ interface ChatMessageBubbleProps {
   onDeleteForEveryone: (messageId: string) => Promise<void>;
 }
 
-function VoiceNotePlayer({ url, isGold }: { url: string; isGold: boolean }) {
+function VoiceNotePlayer({
+  url,
+  isDarkText,
+}: {
+  url: string;
+  isDarkText: boolean;
+}) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -75,8 +82,8 @@ function VoiceNotePlayer({ url, isGold }: { url: string; isGold: boolean }) {
         type="button"
         onClick={togglePlay}
         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 ${
-          isGold
-            ? 'bg-amber-950/20 text-amber-950 hover:bg-amber-950/30'
+          isDarkText
+            ? 'bg-slate-900/15 text-slate-900 hover:bg-slate-900/25'
             : 'bg-white/20 text-current hover:bg-white/30'
         }`}
       >
@@ -115,6 +122,9 @@ export function ChatMessageBubble({
   onDeleteForEveryone,
 }: ChatMessageBubbleProps) {
   const theme = message.msgTheme || 'none';
+  const isGamingTheme = GAMING_MSG_THEMES.includes(theme as GamingMsgTheme);
+  const isGamingDarkScreen = theme === 'cyber_mech';
+  const isGamingLightScreen = isGamingTheme && !isGamingDarkScreen;
   const isFrameTheme = theme === 'rainbow' || theme === 'neon';
   const isGold = theme === 'gold';
   const isGradientFill =
@@ -254,16 +264,20 @@ export function ChatMessageBubble({
 
   const innerContent = (
     <div
-      className={`px-3.5 py-2.5 text-sm leading-relaxed select-none sm:select-text ${
-        isFrameTheme
-          ? isMine
-            ? 'rounded-[15px] bg-slate-900 text-white dark:bg-[#0D131F]'
-            : 'rounded-[15px] bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100'
-          : isGold || isGradientFill
-            ? 'relative z-10'
-            : isMine
-              ? 'rounded-2xl rounded-br-sm bg-blue-600 text-white'
-              : 'rounded-2xl rounded-bl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-[#161F2E] dark:text-slate-100'
+      className={`${
+        isGamingTheme ? 'text-sm leading-relaxed select-none sm:select-text' : 'px-3.5 py-2.5 text-sm leading-relaxed select-none sm:select-text'
+      } ${
+        isGamingTheme
+          ? 'relative z-10'
+          : isFrameTheme
+            ? isMine
+              ? 'rounded-[15px] bg-slate-900 text-white dark:bg-[#0D131F]'
+              : 'rounded-[15px] bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100'
+            : isGold || isGradientFill
+              ? 'relative z-10'
+              : isMine
+                ? 'rounded-2xl rounded-br-sm bg-blue-600 text-white'
+                : 'rounded-2xl rounded-bl-sm border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-[#161F2E] dark:text-slate-100'
       }`}
     >
       {/* Quoted Reply Header */}
@@ -272,9 +286,13 @@ export function ChatMessageBubble({
           className={`mb-1.5 rounded-lg border-l-2 px-2 py-1 text-[11px] leading-snug ${
             isGold
               ? 'border-amber-950/60 bg-amber-950/10 text-amber-950'
-              : isMine || isFrameTheme || isGradientFill
-                ? 'border-white/70 bg-black/20 text-white'
-                : 'border-blue-500 bg-slate-100 text-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+              : isGamingLightScreen
+                ? 'border-blue-600 bg-slate-900/10 text-slate-800'
+                : isGamingDarkScreen
+                  ? 'border-emerald-300 bg-emerald-950/60 text-emerald-100'
+                  : isMine || isFrameTheme || isGradientFill
+                    ? 'border-white/70 bg-black/20 text-white'
+                    : 'border-blue-500 bg-slate-100 text-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
           }`}
         >
           <div className="font-bold truncate">{message.replyTo.senderName}</div>
@@ -319,7 +337,10 @@ export function ChatMessageBubble({
       )}
 
       {message.type === 'audio' && message.mediaUrl && (
-        <VoiceNotePlayer url={message.mediaUrl} isGold={isGold} />
+        <VoiceNotePlayer
+          url={message.mediaUrl}
+          isDarkText={isGold || isGamingLightScreen}
+        />
       )}
 
       {message.content && (
@@ -330,9 +351,13 @@ export function ChatMessageBubble({
         className={`mt-1 text-right text-[10px] font-mono-num ${
           isGold
             ? 'text-amber-950/75'
-            : isMine || isFrameTheme || isGradientFill
-              ? 'text-white/75'
-              : 'text-slate-400 dark:text-slate-500'
+            : isGamingLightScreen
+              ? 'text-slate-600'
+              : isGamingDarkScreen
+                ? 'text-emerald-200/80'
+                : isMine || isFrameTheme || isGradientFill
+                  ? 'text-white/75'
+                  : 'text-slate-400 dark:text-slate-500'
         }`}
       >
         {formatTime(message.createdAt)}
@@ -438,7 +463,11 @@ export function ChatMessageBubble({
           )}
         </AnimatePresence>
 
-        {theme !== 'none' ? (
+        {isGamingTheme ? (
+          <MessageThemeFrame theme={theme as GamingMsgTheme}>
+            {innerContent}
+          </MessageThemeFrame>
+        ) : theme !== 'none' ? (
           <div className={`msg-theme-${theme}`}>{innerContent}</div>
         ) : (
           innerContent

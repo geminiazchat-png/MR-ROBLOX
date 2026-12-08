@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  Sparkles,
   Trash2,
   Unlock,
   UserPlus,
@@ -35,11 +36,14 @@ import {
   BadgeType,
   GroupChat,
   LockedMsgTheme,
+  MSG_COLOR_CATALOG,
+  MSG_GAMING_THEME_CATALOG,
   MSG_THEME_CATALOG,
   PhoneRequestRecord,
   PlusPlan,
   PlusRequestRecord,
   RoScrollPost,
+  ThemeRequestRecord,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
@@ -73,6 +77,7 @@ export function AdminModal({
   const [serverActiveCalls, setServerActiveCalls] = useState<AdminActiveCallRecord[]>([]);
   const [requests, setRequests] = useState<PhoneRequestRecord[]>([]);
   const [plusRequests, setPlusRequests] = useState<PlusRequestRecord[]>([]);
+  const [themeRequests, setThemeRequests] = useState<ThemeRequestRecord[]>([]);
   const [roAccounts, setRoAccounts] = useState<AdminRoScrollAccount[]>([]);
   const [roPosts, setRoPosts] = useState<RoScrollPost[]>([]);
   const [selectedRoAccountId, setSelectedRoAccountId] = useState<string>('');
@@ -126,12 +131,14 @@ export function AdminModal({
         activeCalls?: AdminActiveCallRecord[];
         phoneRequests: PhoneRequestRecord[];
         plusRequests?: PlusRequestRecord[];
+        themeRequests?: ThemeRequestRecord[];
       }>('/api/admin/overview');
       setUsers(data.users);
       setGroups(data.groups);
       setServerActiveCalls(data.activeCalls || []);
       setRequests(data.phoneRequests);
       setPlusRequests(data.plusRequests || []);
+      setThemeRequests(data.themeRequests || []);
       await loadRoScrollOverview();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Məlumatlar yüklənmədi');
@@ -450,6 +457,24 @@ export function AdminModal({
     }
   }
 
+  async function resolveThemeRequest(reqId: string, decision: 'approved' | 'rejected') {
+    try {
+      await apiFetch(`/api/admin/theme-requests/${reqId}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      await loadOverview();
+      onDataChanged();
+      flashStatus(
+        decision === 'approved'
+          ? 'Mesaj teması ödənişi təsdiqləndi və istifadəçiyə açıldı!'
+          : 'Mesaj teması sorğusu rədd edildi.',
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    }
+  }
+
   async function kickFromCall(targetUserId: string, call: AdminActiveCallRecord) {
     try {
       await apiFetch('/api/admin/calls/kick', {
@@ -572,7 +597,8 @@ export function AdminModal({
 
   const pendingCount =
     requests.filter((r) => r.status === 'pending').length +
-    plusRequests.filter((r) => r.status === 'pending').length;
+    plusRequests.filter((r) => r.status === 'pending').length +
+    themeRequests.filter((r) => r.status === 'pending').length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 sm:p-5 backdrop-blur-sm">
@@ -776,7 +802,7 @@ export function AdminModal({
                           <th className="px-4 py-3 font-semibold">Telefon nömrəsi</th>
                           <th className="px-4 py-3 font-semibold">Tiklər (max 3)</th>
                           <th className="px-4 py-3 font-semibold">HiChat Plus</th>
-                          <th className="px-4 py-3 font-semibold">Kilidli temalar</th>
+                          <th className="px-4 py-3 font-semibold">Rənglər və Temalar</th>
                           <th className="px-4 py-3 text-right font-semibold">Əməliyyatlar</th>
                         </tr>
                       </thead>
@@ -907,33 +933,72 @@ export function AdminModal({
                                 </div>
                               </td>
                               <td className="px-4 py-3">
-                                <div className="flex max-w-[300px] flex-wrap items-center gap-1">
-                                  {MSG_THEME_CATALOG.map((theme) => {
-                                    const unlocked = u.unlockedThemes.includes(theme.id);
-                                    return (
-                                      <button
-                                        key={theme.id}
-                                        type="button"
-                                        onClick={() => toggleUserTheme(u, theme.id)}
-                                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                                          unlocked
-                                            ? `${theme.cssClass} border-transparent ${
-                                                theme.id === 'gold'
-                                                  ? '!text-amber-950'
-                                                  : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]'
-                                              } shadow-sm`
-                                            : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                                        }`}
-                                      >
-                                        {unlocked ? (
-                                          <Unlock className="h-2.5 w-2.5" />
-                                        ) : (
-                                          <Lock className="h-2.5 w-2.5" />
-                                        )}
-                                        <span>{theme.label}</span>
-                                      </button>
-                                    );
-                                  })}
+                                <div className="flex max-w-[330px] flex-col gap-2">
+                                  <div>
+                                    <div className="mb-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                                      Mesaj Rəngləri
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {MSG_COLOR_CATALOG.map((theme) => {
+                                        const unlocked = u.unlockedThemes.includes(theme.id);
+                                        return (
+                                          <button
+                                            key={theme.id}
+                                            type="button"
+                                            onClick={() => toggleUserTheme(u, theme.id)}
+                                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                              unlocked
+                                                ? `${theme.cssClass} border-transparent ${
+                                                    theme.id === 'gold'
+                                                      ? '!text-amber-950'
+                                                      : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]'
+                                                  } shadow-sm`
+                                                : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                            }`}
+                                          >
+                                            {unlocked ? (
+                                              <Unlock className="h-2.5 w-2.5" />
+                                            ) : (
+                                              <Lock className="h-2.5 w-2.5" />
+                                            )}
+                                            <span>{theme.label}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <div className="mb-1 text-[9px] font-bold uppercase tracking-wider text-indigo-500 dark:text-indigo-400">
+                                      Mesaj Temaları
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {MSG_GAMING_THEME_CATALOG.map((theme) => {
+                                        const unlocked = u.unlockedThemes.includes(theme.id);
+                                        return (
+                                          <button
+                                            key={theme.id}
+                                            type="button"
+                                            onClick={() => toggleUserTheme(u, theme.id)}
+                                            title={`${theme.label} (${theme.priceAzn.toFixed(2)} ₼)`}
+                                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                                              unlocked
+                                                ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
+                                                : 'border-slate-200 bg-slate-100 text-slate-500 hover:border-indigo-400/60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                            }`}
+                                          >
+                                            {unlocked ? (
+                                              <Unlock className="h-2.5 w-2.5" />
+                                            ) : (
+                                              <Lock className="h-2.5 w-2.5" />
+                                            )}
+                                            <span>{theme.label}</span>
+                                            <span className="opacity-75">{theme.priceAzn.toFixed(2)}₼</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
                                 </div>
                               </td>
                               <td className="px-4 py-3 text-right">
@@ -1025,34 +1090,64 @@ export function AdminModal({
                     placeholder="İstəsəniz boş buraxa bilərsiniz"
                   />
 
-                  <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
-                      <Palette className="h-3.5 w-3.5 text-blue-500" />
-                      Başlanğıcda açılacaq kilidli mesaj temaları
+                  <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <Palette className="h-3.5 w-3.5 text-blue-500" />
+                        Başlanğıcda açılacaq mesaj rəngləri
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {MSG_COLOR_CATALOG.map((theme) => {
+                          const checked = newUnlockedThemes.includes(theme.id);
+                          return (
+                            <button
+                              key={theme.id}
+                              type="button"
+                              onClick={() => toggleNewUserTheme(theme.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                                checked
+                                  ? `${theme.cssClass} border-transparent ${
+                                      theme.id === 'gold'
+                                        ? '!text-amber-950'
+                                        : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]'
+                                    } shadow-sm`
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                              }`}
+                            >
+                              {checked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                              <span>{theme.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {MSG_THEME_CATALOG.map((theme) => {
-                        const checked = newUnlockedThemes.includes(theme.id);
-                        return (
-                          <button
-                            key={theme.id}
-                            type="button"
-                            onClick={() => toggleNewUserTheme(theme.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
-                              checked
-                                ? `${theme.cssClass} border-transparent ${
-                                    theme.id === 'gold'
-                                      ? '!text-amber-950'
-                                      : 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]'
-                                  } shadow-sm`
-                                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
-                            }`}
-                          >
-                            {checked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                            <span>{theme.label}</span>
-                          </button>
-                        );
-                      })}
+
+                    <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+                        Başlanğıcda açılacaq mesaj temaları
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {MSG_GAMING_THEME_CATALOG.map((theme) => {
+                          const checked = newUnlockedThemes.includes(theme.id);
+                          return (
+                            <button
+                              key={theme.id}
+                              type="button"
+                              onClick={() => toggleNewUserTheme(theme.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                                checked
+                                  ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                              }`}
+                            >
+                              {checked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                              <span>{theme.label}</span>
+                              <span className="opacity-75">({theme.priceAzn.toFixed(2)} ₼)</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 
@@ -1354,6 +1449,76 @@ export function AdminModal({
                           </div>
                         );
                       })
+                    )}
+                  </div>
+
+                  {/* Mesaj Temaları Ödəniş Sorğuları */}
+                  <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-indigo-500" />
+                      <h3 className="font-display text-sm font-bold">
+                        Mesaj Temaları Ödəniş Sorğuları
+                      </h3>
+                    </div>
+                    {themeRequests.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                        Hələ mesaj teması sifarişi yoxdur.
+                      </div>
+                    ) : (
+                      themeRequests.map((tr) => (
+                        <div
+                          key={tr.id}
+                          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-300/60 bg-indigo-50/40 p-4 dark:border-indigo-500/30 dark:bg-indigo-950/15"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
+                              <Sparkles className="h-4 w-4 text-indigo-500" />
+                              <span>{tr.username}</span>
+                              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300">
+                                {tr.themeLabel}
+                              </span>
+                              <span className="rounded bg-slate-900/10 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-800 dark:bg-white/10 dark:text-white">
+                                {tr.priceAzn.toFixed(2)} ₼
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              {tr.paymentMethod === 'm10'
+                                ? 'm10 (+994 60 579 65 91)'
+                                : 'Bank kartı (5243 ... 7290)'}{' '}
+                              · Son 4 rəqəm: <span className="font-mono-num font-bold">{tr.last4}</span> ·{' '}
+                              {new Date(tr.createdAt).toLocaleString('az-AZ')}
+                            </div>
+                          </div>
+                          {tr.status === 'pending' ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => resolveThemeRequest(tr.id, 'rejected')}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                Rədd et
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => resolveThemeRequest(tr.id, 'approved')}
+                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                Ödənişi təsdiqlə və aç
+                              </button>
+                            </div>
+                          ) : (
+                            <span
+                              className={`text-xs font-semibold ${
+                                tr.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
+                              }`}
+                            >
+                              {tr.status === 'approved' ? 'Təsdiqləndi (Tema açıldı)' : 'Rədd edildi'}
+                            </span>
+                          )}
+                        </div>
+                      ))
                     )}
                   </div>
 

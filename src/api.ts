@@ -214,6 +214,32 @@ export function formatTime(ts: number): string {
   });
 }
 
+export function formatLastSeen(ts?: number | null): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return 'Oflayn';
+  const d = new Date(ts);
+  const now = new Date();
+  const timeStr = d.toLocaleTimeString('az-AZ', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfTarget) / (24 * 60 * 60 * 1000));
+
+  if (dayDiff === 0) {
+    return `Son görülmə: bugün ${timeStr}`;
+  }
+  if (dayDiff === 1) {
+    return `Son görülmə: dünən ${timeStr}`;
+  }
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  if (d.getFullYear() === now.getFullYear()) {
+    return `Son görülmə: ${dd}.${mm} · ${timeStr}`;
+  }
+  return `Son görülmə: ${dd}.${mm}.${d.getFullYear()} · ${timeStr}`;
+}
+
 export function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);

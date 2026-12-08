@@ -150,16 +150,14 @@ self.addEventListener('push', (event) => {
         return;
       }
 
-      // kind === 'message'
+      // kind === 'message' — Do not trigger OS notification if user currently has HiChat open & visible
       try {
         const clientsList = await self.clients.matchAll({
           type: 'window',
           includeUncontrolled: true,
         });
-        const hasFocusedVisible = clientsList.some(
-          (c) => c.visibilityState === 'visible' && c.focused,
-        );
-        if (hasFocusedVisible) return;
+        const hasVisibleWindow = clientsList.some((c) => c.visibilityState === 'visible');
+        if (hasVisibleWindow) return;
       } catch {
         // Proceed to notify
       }

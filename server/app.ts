@@ -13,7 +13,11 @@ import {
   ALL_MSG_THEME_IDS,
   AllowedMsgTheme,
   ChatStore,
+  COLOR_MSG_THEME_IDS,
   DbUser,
+  GAMING_MSG_THEME_IDS,
+  GAMING_THEME_CATALOG,
+  GamingMsgTheme,
   getNextPlanPriceInfo,
   getPublicUser,
   getUserPlusTier,
@@ -34,6 +38,7 @@ import {
   RoScrollPostRow,
   sanitizeBadgeList,
   sanitizeUser,
+  ThemeRequestRecord,
   ULTRAPLUS_INTRO_PRICE_AZN,
   ULTRAPLUS_REGULAR_PRICE_AZN,
   UserPlusRecord,
@@ -163,13 +168,42 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
+  const foregroundActiveAtMap = new Map<string, number>();
+  const foregroundHiddenAtMap = new Map<string, number>();
+
+  function markUserForeground(userId: string, isForeground: boolean, ts = Date.now()) {
+    if (isForeground) {
+      foregroundActiveAtMap.set(userId, ts);
+      foregroundHiddenAtMap.delete(userId);
+    } else {
+      foregroundActiveAtMap.delete(userId);
+      foregroundHiddenAtMap.set(userId, ts);
+    }
+  }
+
+  function isUserActiveOnSite(userId: string, now = Date.now()): boolean {
+    const hiddenAt = foregroundHiddenAtMap.get(userId) || 0;
+    const fgAt = foregroundActiveAtMap.get(userId) || 0;
+    if (hiddenAt > fgAt && now - hiddenAt < 180_000) {
+      return false;
+    }
+    if (fgAt > 0 && now - fgAt < 75_000) {
+      return true;
+    }
+    if (realtime.getOnlineUserIds().includes(userId)) {
+      return true;
+    }
+    return false;
+  }
+
   async function broadcastDirectoryUpdate() {
-    const [rawUsers, badgesMap, plusMap] = await Promise.all([
+    const [rawUsers, badgesMap, plusMap, lastSeenMap] = await Promise.all([
       store.getAllUsers(),
       store.getUserBadgesMap(),
       store.getUserPlusMap(),
+      store.getUserLastSeenMap(),
     ]);
-    const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap));
+    const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap, lastSeenMap));
     await realtime.broadcastAll({ type: 'directory:users', users: allUsers });
   }
 
@@ -288,12 +322,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       await store.createSession(token, matchedUser.id, expiresAt, persistent);
 
       setSessionCookie(req, res, token, persistent);
-      const [badgesMap, plusMap] = await Promise.all([
+      const loginNow = Date.now();
+      markUserForeground(matchedUser.id, true, loginNow);
+      const [prevLastSeenMap, existingReadMap] = await Promise.all([
+        store.getUserLastSeenMap(),
+        store.getRoomReadMap(matchedUser.id),
+      ]);
+      if (typeof existingReadMap.__baseline__ !== 'number') {
+        const prevSeen = prevLastSeenMap[matchedUser.id] || 0;
+        const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
+        await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
+      }
+      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.updateUserLastSeen(matchedUser.id, loginNow),
       ]);
       res.json({
-        user: sanitizeUser(matchedUser, badgesMap, plusMap),
+        user: sanitizeUser(matchedUser, badgesMap, plusMap, lastSeenMap),
         sessionPersistent: persistent,
       });
     }),
@@ -305,6 +351,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const cookies = parseCookies(req.headers.cookie);
       const token = cookies[COOKIE_NAME];
       if (token) {
+        const sess = await store.getSessionByToken(token).catch(() => null);
+        if (sess) {
+          markUserForeground(sess.user.id, false, Date.now());
+        }
         await store.deleteSession(token);
       }
       clearSessionCookie(req, res);
@@ -321,14 +371,33 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const [badgesMap, plusMap] = await Promise.all([
+      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
       res.json({
-        user: sanitizeUser(session.user, badgesMap, plusMap),
+        user: sanitizeUser(session.user, badgesMap, plusMap, lastSeenMap),
         sessionPersistent: session.isPersistent,
       });
+    }),
+  );
+
+  app.post(
+    '/api/presence/heartbeat',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const now = Date.now();
+      const isForeground = req.body?.foreground !== false;
+      markUserForeground(authUser.id, isForeground, now);
+      await store.updateUserLastSeen(authUser.id, now);
+      await realtime.broadcastAll({
+        type: 'presence:last-seen',
+        userId: authUser.id,
+        lastSeenAt: now,
+      });
+      res.json({ ok: true, lastSeenAt: now, foreground: isForeground });
     }),
   );
 
@@ -424,24 +493,34 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         typeof activeMsgTheme === 'string' &&
         ALL_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)
       ) {
-        if (userHasUltraPlus && activeMsgTheme !== 'none') {
-          unlocked = Array.from(new Set([...unlocked, ...LOCKED_MSG_THEME_IDS]));
-          nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
-        } else if (PLUS_ONLY_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)) {
+        const requestedTheme = activeMsgTheme as AllowedMsgTheme;
+        if (requestedTheme === 'none') {
+          nextMsgTheme = 'none';
+        } else if (GAMING_MSG_THEME_IDS.includes(requestedTheme as GamingMsgTheme)) {
+          if (unlocked.includes(requestedTheme)) {
+            nextMsgTheme = requestedTheme;
+          } else {
+            res.status(403).json({ error: 'Bu mesaj teması sizin üçün kilidlidir' });
+            return;
+          }
+        } else if (userHasUltraPlus) {
+          unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
+          nextMsgTheme = requestedTheme;
+        } else if (PLUS_ONLY_MSG_THEME_IDS.includes(requestedTheme)) {
           if (!userHasPlus) {
             res
               .status(403)
               .json({ error: 'Bu mesaj rəngini almaq üçün HiChat Plus üzvlüyü lazımdır' });
             return;
           }
-          if (!unlocked.includes(activeMsgTheme)) {
-            unlocked = [...unlocked, activeMsgTheme];
+          if (!unlocked.includes(requestedTheme)) {
+            unlocked = [...unlocked, requestedTheme];
           }
-          nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
-        } else if (activeMsgTheme === 'none' || unlocked.includes(activeMsgTheme)) {
-          nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
+          nextMsgTheme = requestedTheme;
+        } else if (unlocked.includes(requestedTheme)) {
+          nextMsgTheme = requestedTheme;
         } else {
-          res.status(403).json({ error: 'Bu mesaj teması sizin üçün kilidlidir' });
+          res.status(403).json({ error: 'Bu mesaj rəngi sizin üçün kilidlidir' });
           return;
         }
       }
@@ -467,11 +546,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       });
 
       await broadcastDirectoryUpdate();
-      const [badgesMap, plusMap] = await Promise.all([
+      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
-      const sanitizedMe = sanitizeUser(updated, badgesMap, plusMap);
+      const sanitizedMe = sanitizeUser(updated, badgesMap, plusMap, lastSeenMap);
       await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe });
       res.json({ user: sanitizedMe });
     }),
@@ -601,14 +681,27 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const [rawUsers, badgesMap, repliesMap, plusMap, plusReqs] = await Promise.all([
-        store.getAllUsers(),
-        store.getUserBadgesMap(),
-        store.getMessageRepliesMap(),
-        store.getUserPlusMap(),
-        store.getPlusRequests(),
-      ]);
-      const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap));
+      const now = Date.now();
+      markUserForeground(authUser.id, true, now);
+      const prevLastSeenMap = await store.getUserLastSeenMap();
+      const prevLastSeen = prevLastSeenMap[authUser.id] || 0;
+      const lastSeenMap = await store.updateUserLastSeen(authUser.id, now);
+      const [rawUsers, badgesMap, repliesMap, plusMap, plusReqs, themeReqs, readMap] =
+        await Promise.all([
+          store.getAllUsers(),
+          store.getUserBadgesMap(),
+          store.getMessageRepliesMap(),
+          store.getUserPlusMap(),
+          store.getPlusRequests(),
+          store.getThemeRequests(),
+          store.getRoomReadMap(authUser.id),
+        ]);
+      let fallbackBaseline = readMap.__baseline__;
+      if (typeof fallbackBaseline !== 'number') {
+        fallbackBaseline = prevLastSeen > 0 ? prevLastSeen : authUser.created_at || 0;
+        await store.markRoomRead(authUser.id, '__baseline__', fallbackBaseline);
+      }
+      const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap, lastSeenMap));
       const groups = await store.getGroupsForUser(authUser.id);
 
       const accessibleRooms: string[] = [];
@@ -621,7 +714,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         accessibleRooms.push(`group:${g.id}`);
       }
 
-      const lastRows = await store.getLastMessagesForRooms(accessibleRooms);
+      const [lastRows, unreadByRoom] = await Promise.all([
+        store.getLastMessagesForRooms(accessibleRooms),
+        store.countUnreadForRooms(authUser.id, accessibleRooms, readMap, fallbackBaseline),
+      ]);
       const lastMessages: Record<string, unknown> = {};
       for (const [rKey, last] of Object.entries(lastRows)) {
         lastMessages[rKey] = {
@@ -640,17 +736,20 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const notifications = await store.getNotifications(authUser.id, 40);
       const pendingPhoneRequest = await store.hasPendingPhoneRequest(authUser.id);
       const pendingPlusReqsCount = plusReqs.filter((r) => r.status === 'pending').length;
+      const pendingThemeReqsCount = themeReqs.filter((r) => r.status === 'pending').length;
       const adminPendingRequestsCount =
         authUser.role === 'admin'
-          ? (await store.countPendingPhoneRequests()) + pendingPlusReqsCount
+          ? (await store.countPendingPhoneRequests()) + pendingPlusReqsCount + pendingThemeReqsCount
           : 0;
 
       res.json({
-        me: sanitizeUser(authUser, badgesMap, plusMap),
+        me: sanitizeUser(authUser, badgesMap, plusMap, lastSeenMap),
         users: allUsers,
         groups,
         lastMessages,
+        unreadByRoom,
         onlineUserIds: realtime.getOnlineUserIds(),
+        lastSeenByUser: lastSeenMap,
         notifications: notifications.map((n) => ({
           id: n.id,
           title: n.title,
@@ -662,6 +761,25 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         pendingPhoneRequest,
         adminPendingRequestsCount,
       });
+    }),
+  );
+
+  app.post(
+    '/api/chat/read',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const roomKey = typeof req.body?.roomKey === 'string' ? req.body.roomKey : '';
+      if (!roomKey || !(await store.canAccessRoom(authUser.id, roomKey))) {
+        res.status(403).json({ error: 'Bu söhbət otağına giriş icazəniz yoxdur' });
+        return;
+      }
+      const readAt =
+        typeof req.body?.readAt === 'number' && Number.isFinite(req.body.readAt)
+          ? req.body.readAt
+          : Date.now();
+      await store.markRoomRead(authUser.id, roomKey, readAt);
+      res.json({ ok: true, readAt });
     }),
   );
 
@@ -729,13 +847,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const userPlusTier = getUserPlusTier(plusMap[authUser.id]);
       const userHasPlus = userPlusTier !== 'none';
       const userHasUltraPlus = userPlusTier === 'ultraplus';
-      const activeTheme =
-        authUser.active_msg_theme !== 'none' &&
-        (userHasUltraPlus ||
-          (unlocked.includes(authUser.active_msg_theme) &&
-            (!PLUS_ONLY_MSG_THEME_IDS.includes(authUser.active_msg_theme) || userHasPlus)))
-          ? authUser.active_msg_theme
-          : 'none';
+      const curTheme = authUser.active_msg_theme;
+      const isGamingTheme = GAMING_MSG_THEME_IDS.includes(curTheme as GamingMsgTheme);
+      const canUseTheme =
+        curTheme !== 'none' &&
+        (isGamingTheme
+          ? unlocked.includes(curTheme)
+          : userHasUltraPlus ||
+            (unlocked.includes(curTheme) &&
+              (!PLUS_ONLY_MSG_THEME_IDS.includes(curTheme) || userHasPlus)));
+      const activeTheme = canUseTheme ? curTheme : 'none';
 
       let cleanReplyTo: { messageId: string; senderName: string; snippet: string } | null = null;
       if (
@@ -757,6 +878,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       const msgId = `msg-${crypto.randomUUID()}`;
       const createdAt = Date.now();
+      markUserForeground(authUser.id, true, createdAt);
       await store.insertMessage({
         id: msgId,
         room_key: roomKey,
@@ -771,6 +893,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (cleanReplyTo) {
         await store.saveMessageReply(msgId, cleanReplyTo);
       }
+      await store.markRoomRead(authUser.id, roomKey, createdAt).catch(() => {});
 
       const payload = {
         id: msgId,
@@ -787,8 +910,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const participants = await store.getRoomParticipantIds(roomKey);
       await realtime.sendToUsers(participants, { type: 'chat:message', message: payload });
 
-      const recipientIds = participants.filter((id) => id !== authUser.id);
-      if (recipientIds.length > 0) {
+      // Do not send Web Push notifications to recipients who are currently active on the site
+      const offlinePushRecipients = participants.filter(
+        (id) => id !== authUser.id && !isUserActiveOnSite(id, createdAt),
+      );
+      if (offlinePushRecipients.length > 0) {
         let groupId: string | undefined;
         let groupName: string | undefined;
         if (roomKey.startsWith('group:')) {
@@ -796,7 +922,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           const grp = await store.getGroupById(groupId);
           groupName = grp?.name || undefined;
         }
-        await sendPushToUsers(store, recipientIds, {
+        await sendPushToUsers(store, offlinePushRecipients, {
           kind: 'message',
           roomKey,
           senderId: authUser.id,
@@ -891,14 +1017,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAdmin,
     asyncRoute(async (_req, res) => {
       const vKey = await store.getVaultKey();
-      const [usersRaw, badgesMap, plusMap, plusRequests] = await Promise.all([
-        store.getAllUsers(),
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getPlusRequests(),
-      ]);
+      const [usersRaw, badgesMap, plusMap, lastSeenMap, plusRequests, themeRequests] =
+        await Promise.all([
+          store.getAllUsers(),
+          store.getUserBadgesMap(),
+          store.getUserPlusMap(),
+          store.getUserLastSeenMap(),
+          store.getPlusRequests(),
+          store.getThemeRequests(),
+        ]);
       const users = usersRaw.map((u) => ({
-        ...sanitizeUser(u, badgesMap, plusMap),
+        ...sanitizeUser(u, badgesMap, plusMap, lastSeenMap),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
       const groups = await store.getAllGroups();
@@ -913,6 +1042,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         activeCalls,
         phoneRequests,
         plusRequests,
+        themeRequests,
       });
     }),
   );
@@ -1299,15 +1429,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.setUserBadges(userId, cleanBadges);
       }
 
-      const [badgesMap, plusMap] = await Promise.all([
+      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
       await broadcastDirectoryUpdate();
       await realtime.broadcastAll({ type: 'roscroll:updated' });
       res.json({
         user: {
-          ...sanitizeUser(created, badgesMap, plusMap),
+          ...sanitizeUser(created, badgesMap, plusMap, lastSeenMap),
           passwordPlain: password,
         },
       });
@@ -1415,11 +1546,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.setUserBadges(targetId, sanitizeBadgeList(badges));
       }
 
-      const [badgesMap, plusMap] = await Promise.all([
+      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
-      const sanitizedUpdated = sanitizeUser(updated, badgesMap, plusMap);
+      const sanitizedUpdated = sanitizeUser(updated, badgesMap, plusMap, lastSeenMap);
       await broadcastDirectoryUpdate();
       await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated });
       await realtime.broadcastAll({ type: 'roscroll:updated' });
@@ -1576,16 +1708,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const [updatedUser, badgesMap, plusMap] = await Promise.all([
+      const [updatedUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserById(pr.user_id),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
       if (updatedUser) {
         await realtime.sendToUser(pr.user_id, {
           type: 'phone:resolved',
           decision,
-          user: sanitizeUser(updatedUser, badgesMap, plusMap),
+          user: sanitizeUser(updatedUser, badgesMap, plusMap, lastSeenMap),
           notification: {
             id: notifId,
             title,
@@ -2363,7 +2496,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     };
     await store.setUserPlus(userId, nextRec);
 
-    // Auto-unlock Plus themes (or ALL locked themes for UltraPlus)
+    // Auto-unlock Plus themes (or ALL color themes for UltraPlus)
     const u = await store.getUserById(userId);
     if (u) {
       let unlocked: string[] = [];
@@ -2373,7 +2506,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         unlocked = [];
       }
       const themesToGrant =
-        effectiveTier === 'ultraplus' ? LOCKED_MSG_THEME_IDS : PLUS_ONLY_MSG_THEME_IDS;
+        effectiveTier === 'ultraplus' ? COLOR_MSG_THEME_IDS : PLUS_ONLY_MSG_THEME_IDS;
       const nextUnlocked = Array.from(new Set([...unlocked, ...themesToGrant]));
       if (nextUnlocked.length !== unlocked.length) {
         await store.updateUser(userId, { unlocked_themes: JSON.stringify(nextUnlocked) });
@@ -2427,7 +2560,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const themeId = typeof req.body?.themeId === 'string' ? req.body.themeId : '';
-      if (!LOCKED_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
+      if (!COLOR_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
         res.status(400).json({ error: 'Keçərli mesaj rəngi seçilməyib' });
         return;
       }
@@ -2456,8 +2589,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         unlocked_themes: JSON.stringify(nextUnlocked),
         active_msg_theme: themeId as AllowedMsgTheme,
       });
-      const badgesMap = await store.getUserBadgesMap();
-      const sanitized = sanitizeUser(updated, badgesMap, plusMap);
+      const [badgesMap, lastSeenMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserLastSeenMap(),
+      ]);
+      const sanitized = sanitizeUser(updated, badgesMap, plusMap, lastSeenMap);
       await broadcastDirectoryUpdate();
       await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized });
       res.json({ user: sanitized });
@@ -2590,12 +2726,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const plan: PlusPlan = sessionObj.metadata?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
       await grantPlusMonthsForUser(authUser.id, 1, 'stripe', paidAzn, plan);
 
-      const [freshUser, badgesMap, plusMap] = await Promise.all([
+      const [freshUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserById(authUser.id),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
-      const sanitized = sanitizeUser(freshUser || authUser, badgesMap, plusMap);
+      const sanitized = sanitizeUser(freshUser || authUser, badgesMap, plusMap, lastSeenMap);
       await broadcastDirectoryUpdate();
       await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized });
       await realtime.broadcastAll({ type: 'roscroll:updated' });
@@ -2736,13 +2873,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const [updatedUser, badgesMap, plusMap] = await Promise.all([
+      const [updatedUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserById(pr.userId),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
       if (updatedUser) {
-        const sanitized = sanitizeUser(updatedUser, badgesMap, plusMap);
+        const sanitized = sanitizeUser(updatedUser, badgesMap, plusMap, lastSeenMap);
         await broadcastDirectoryUpdate();
         await realtime.sendToUser(pr.userId, {
           type: 'me:updated',
@@ -2801,16 +2939,209 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         }
       }
 
-      const [freshUser, badgesMap, plusMap] = await Promise.all([
+      const [freshUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
         store.getUserById(targetId),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
       ]);
-      const sanitized = sanitizeUser(freshUser || target, badgesMap, plusMap);
+      const sanitized = sanitizeUser(freshUser || target, badgesMap, plusMap, lastSeenMap);
       await broadcastDirectoryUpdate();
       await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized });
       await realtime.broadcastAll({ type: 'roscroll:updated' });
       res.json({ user: sanitized });
+    }),
+  );
+
+  // --- GAMING MESSAGE THEMES (MESAJ TEMALARI) STORE & APPROVALS ---
+  app.get(
+    '/api/themes/status',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const list = await store.getThemeRequests();
+      const pendingRequests = list.filter(
+        (r) => r.userId === authUser.id && r.status === 'pending',
+      );
+      res.json({ pendingRequests });
+    }),
+  );
+
+  app.post(
+    '/api/themes/request',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const themeIdRaw = typeof req.body?.themeId === 'string' ? req.body.themeId : '';
+      if (!GAMING_MSG_THEME_IDS.includes(themeIdRaw as GamingMsgTheme)) {
+        res.status(400).json({ error: 'Keçərli mesaj teması seçilməyib' });
+        return;
+      }
+      const themeId = themeIdRaw as GamingMsgTheme;
+      const themeMeta = GAMING_THEME_CATALOG[themeId];
+
+      let unlocked: string[] = [];
+      try {
+        unlocked = JSON.parse(authUser.unlocked_themes || '[]');
+      } catch {
+        unlocked = [];
+      }
+      if (unlocked.includes(themeId)) {
+        res.status(409).json({ error: 'Bu mesaj teması artıq sizdə açıqdır' });
+        return;
+      }
+
+      const existing = (await store.getThemeRequests()).find(
+        (r) => r.userId === authUser.id && r.themeId === themeId && r.status === 'pending',
+      );
+      if (existing) {
+        res.status(409).json({
+          error: 'Bu tema üçün artıq yoxlamada olan sifarişiniz var. Yoxlamadan sonra tema aktivləşdiriləcək.',
+        });
+        return;
+      }
+
+      const paymentMethodRaw = req.body?.paymentMethod;
+      if (paymentMethodRaw !== 'm10' && paymentMethodRaw !== 'card') {
+        res.status(400).json({ error: 'Ödəniş üsulunu seçin (m10 və ya Bank kartı)' });
+        return;
+      }
+      const paymentMethod: PlusPaymentMethod = paymentMethodRaw;
+      const last4Raw = typeof req.body?.last4 === 'string' ? req.body.last4 : '';
+      if (!/^\d{4}$/.test(last4Raw)) {
+        res.status(400).json({
+          error:
+            paymentMethod === 'm10'
+              ? 'Nömrənizin son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)'
+              : 'Göndərən kartın son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const reqRecord: ThemeRequestRecord = {
+        id: `treq-${crypto.randomUUID()}`,
+        userId: authUser.id,
+        username: authUser.username,
+        themeId,
+        themeLabel: themeMeta.label,
+        priceAzn: themeMeta.priceAzn,
+        paymentMethod,
+        last4: last4Raw,
+        status: 'pending',
+        createdAt: now,
+        resolvedAt: null,
+      };
+      await store.createThemeRequest(reqRecord);
+
+      const admins = await store.getAdmins();
+      const methodLabel = paymentMethod === 'm10' ? 'm10' : 'Bank kartı';
+      for (const adm of admins) {
+        const notifId = `notif-${crypto.randomUUID()}`;
+        const title = `Mesaj Teması Sifarişi: ${themeMeta.label}`;
+        const body = `${authUser.username} "${themeMeta.label}" (${themeMeta.priceAzn.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) teması üçün sorğu göndərdi.`;
+        await store.createNotification({
+          id: notifId,
+          user_id: adm.id,
+          title,
+          body,
+          type: 'theme_request',
+          is_read: 0,
+          created_at: now,
+        });
+        await realtime.sendToUser(adm.id, {
+          type: 'admin:phone-request',
+          notification: {
+            id: notifId,
+            title,
+            body,
+            type: 'theme_request',
+            isRead: false,
+            createdAt: now,
+          },
+        });
+      }
+
+      res.json({ ok: true, request: reqRecord });
+    }),
+  );
+
+  app.post(
+    '/api/admin/theme-requests/:id/resolve',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const decision = req.body?.decision;
+      if (decision !== 'approved' && decision !== 'rejected') {
+        res.status(400).json({ error: 'Qərar yanlışdır' });
+        return;
+      }
+      const now = Date.now();
+      const tr = await store.resolveThemeRequest(req.params.id, decision, now);
+      if (!tr) {
+        res.status(404).json({ error: 'Tema sorğusu tapılmadı' });
+        return;
+      }
+
+      if (decision === 'approved') {
+        const target = await store.getUserById(tr.userId);
+        if (target) {
+          let unlocked: string[] = [];
+          try {
+            unlocked = JSON.parse(target.unlocked_themes || '[]');
+          } catch {
+            unlocked = [];
+          }
+          const nextUnlocked = Array.from(new Set([...unlocked, tr.themeId]));
+          await store.updateUser(tr.userId, {
+            unlocked_themes: JSON.stringify(nextUnlocked),
+            active_msg_theme: tr.themeId,
+          });
+        }
+      }
+
+      const notifId = `notif-${crypto.randomUUID()}`;
+      const title =
+        decision === 'approved'
+          ? `${tr.themeLabel} Teması Aktiv Edildi!`
+          : `${tr.themeLabel} Sifarişi Təsdiqlənmədi`;
+      const body =
+        decision === 'approved'
+          ? `Təbriklər! Yoxlama tamamlandı — "${tr.themeLabel}" mesaj teması aktivləşdirildi.`
+          : 'Ödəniş yoxlaması təsdiqlənmədi.';
+      await store.createNotification({
+        id: notifId,
+        user_id: tr.userId,
+        title,
+        body,
+        type: `theme_${decision}`,
+        is_read: 0,
+        created_at: now,
+      });
+
+      const [updatedUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+        store.getUserById(tr.userId),
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
+      ]);
+      if (updatedUser) {
+        const sanitized = sanitizeUser(updatedUser, badgesMap, plusMap, lastSeenMap);
+        await broadcastDirectoryUpdate();
+        await realtime.sendToUser(tr.userId, {
+          type: 'me:updated',
+          user: sanitized,
+          notification: {
+            id: notifId,
+            title,
+            body,
+            type: `theme_${decision}`,
+            isRead: false,
+            createdAt: now,
+          },
+        });
+      }
+      res.json({ ok: true, decision });
     }),
   );
 

@@ -38,16 +38,20 @@ import {
 } from '../pushNotifications';
 import {
   BADGE_CATALOG,
-  MSG_THEME_CATALOG,
+  GamingMsgTheme,
+  MSG_COLOR_CATALOG,
+  MSG_GAMING_THEME_CATALOG,
   MsgTheme,
   PlusPaymentMethod,
   PlusPlan,
   PlusRequestRecord,
   PlusTier,
   ThemeMode,
+  ThemeRequestRecord,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
+import { MessageThemeFrame } from './MessageThemeFrame';
 import { NoSpaceInput } from './NoSpaceInput';
 import {
   PlusBadge,
@@ -126,6 +130,14 @@ export function ProfileModal({
   const [copiedRequisite, setCopiedRequisite] = useState<'m10' | 'card' | null>(null);
   const [unlockingThemeId, setUnlockingThemeId] = useState<string | null>(null);
 
+  // Gaming Mesaj Temaları Purchase State
+  const [pendingThemeReqs, setPendingThemeReqs] = useState<ThemeRequestRecord[]>([]);
+  const [checkoutThemeId, setCheckoutThemeId] = useState<GamingMsgTheme | null>(null);
+  const [themePayMethod, setThemePayMethod] = useState<PlusPaymentMethod | null>(null);
+  const [themeLast4, setThemeLast4] = useState('');
+  const [themePayBusy, setThemePayBusy] = useState(false);
+  const themeCheckoutRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     apiFetch<{
       stripeConfigured: boolean;
@@ -144,7 +156,17 @@ export function ProfileModal({
     }>('/api/plus/status')
       .then((res) => setPlusStatus(res))
       .catch(() => {});
-  }, [me.isPlus, me.plusTier, me.plusInfo?.monthsPurchased, me.plusInfo?.ultraMonthsPurchased]);
+
+    apiFetch<{ pendingRequests: ThemeRequestRecord[] }>('/api/themes/status')
+      .then((res) => setPendingThemeReqs(res.pendingRequests || []))
+      .catch(() => {});
+  }, [
+    me.isPlus,
+    me.plusTier,
+    me.plusInfo?.monthsPurchased,
+    me.plusInfo?.ultraMonthsPurchased,
+    me.unlockedThemes.length,
+  ]);
 
   async function handleEnablePhonePush() {
     setEnablingPush(true);
@@ -319,6 +341,61 @@ export function ProfileModal({
       setError(err instanceof Error ? err.message : 'Rəng açıla bilmədi');
     } finally {
       setUnlockingThemeId(null);
+    }
+  }
+
+  function handleStartThemePurchase(themeId: GamingMsgTheme) {
+    setError('');
+    setSuccess('');
+    setCheckoutThemeId(themeId);
+    setThemePayMethod(null);
+    setThemeLast4('');
+    window.setTimeout(() => {
+      themeCheckoutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }
+
+  async function handleSubmitThemeRequest() {
+    if (!checkoutThemeId) return;
+    if (!themePayMethod) {
+      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      return;
+    }
+    if (!/^\d{4}$/.test(themeLast4)) {
+      setError(
+        themePayMethod === 'm10'
+          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
+          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+      );
+      return;
+    }
+    setThemePayBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const res = await apiFetch<{ ok: boolean; request: ThemeRequestRecord }>(
+        '/api/themes/request',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            themeId: checkoutThemeId,
+            paymentMethod: themePayMethod,
+            last4: themeLast4,
+          }),
+        },
+      );
+      setPendingThemeReqs((prev) => [res.request, ...prev]);
+      const themeMeta = MSG_GAMING_THEME_CATALOG.find((t) => t.id === checkoutThemeId);
+      setCheckoutThemeId(null);
+      setThemePayMethod(null);
+      setThemeLast4('');
+      setSuccess(
+        `Sifarişiniz qeydə alındı! Yoxlamadan sonra ${themeMeta?.label || 'tema'} aktivləşdiriləcək.`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+    } finally {
+      setThemePayBusy(false);
     }
   }
 
@@ -965,11 +1042,11 @@ export function ProfileModal({
             );
           })()}
 
-          {/* Locked Message Themes */}
+          {/* Section 1: Mesaj Rəngləri (Colors — unlocked by Plus / UltraPlus) */}
           <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Mesaj Temaları (Plus / UltraPlus)
+                Mesaj Rəngləri (Plus / UltraPlus)
               </span>
               <span className="text-[11px] text-slate-400">
                 Göndərdiyiniz mesajlarda görünür
@@ -996,7 +1073,7 @@ export function ProfileModal({
                 </div>
               </button>
 
-              {MSG_THEME_CATALOG.map((themeItem) => {
+              {MSG_COLOR_CATALOG.map((themeItem) => {
                 const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
                 const isPlusTheme = Boolean(themeItem.requiresPlus);
                 const unlocked =
@@ -1081,6 +1158,277 @@ export function ProfileModal({
                 );
               })}
             </div>
+          </div>
+
+          {/* Section 2: Mesaj Temaları (Dedicated 6 Gaming Themes: 1.99 AZN & 3.99 AZN) */}
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                Mesaj Temaları
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Özəl dizayn çərçivələri (1.99 ₼ · 3.99 ₼)
+              </span>
+            </div>
+
+            <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
+              {MSG_GAMING_THEME_CATALOG.map((gTheme) => {
+                const unlocked = me.unlockedThemes.includes(gTheme.id);
+                const pendingReq = pendingThemeReqs.find((r) => r.themeId === gTheme.id);
+                const selected = activeMsgTheme === gTheme.id;
+                return (
+                  <button
+                    key={gTheme.id}
+                    type="button"
+                    onClick={() => {
+                      if (unlocked) {
+                        setActiveMsgTheme(gTheme.id);
+                        return;
+                      }
+                      if (pendingReq) {
+                        setError('');
+                        setSuccess(
+                          `"${gTheme.label}" sifarişiniz yoxlamadadır. Yoxlamadan sonra tema aktivləşdiriləcək.`,
+                        );
+                        return;
+                      }
+                      handleStartThemePurchase(gTheme.id);
+                    }}
+                    className={`flex flex-col justify-between gap-2 rounded-2xl border p-3 text-left transition-all ${
+                      selected
+                        ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-500/30 dark:border-blue-500 dark:bg-blue-950/30'
+                        : pendingReq
+                          ? 'border-amber-400/60 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
+                          : unlocked
+                            ? 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
+                            : 'border-slate-200/90 bg-slate-50/80 hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-indigo-500/50'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                        {gTheme.label}
+                      </span>
+                      {unlocked ? (
+                        selected ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            <Check className="h-3 w-3" />
+                            Seçildi
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                            Açıqdır
+                          </span>
+                        )
+                      ) : pendingReq ? (
+                        <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                          Yoxlanılır
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white dark:bg-indigo-600">
+                          <Lock className="h-2.5 w-2.5" />
+                          {gTheme.priceAzn.toFixed(2)} ₼
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="w-full px-1 py-2">
+                      <MessageThemeFrame theme={gTheme.id} compact>
+                        <div className="font-semibold">Salam! {gTheme.label}</div>
+                      </MessageThemeFrame>
+                    </div>
+
+                    <div className="flex w-full items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                      <span>{gTheme.preview}</span>
+                      {!unlocked && !pendingReq && (
+                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                          Almaq üçün toxun
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Pending Gaming Theme Orders (NO mention of admin) */}
+            {pendingThemeReqs.length > 0 && (
+              <div className="space-y-1.5">
+                {pendingThemeReqs.map((tr) => (
+                  <div
+                    key={tr.id}
+                    className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    <strong>{tr.themeLabel}</strong> teması üçün ödəniş sorğunuz (
+                    {tr.priceAzn.toFixed(2)} ₼ ·{' '}
+                    {tr.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · son 4: {tr.last4}) qeydə
+                    alınıb. Yoxlamadan sonra tema aktivləşdiriləcək.
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 2-Step Checkout for Selected Gaming Theme */}
+            {checkoutThemeId && (() => {
+              const selectedThemeMeta = MSG_GAMING_THEME_CATALOG.find(
+                (t) => t.id === checkoutThemeId,
+              );
+              if (!selectedThemeMeta) return null;
+              return (
+                <div
+                  ref={themeCheckoutRef}
+                  className="space-y-3 rounded-2xl border border-indigo-300/70 bg-slate-50/95 p-3.5 text-xs dark:border-indigo-500/40 dark:bg-slate-900/95"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {selectedThemeMeta.label} teması — ödəniş üsulunu seçin (
+                      {selectedThemeMeta.priceAzn.toFixed(2)} ₼)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutThemeId(null);
+                        setThemePayMethod(null);
+                        setThemeLast4('');
+                      }}
+                      className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                    >
+                      Bağla
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setThemePayMethod('m10');
+                        setThemeLast4('');
+                        setError('');
+                      }}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                        themePayMethod === 'm10'
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <Wallet className="h-4 w-4 text-emerald-500" />
+                      <span>m10</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setThemePayMethod('card');
+                        setThemeLast4('');
+                        setError('');
+                      }}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                        themePayMethod === 'card'
+                          ? 'border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-blue-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <CreditCard className="h-4 w-4 text-blue-500" />
+                      <span>Bank kartı</span>
+                    </button>
+                  </div>
+
+                  {themePayMethod && (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
+                      <div>
+                        <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Ödənişi bu karta göndərin ({selectedThemeMeta.priceAzn.toFixed(2)} ₼):
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                          <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
+                            {themePayMethod === 'm10'
+                              ? M10_TARGET_NUMBER
+                              : BANK_CARD_TARGET_NUMBER}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyRequisite(
+                                themePayMethod,
+                                themePayMethod === 'm10'
+                                  ? M10_TARGET_NUMBER
+                                  : BANK_CARD_TARGET_NUMBER,
+                              )
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            {copiedRequisite === themePayMethod ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                <span>Kopyalandı</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                <span>Kopyala</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="theme-sender-last4"
+                          className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                        >
+                          {themePayMethod === 'm10'
+                            ? 'Nömrənizin son 4 rəqəmini qeyd edin'
+                            : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                        </label>
+                        <input
+                          id="theme-sender-last4"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={4}
+                          value={themeLast4}
+                          onKeyDown={(e) => {
+                            if (e.key === ' ') e.preventDefault();
+                          }}
+                          onChange={(e) =>
+                            setThemeLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
+                          }
+                          placeholder="Yalnız 4 rəqəm (məs: 1234)"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                      </div>
+
+                      <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Yoxlamadan sonra tema aktivləşdiriləcək.
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCheckoutThemeId(null);
+                            setThemePayMethod(null);
+                            setThemeLast4('');
+                          }}
+                          className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          Ləğv et
+                        </button>
+                        <button
+                          type="button"
+                          disabled={themePayBusy || themeLast4.length !== 4}
+                          onClick={handleSubmitThemeRequest}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {themePayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {success && (

@@ -8,14 +8,28 @@ export type AllowedMsgTheme =
   | 'ocean'
   | 'galaxy'
   | 'emerald_pulse'
-  | 'sunset_velvet';
+  | 'sunset_velvet'
+  | 'retro_pixel'
+  | 'controller'
+  | 'rgb_neon'
+  | 'cyber_mech'
+  | 'gamer_cat'
+  | 'level_up';
+
+export type GamingMsgTheme =
+  | 'retro_pixel'
+  | 'controller'
+  | 'rgb_neon'
+  | 'cyber_mech'
+  | 'gamer_cat'
+  | 'level_up';
 
 export const PLUS_ONLY_MSG_THEME_IDS: AllowedMsgTheme[] = [
   'emerald_pulse',
   'sunset_velvet',
 ];
 
-export const LOCKED_MSG_THEME_IDS: AllowedMsgTheme[] = [
+export const COLOR_MSG_THEME_IDS: AllowedMsgTheme[] = [
   'rainbow',
   'gold',
   'neon',
@@ -24,6 +38,32 @@ export const LOCKED_MSG_THEME_IDS: AllowedMsgTheme[] = [
   'ocean',
   'galaxy',
   ...PLUS_ONLY_MSG_THEME_IDS,
+];
+
+export const GAMING_MSG_THEME_IDS: GamingMsgTheme[] = [
+  'retro_pixel',
+  'controller',
+  'rgb_neon',
+  'cyber_mech',
+  'gamer_cat',
+  'level_up',
+];
+
+export const GAMING_THEME_CATALOG: Record<
+  GamingMsgTheme,
+  { label: string; priceAzn: number }
+> = {
+  retro_pixel: { label: 'Retro Pixel', priceAzn: 1.99 },
+  controller: { label: 'Controller', priceAzn: 1.99 },
+  rgb_neon: { label: 'RGB Neon', priceAzn: 1.99 },
+  cyber_mech: { label: 'Cyber Mech', priceAzn: 3.99 },
+  gamer_cat: { label: 'Gamer Cat', priceAzn: 3.99 },
+  level_up: { label: 'Level Up', priceAzn: 3.99 },
+};
+
+export const LOCKED_MSG_THEME_IDS: AllowedMsgTheme[] = [
+  ...COLOR_MSG_THEME_IDS,
+  ...GAMING_MSG_THEME_IDS,
 ];
 
 export const ALL_MSG_THEME_IDS: AllowedMsgTheme[] = ['none', ...LOCKED_MSG_THEME_IDS];
@@ -257,6 +297,25 @@ export interface ChatStore {
   ): Promise<PlusRequestRecord | null>;
   isStripeSessionUsed(sessionId: string): Promise<boolean>;
   markStripeSessionUsed(sessionId: string): Promise<void>;
+
+  // User Last Seen & Gaming Message Theme Purchases
+  getUserLastSeenMap(): Promise<Record<string, number>>;
+  updateUserLastSeen(userId: string, timestamp?: number): Promise<Record<string, number>>;
+  getRoomReadMap(userId: string): Promise<Record<string, number>>;
+  markRoomRead(userId: string, roomKey: string, readAt?: number): Promise<Record<string, number>>;
+  countUnreadForRooms(
+    userId: string,
+    roomKeys: string[],
+    readMap: Record<string, number>,
+    fallbackTs: number,
+  ): Promise<Record<string, number>>;
+  getThemeRequests(): Promise<ThemeRequestRecord[]>;
+  createThemeRequest(req: ThemeRequestRecord): Promise<void>;
+  resolveThemeRequest(
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    resolvedAt: number,
+  ): Promise<ThemeRequestRecord | null>;
 }
 
 export type PlusPlan = 'plus' | 'ultraplus';
@@ -292,6 +351,20 @@ export interface PlusRequestRecord {
   priceAzn: number;
   monthNumber: number;
   note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface ThemeRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  themeId: GamingMsgTheme;
+  themeLabel: string;
+  priceAzn: number;
+  paymentMethod: PlusPaymentMethod;
+  last4: string;
   status: 'pending' | 'approved' | 'rejected';
   createdAt: number;
   resolvedAt: number | null;
@@ -448,6 +521,7 @@ export function sanitizeUser(
   u: DbUser,
   badgesMap?: Record<string, BadgeType[]>,
   plusMap?: Record<string, UserPlusRecord>,
+  lastSeenMap?: Record<string, number>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -459,7 +533,7 @@ export function sanitizeUser(
   const plusTier = getUserPlusTier(plusRec);
   const isPlus = plusTier !== 'none';
   if (plusTier === 'ultraplus') {
-    unlocked = Array.from(new Set([...unlocked, ...LOCKED_MSG_THEME_IDS]));
+    unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
   const nextPricing = getNextPlanPriceInfo(plusRec, 'plus');
   const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus');
@@ -475,6 +549,7 @@ export function sanitizeUser(
     firstLoginCompleted: Boolean(u.first_login_completed),
     canChangePhone: Boolean(u.can_change_phone),
     createdAt: Number(u.created_at),
+    lastSeenAt: lastSeenMap?.[u.id] ?? null,
     badges: resolveUserBadges(u, badgesMap),
     isPlus,
     plusTier,
@@ -498,6 +573,7 @@ export function getPublicUser(
   u: DbUser,
   badgesMap?: Record<string, BadgeType[]>,
   plusMap?: Record<string, UserPlusRecord>,
+  lastSeenMap?: Record<string, number>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -508,7 +584,7 @@ export function getPublicUser(
   const plusTier = getUserPlusTier(plusMap?.[u.id]);
   const isPlus = plusTier !== 'none';
   if (plusTier === 'ultraplus') {
-    unlocked = Array.from(new Set([...unlocked, ...LOCKED_MSG_THEME_IDS]));
+    unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
   return {
     id: u.id,
@@ -517,6 +593,7 @@ export function getPublicUser(
     avatarUrl: u.avatar_url,
     activeMsgTheme: u.active_msg_theme,
     unlockedThemes: unlocked,
+    lastSeenAt: lastSeenMap?.[u.id] ?? null,
     badges: resolveUserBadges(u, badgesMap),
     isPlus,
     plusTier,

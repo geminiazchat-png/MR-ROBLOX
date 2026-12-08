@@ -45,7 +45,7 @@ export interface MessageReplyMeta {
   snippet: string;
 }
 
-export type LockedMsgTheme =
+export type ColorMsgTheme =
   | 'rainbow'
   | 'gold'
   | 'neon'
@@ -55,9 +55,19 @@ export type LockedMsgTheme =
   | 'galaxy'
   | 'emerald_pulse'
   | 'sunset_velvet';
+
+export type GamingMsgTheme =
+  | 'retro_pixel'
+  | 'controller'
+  | 'rgb_neon'
+  | 'cyber_mech'
+  | 'gamer_cat'
+  | 'level_up';
+
+export type LockedMsgTheme = ColorMsgTheme | GamingMsgTheme;
 export type MsgTheme = 'none' | LockedMsgTheme;
 
-export const LOCKED_MSG_THEMES: LockedMsgTheme[] = [
+export const COLOR_MSG_THEMES: ColorMsgTheme[] = [
   'rainbow',
   'gold',
   'neon',
@@ -69,19 +79,44 @@ export const LOCKED_MSG_THEMES: LockedMsgTheme[] = [
   'sunset_velvet',
 ];
 
+export const GAMING_MSG_THEMES: GamingMsgTheme[] = [
+  'retro_pixel',
+  'controller',
+  'rgb_neon',
+  'cyber_mech',
+  'gamer_cat',
+  'level_up',
+];
+
+export const LOCKED_MSG_THEMES: LockedMsgTheme[] = [
+  ...COLOR_MSG_THEMES,
+  ...GAMING_MSG_THEMES,
+];
+
 export const PLUS_ONLY_MSG_THEMES: LockedMsgTheme[] = [
   'emerald_pulse',
   'sunset_velvet',
 ];
 
-export const MSG_THEME_CATALOG: {
-  id: LockedMsgTheme;
+export interface MsgColorItem {
+  id: ColorMsgTheme;
   label: string;
   preview: string;
   cssClass: string;
   wrappedInner?: boolean;
   requiresPlus?: boolean;
-}[] = [
+}
+
+export interface MsgGamingThemeItem {
+  id: GamingMsgTheme;
+  label: string;
+  preview: string;
+  priceAzn: number;
+  darkInner?: boolean;
+  badgeColor: string;
+}
+
+export const MSG_COLOR_CATALOG: MsgColorItem[] = [
   {
     id: 'rainbow',
     label: 'Rainbow',
@@ -142,6 +177,73 @@ export const MSG_THEME_CATALOG: {
   },
 ];
 
+export const MSG_GAMING_THEME_CATALOG: MsgGamingThemeItem[] = [
+  {
+    id: 'retro_pixel',
+    label: 'Retro Pixel',
+    preview: 'Piksel joystick & ürək',
+    priceAzn: 1.99,
+    badgeColor: '#6366F1',
+  },
+  {
+    id: 'controller',
+    label: 'Controller',
+    preview: 'Gamepad & qulaqlıq',
+    priceAzn: 1.99,
+    badgeColor: '#3B82F6',
+  },
+  {
+    id: 'rgb_neon',
+    label: 'RGB Neon',
+    preview: 'Neon konsol çərçivəsi',
+    priceAzn: 1.99,
+    badgeColor: '#EC4899',
+  },
+  {
+    id: 'cyber_mech',
+    label: 'Cyber Mech',
+    preview: 'Robot dəbilqə & zümrüd ekran',
+    priceAzn: 3.99,
+    darkInner: true,
+    badgeColor: '#10B981',
+  },
+  {
+    id: 'gamer_cat',
+    label: 'Gamer Cat',
+    preview: 'Eynəkli pişik & mouse',
+    priceAzn: 3.99,
+    badgeColor: '#0EA5E9',
+  },
+  {
+    id: 'level_up',
+    label: 'Level Up',
+    preview: 'Əjdaha & qanadlı LVL UP',
+    priceAzn: 3.99,
+    badgeColor: '#8B5CF6',
+  },
+];
+
+export const MSG_THEME_CATALOG: {
+  id: LockedMsgTheme;
+  label: string;
+  preview: string;
+  cssClass: string;
+  wrappedInner?: boolean;
+  requiresPlus?: boolean;
+  isGamingTheme?: boolean;
+  priceAzn?: number;
+}[] = [
+  ...MSG_COLOR_CATALOG,
+  ...MSG_GAMING_THEME_CATALOG.map((t) => ({
+    id: t.id,
+    label: t.label,
+    preview: t.preview,
+    cssClass: `msg-theme-${t.id}`,
+    isGamingTheme: true,
+    priceAzn: t.priceAzn,
+  })),
+];
+
 export type PlusPlan = 'plus' | 'ultraplus';
 export type PlusTier = 'none' | PlusPlan;
 export type PlusPaymentMethod = 'm10' | 'card';
@@ -172,6 +274,7 @@ export interface UserMe {
   firstLoginCompleted: boolean;
   canChangePhone: boolean;
   createdAt: number;
+  lastSeenAt?: number | null;
   badges?: BadgeType[];
   isPlus?: boolean;
   plusTier?: PlusTier;
@@ -185,6 +288,7 @@ export interface PublicUser {
   avatarUrl: string | null;
   activeMsgTheme: MsgTheme;
   unlockedThemes: LockedMsgTheme[];
+  lastSeenAt?: number | null;
   badges?: BadgeType[];
   isPlus?: boolean;
   plusTier?: PlusTier;
@@ -244,6 +348,20 @@ export interface PlusRequestRecord {
   priceAzn: number;
   monthNumber: number;
   note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface ThemeRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  themeId: GamingMsgTheme;
+  themeLabel: string;
+  priceAzn: number;
+  paymentMethod: PlusPaymentMethod;
+  last4: string;
   status: 'pending' | 'approved' | 'rejected';
   createdAt: number;
   resolvedAt: number | null;

@@ -16,6 +16,7 @@ import {
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  ThemeRequestRecord,
   UserPlusRecord,
 } from './store.ts';
 
@@ -1011,6 +1012,136 @@ export function createSqliteStore(): ChatStore {
         'plus_stripe_sessions_v1',
         JSON.stringify(list.slice(-500)),
       );
+    },
+
+    // --- USER LAST SEEN & GAMING MESSAGE THEMES ---
+    async getUserLastSeenMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_last_seen_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            out[k] = v;
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async updateUserLastSeen(userId, timestamp = Date.now()) {
+      const map = await this.getUserLastSeenMap();
+      const ts = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
+      map[userId] = ts;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_last_seen_v1',
+        JSON.stringify(map),
+      );
+      return map;
+    },
+
+    async getThemeRequests() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('theme_requests_v1') as { value: string } | undefined;
+      if (!row?.value) return [];
+      try {
+        const parsed = JSON.parse(row.value);
+        return Array.isArray(parsed) ? (parsed as ThemeRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createThemeRequest(reqItem) {
+      const list = await this.getThemeRequests();
+      list.unshift(reqItem);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'theme_requests_v1',
+        JSON.stringify(list.slice(0, 300)),
+      );
+    },
+
+    async resolveThemeRequest(requestId, decision, resolvedAt) {
+      const list = await this.getThemeRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: ThemeRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'theme_requests_v1',
+        JSON.stringify(list),
+      );
+      return updated;
+    },
+
+    async getRoomReadMap(userId) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_room_reads_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const all = JSON.parse(row.value) as Record<string, Record<string, unknown>>;
+        const mine = all?.[userId];
+        if (!mine || typeof mine !== 'object') return {};
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(mine)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+            out[k] = v;
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async markRoomRead(userId, roomKey, readAt = Date.now()) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_room_reads_v1') as { value: string } | undefined;
+      let all: Record<string, Record<string, number>> = {};
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (parsed && typeof parsed === 'object') all = parsed;
+        } catch {
+          all = {};
+        }
+      }
+      const mine = { ...(all[userId] || {}) };
+      const ts = Number.isFinite(readAt) && readAt > 0 ? readAt : Date.now();
+      mine[roomKey] = Math.max(mine[roomKey] || 0, ts);
+      all[userId] = mine;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_room_reads_v1',
+        JSON.stringify(all),
+      );
+      return mine;
+    },
+
+    async countUnreadForRooms(userId, roomKeys, readMap, fallbackTs) {
+      const out: Record<string, number> = {};
+      if (roomKeys.length === 0) return out;
+      const stmt = db.prepare(
+        'SELECT COUNT(*) as cnt FROM messages WHERE room_key = ? AND sender_id != ? AND created_at > ?',
+      );
+      for (const rk of roomKeys) {
+        const cutoff = readMap[rk] !== undefined ? readMap[rk] : fallbackTs;
+        const row = stmt.get(rk, userId, cutoff) as { cnt: number } | undefined;
+        const cnt = Number(row?.cnt || 0);
+        if (cnt > 0) out[rk] = cnt;
+      }
+      return out;
     },
   };
 }

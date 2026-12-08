@@ -355,6 +355,262 @@
   animation: gold-shimmer 5.2s ease-in-out infinite;
 }
 
+/* Gaming Mesaj Temaları Frames */
+.msg-theme-retro_pixel {
+  position: relative;
+  margin: 4px 6px;
+  border-radius: 0;
+  background: linear-gradient(180deg, #ecf2ff 0%, #dbe6ff 65%, #c9d9ff 100%);
+  color: #1e264c;
+  box-shadow:
+    inset 0 3px 0 #ffffff,
+    inset 0 -3px 0 #b3c6f7,
+    0 -3px 0 #ecf2ff,
+    0 3px 0 #b3c6f7,
+    -3px 0 0 #e4ecff,
+    3px 0 0 #d0deff,
+    -3px -3px 0 #2d3260,
+    3px -3px 0 #2d3260,
+    -3px 3px 0 #2d3260,
+    3px 3px 0 #2d3260,
+    0 -6px 0 #2d3260,
+    0 6px 0 #2d3260,
+    -6px 0 0 #2d3260,
+    6px 0 0 #2d3260,
+    0 10px 18px rgba(45, 50, 96, 0.22);
+}
+
+.msg-theme-controller-body {
+  background: linear-gradient(180deg, #f3f6fa 0%, #e4eaf2 68%, #d4dde9 100%);
+  border-top: 2.5px solid #394861;
+  border-bottom: 2.5px solid #394861;
+  color: #0f172a;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -2px 0 rgba(148, 163, 184, 0.35),
+    0 6px 16px rgba(15, 23, 42, 0.16);
+}
+
+@keyframes rgb-neon-pulse {
+  0%, 100% {
+    box-shadow:
+      -6px 0 18px rgba(34, 211, 238, 0.55),
+      6px 0 18px rgba(236, 72, 153, 0.52),
+      0 6px 18px rgba(99, 102, 241, 0.3);
+  }
+  50% {
+    box-shadow:
+      -8px 0 22px rgba(56, 189, 248, 0.7),
+      8px 0 22px rgba(244, 63, 94, 0.65),
+      0 8px 22px rgba(168, 85, 247, 0.4);
+  }
+}
+
+.msg-theme-rgb_neon {
+  border-radius: 20px;
+  border: 2.5px solid transparent;
+  background:
+    linear-gradient(180deg, #1b2030 0%, #111521 100%) padding-box,
+    linear-gradient(90deg, #22d3ee 0%, #6366f1 50%, #ec4899 100%) border-box;
+  animation: rgb-neon-pulse 3.8s ease-in-out infinite;
+}
+
+/* 3.99 AZN Live Animated Themes */
+@keyframes cyber-mech-aura {
+  0%, 100% {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.72),
+      0 0 14px rgba(52, 211, 153, 0.36),
+      0 6px 18px rgba(6, 78, 59, 0.34);
+  }
+  50% {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.9),
+      0 0 22px rgba(52, 211, 153, 0.62),
+      0 8px 24px rgba(16, 185, 129, 0.48);
+  }
+}
+
+@keyframes mech-head-bob {
+  0%, 100% { transform: translate(-50%, 0px); }
+  50% { transform: translate(-50%, -2.5px); }
+}
+
+@keyframes mech-eye-blink {
+  0%, 44%, 48%, 92%, 96%, 100% { transform: scaleY(1); opacity: 1; }
+  46%, 94% { transform: scaleY(0.15); opacity: 0.7; }
+}
+
+@keyframes mech-scanline {
+  0% { transform: translateY(-100%); opacity: 0; }
+  20% { opacity: 0.45; }
+  80% { opacity: 0.45; }
+  100% { transform: translateY(240%); opacity: 0; }
+}
+
+@keyframes mech-core-pulse {
+  0%, 100% { opacity: 0.78; filter: drop-shadow(0 0 3px #34d399); }
+  50% { opacity: 1; filter: drop-shadow(0 0 8px #6ee7b7); }
+}
+
+.msg-theme-cyber_mech {
+  border-radius: 16px;
+  border: 2.5px solid #2b3a4f;
+  background: linear-gradient(180deg, #b8c7d9 0%, #7d92ab 45%, #556982 100%);
+  animation: cyber-mech-aura 3s ease-in-out infinite;
+}
+
+.anim-mech-head {
+  animation: mech-head-bob 2.8s ease-in-out infinite;
+}
+
+.anim-mech-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mech-eye-blink 4.6s ease-in-out infinite;
+}
+
+.anim-mech-scanline {
+  animation: mech-scanline 3.4s linear infinite;
+}
+
+.anim-mech-core {
+  animation: mech-core-pulse 2s ease-in-out infinite;
+}
+
+@keyframes gamer-cat-aura {
+  0%, 100% {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.72),
+      0 5px 16px rgba(56, 189, 248, 0.28);
+  }
+  50% {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.9),
+      0 7px 22px rgba(56, 189, 248, 0.48),
+      0 0 14px rgba(168, 85, 247, 0.22);
+  }
+}
+
+@keyframes cat-groove {
+  0%, 100% { transform: translate(-50%, 0px) rotate(0deg); }
+  25% { transform: translate(-50%, -2px) rotate(-1.5deg); }
+  75% { transform: translate(-50%, -1.5px) rotate(1.5deg); }
+}
+
+@keyframes cat-heart-float {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-3.5px) scale(1.06); }
+}
+
+@keyframes cat-tail-wag {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-11deg); }
+}
+
+@keyframes cat-sunglass-glint {
+  0%, 60% { transform: translateX(-14px); opacity: 0; }
+  72% { opacity: 0.9; }
+  88%, 100% { transform: translateX(18px); opacity: 0; }
+}
+
+.msg-theme-gamer_cat {
+  border-radius: 16px;
+  border: 2.5px solid #24364d;
+  background: linear-gradient(135deg, #6284ab 0%, #415e82 52%, #2c4361 100%);
+  animation: gamer-cat-aura 3.2s ease-in-out infinite;
+}
+
+.anim-cat-head {
+  animation: cat-groove 2.6s ease-in-out infinite;
+}
+
+.anim-cat-heart {
+  animation: cat-heart-float 2.4s ease-in-out infinite;
+}
+
+.anim-cat-tail {
+  transform-origin: 85% 65%;
+  animation: cat-tail-wag 2.2s ease-in-out infinite;
+}
+
+.anim-cat-glint {
+  animation: cat-sunglass-glint 3.8s ease-in-out infinite;
+}
+
+@keyframes level-up-aura {
+  0%, 100% {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.72),
+      0 5px 18px rgba(139, 92, 246, 0.3),
+      0 0 12px rgba(52, 211, 153, 0.25);
+  }
+  50% {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.9),
+      0 7px 24px rgba(139, 92, 246, 0.48),
+      0 0 18px rgba(52, 211, 153, 0.44);
+  }
+}
+
+@keyframes lvlup-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes wing-flutter-l {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-10deg); }
+}
+
+@keyframes wing-flutter-r {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(10deg); }
+}
+
+@keyframes dragon-idle {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-2.5px) scale(1.03); }
+}
+
+@keyframes sparkle-twinkle {
+  0%, 100% { transform: scale(0.8) rotate(0deg); opacity: 0.72; }
+  50% { transform: scale(1.22) rotate(18deg); opacity: 1; }
+}
+
+.msg-theme-level_up {
+  border-radius: 16px;
+  border: 2.5px solid #35415c;
+  background: linear-gradient(130deg, #34d399 0%, #8696ab 48%, #7c3aed 100%);
+  animation: level-up-aura 3s ease-in-out infinite;
+}
+
+.anim-lvlup-badge {
+  animation: lvlup-float 2.6s ease-in-out infinite;
+}
+
+.anim-wing-l {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: wing-flutter-l 1.6s ease-in-out infinite;
+}
+
+.anim-wing-r {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: wing-flutter-r 1.6s ease-in-out infinite;
+}
+
+.anim-dragon-idle {
+  transform-origin: center bottom;
+  animation: dragon-idle 2.5s ease-in-out infinite;
+}
+
+.anim-sparkle {
+  transform-origin: center;
+  animation: sparkle-twinkle 2.1s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .msg-theme-rainbow,
   .msg-theme-gold,
@@ -371,7 +627,24 @@
   .msg-theme-emerald_pulse,
   .msg-theme-emerald_pulse::after,
   .msg-theme-sunset_velvet,
-  .msg-theme-sunset_velvet::after {
-    animation: none;
+  .msg-theme-sunset_velvet::after,
+  .msg-theme-rgb_neon,
+  .msg-theme-cyber_mech,
+  .anim-mech-head,
+  .anim-mech-eyes,
+  .anim-mech-scanline,
+  .anim-mech-core,
+  .msg-theme-gamer_cat,
+  .anim-cat-head,
+  .anim-cat-heart,
+  .anim-cat-tail,
+  .anim-cat-glint,
+  .msg-theme-level_up,
+  .anim-lvlup-badge,
+  .anim-wing-l,
+  .anim-wing-r,
+  .anim-dragon-idle,
+  .anim-sparkle {
+    animation: none !important;
   }
 }

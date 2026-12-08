@@ -37,6 +37,7 @@ import {
   apiFetch,
   fetchRuntimeConfig,
   formatDuration,
+  formatLastSeen,
   formatTime,
   getBrowserSupabaseClient,
   uploadMediaFile,
@@ -118,7 +119,11 @@ export function ChatWorkspace({
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [groups, setGroups] = useState<GroupChat[]>([]);
   const [onlineIds, setOnlineIds] = useState<string[]>([]);
+  const onlineIdsRef = useRef<string[]>(onlineIds);
+  onlineIdsRef.current = onlineIds;
+  const [lastSeenByUser, setLastSeenByUser] = useState<Record<string, number>>({});
   const [lastMessages, setLastMessages] = useState<Record<string, ChatMessage>>({});
+  const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [pendingPhoneRequest, setPendingPhoneRequest] = useState(false);
   const [adminPendingCount, setAdminPendingCount] = useState(0);
@@ -128,6 +133,10 @@ export function ChatWorkspace({
   const [typingByRoom, setTypingByRoom] = useState<Record<string, string>>({});
 
   const [workspaceMode, setWorkspaceMode] = useState<'chat' | 'roscroll'>('chat');
+  const workspaceModeRef = useRef(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
+  const activeRoomKeyRef = useRef<string | null>(null);
+  const seenRealtimeMsgIdsRef = useRef<Set<string>>(new Set());
   const [roscrollRefreshTrigger, setRoscrollRefreshTrigger] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -309,6 +318,21 @@ export function ChatWorkspace({
     if (activeTarget?.kind === 'group') return `group:${activeTarget.groupId}`;
     return null;
   }, [activeTarget, me.id]);
+  activeRoomKeyRef.current = activeRoomKey;
+
+  const markRoomAsRead = useCallback((roomKey: string) => {
+    if (!roomKey) return;
+    setUnreadByRoom((prev) => {
+      if (!prev[roomKey]) return prev;
+      const next = { ...prev };
+      delete next[roomKey];
+      return next;
+    });
+    apiFetch<{ ok: boolean }>('/api/chat/read', {
+      method: 'POST',
+      body: JSON.stringify({ roomKey, readAt: Date.now() }),
+    }).catch(() => {});
+  }, []);
 
   const showToast = useCallback((title: string, body: string) => {
     setToast({ title, body });
@@ -457,7 +481,9 @@ export function ChatWorkspace({
         users: PublicUser[];
         groups: GroupChat[];
         lastMessages: Record<string, ChatMessage>;
+        unreadByRoom?: Record<string, number>;
         onlineUserIds: string[];
+        lastSeenByUser?: Record<string, number>;
         notifications: AppNotification[];
         pendingPhoneRequest: boolean;
         adminPendingRequestsCount: number;
@@ -468,7 +494,17 @@ export function ChatWorkspace({
       setUsers(data.users);
       setGroups(data.groups);
       setLastMessages(data.lastMessages);
+      setUnreadByRoom(data.unreadByRoom || {});
       setOnlineIds(data.onlineUserIds);
+      setLastSeenByUser((prev) => {
+        const next: Record<string, number> = { ...prev, ...(data.lastSeenByUser || {}) };
+        for (const u of data.users) {
+          if (typeof u.lastSeenAt === 'number' && Number.isFinite(u.lastSeenAt)) {
+            next[u.id] = Math.max(next[u.id] || 0, u.lastSeenAt);
+          }
+        }
+        return next;
+      });
       setNotifications(data.notifications);
       setPendingPhoneRequest(data.pendingPhoneRequest);
       setAdminPendingCount(data.adminPendingRequestsCount);
@@ -531,6 +567,61 @@ export function ChatWorkspace({
     }
   }, [loadBootstrap, showToast]);
 
+  // Keep user's active-on-site status & last seen timestamp fresh on activity, visibility, and exit
+  useEffect(() => {
+    const pingHeartbeat = (isForeground: boolean, useKeepalive = false) => {
+      const body = JSON.stringify({ foreground: isForeground });
+      if (useKeepalive) {
+        fetch('/api/presence/heartbeat', {
+          method: 'POST',
+          credentials: 'include',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'RobloxChat',
+          },
+          body,
+        }).catch(() => {});
+        return;
+      }
+      apiFetch<{ ok: boolean; lastSeenAt?: number }>('/api/presence/heartbeat', {
+        method: 'POST',
+        body,
+      }).catch(() => {});
+    };
+
+    pingHeartbeat(document.visibilityState === 'visible', false);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        pingHeartbeat(true, false);
+      }
+    }, 50000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pingHeartbeat(true, false);
+        if (workspaceModeRef.current === 'chat' && activeRoomKeyRef.current) {
+          clearRoomNotifications(activeRoomKeyRef.current);
+          markRoomAsRead(activeRoomKeyRef.current);
+        }
+      } else {
+        pingHeartbeat(false, true);
+      }
+    };
+    const onPageHide = () => pingHeartbeat(false, true);
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+    };
+  }, [markRoomAsRead]);
+
   // Open target chat room or call screen immediately when user taps a phone push notification
   useEffect(() => {
     const checkPendingNav = () => {
@@ -580,12 +671,13 @@ export function ChatWorkspace({
     };
   }, [openFromPushNav]);
 
-  // Fetch messages when activeRoomKey changes & clear tray notifications for opened room
+  // Fetch messages when activeRoomKey changes & clear tray notifications + unread count for opened room
   useEffect(() => {
     setReplyingTo(null);
     if (!activeRoomKey) return;
-    if (document.visibilityState === 'visible') {
+    if (workspaceMode === 'chat' && document.visibilityState === 'visible') {
       clearRoomNotifications(activeRoomKey);
+      markRoomAsRead(activeRoomKey);
     }
     let active = true;
     apiFetch<{ messages: ChatMessage[] }>(
@@ -600,7 +692,7 @@ export function ChatWorkspace({
     return () => {
       active = false;
     };
-  }, [activeRoomKey]);
+  }, [activeRoomKey, workspaceMode, markRoomAsRead]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -922,8 +1014,25 @@ export function ChatWorkspace({
 
       if (data.type === 'presence:sync') {
         setOnlineIds(data.onlineUserIds || []);
+        if (data.lastSeenByUser && typeof data.lastSeenByUser === 'object') {
+          setLastSeenByUser((prev) => ({ ...prev, ...data.lastSeenByUser }));
+        }
+      } else if (data.type === 'presence:last-seen') {
+        if (typeof data.userId === 'string' && typeof data.lastSeenAt === 'number') {
+          setLastSeenByUser((prev) => ({ ...prev, [data.userId]: data.lastSeenAt }));
+        }
       } else if (data.type === 'directory:users') {
-        setUsers(data.users || []);
+        const nextUsers: PublicUser[] = data.users || [];
+        setUsers(nextUsers);
+        setLastSeenByUser((prev) => {
+          const next = { ...prev };
+          for (const u of nextUsers) {
+            if (typeof u.lastSeenAt === 'number' && Number.isFinite(u.lastSeenAt)) {
+              next[u.id] = Math.max(next[u.id] || 0, u.lastSeenAt);
+            }
+          }
+          return next;
+        });
       } else if (data.type === 'group:upsert') {
         const grp: GroupChat = data.group;
         setGroups((prev) => {
@@ -937,12 +1046,34 @@ export function ChatWorkspace({
         );
       } else if (data.type === 'chat:message') {
         const msg: ChatMessage = data.message;
+        const isFirstDelivery = !seenRealtimeMsgIdsRef.current.has(msg.id);
+        if (isFirstDelivery) {
+          seenRealtimeMsgIdsRef.current.add(msg.id);
+          if (seenRealtimeMsgIdsRef.current.size > 500) {
+            const firstKey = seenRealtimeMsgIdsRef.current.values().next().value;
+            if (firstKey) seenRealtimeMsgIdsRef.current.delete(firstKey);
+          }
+        }
         setLastMessages((prev) => ({ ...prev, [msg.roomKey]: msg }));
         setMessagesByRoom((prev) => {
           const existing = prev[msg.roomKey] || [];
           if (existing.some((m) => m.id === msg.id)) return prev;
           return { ...prev, [msg.roomKey]: [...existing, msg] };
         });
+        if (isFirstDelivery && msg.senderId !== meRef.current.id) {
+          const isViewingRoom =
+            workspaceModeRef.current === 'chat' &&
+            activeRoomKeyRef.current === msg.roomKey &&
+            document.visibilityState === 'visible';
+          if (isViewingRoom) {
+            markRoomAsRead(msg.roomKey);
+          } else {
+            setUnreadByRoom((prev) => ({
+              ...prev,
+              [msg.roomKey]: (prev[msg.roomKey] || 0) + 1,
+            }));
+          }
+        }
       } else if (data.type === 'chat:message-deleted') {
         const { roomKey, messageId, nextLastMessage } = data as {
           roomKey: string;
@@ -980,6 +1111,10 @@ export function ChatWorkspace({
       } else if (data.type === 'me:updated') {
         setMe(data.user);
         onMeChangeRef.current(data.user);
+        if (data.notification) {
+          setNotifications((prev) => [data.notification, ...prev]);
+          showToast(data.notification.title, data.notification.body);
+        }
       } else if (data.type === 'admin:phone-request') {
         setAdminPendingCount((c) => c + 1);
         if (data.notification) {
@@ -1687,6 +1822,18 @@ export function ChatWorkspace({
               }
             }
 
+            const prevOnline = onlineIdsRef.current;
+            const wentOffline = prevOnline.filter((uid) => !onlineSet.has(uid));
+            if (wentOffline.length > 0) {
+              const nowTs = Date.now();
+              setLastSeenByUser((prev) => {
+                const next = { ...prev };
+                for (const uid of wentOffline) {
+                  next[uid] = nowTs;
+                }
+                return next;
+              });
+            }
             setOnlineIds(Array.from(onlineSet));
             const nextVoiceRooms: Record<string, string[]> = {};
             const nextVideoRooms: Record<string, string[]> = {};
@@ -2865,14 +3012,21 @@ export function ChatWorkspace({
                       >
                         <Avatar src={g.avatarUrl} name={g.name} size="md" />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="truncate text-xs font-bold">{g.name}</span>
-                            {voiceUsers.length > 0 && (
-                              <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-500">
-                                <Volume2 className="h-3 w-3" />
-                                {voiceUsers.length}
-                              </span>
-                            )}
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {voiceUsers.length > 0 && (
+                                <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-500">
+                                  <Volume2 className="h-3 w-3" />
+                                  {voiceUsers.length}
+                                </span>
+                              )}
+                              {(unreadByRoom[`group:${g.id}`] || 0) > 0 && (
+                                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white shadow-sm font-mono-num">
+                                  {unreadByRoom[`group:${g.id}`]}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                             {last
@@ -2912,6 +3066,8 @@ export function ChatWorkspace({
                     const isOnline = onlineIds.includes(u.id);
                     const rKey = makeDmRoomKey(me.id, u.id);
                     const last = lastMessages[rKey];
+                    const unreadCount = unreadByRoom[rKey] || 0;
+                    const lastSeenTs = lastSeenByUser[u.id] ?? u.lastSeenAt ?? null;
                     return (
                       <button
                         key={u.id}
@@ -2933,8 +3089,8 @@ export function ChatWorkspace({
                           online={isOnline}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="flex items-center gap-1 truncate text-xs font-bold">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 items-center gap-1 truncate text-xs font-bold">
                               <span className="truncate">{u.username}</span>
                               <VerifiedBadges
                                 badges={u.badges}
@@ -2944,11 +3100,18 @@ export function ChatWorkspace({
                                 plusTier={u.plusTier}
                               />
                             </span>
-                            {last && (
-                              <span className="text-[10px] text-slate-400 font-mono-num">
-                                {formatTime(last.createdAt)}
-                              </span>
-                            )}
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {last && (
+                                <span className="text-[10px] text-slate-400 font-mono-num">
+                                  {formatTime(last.createdAt)}
+                                </span>
+                              )}
+                              {unreadCount > 0 && (
+                                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white shadow-sm font-mono-num">
+                                  {unreadCount}
+                                </span>
+                              )}
+                            </div>
                           </div>
                           <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                             {last
@@ -2961,8 +3124,19 @@ export function ChatWorkspace({
                                     : 'Səsli mesaj'
                               : isOnline
                                 ? 'Onlayn'
-                                : 'Oflayn'}
+                                : formatLastSeen(lastSeenTs)}
                           </div>
+                          {last && (
+                            <div
+                              className={`truncate text-[10px] ${
+                                isOnline
+                                  ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
+                              {isOnline ? 'Onlayn' : formatLastSeen(lastSeenTs)}
+                            </div>
+                          )}
                         </div>
                       </button>
                     );
@@ -3065,7 +3239,9 @@ export function ChatWorkspace({
                             ? `${typingByRoom[activeRoomKey]} yazır...`
                             : onlineIds.includes(activeDmUser.id)
                               ? 'Onlayn · Canlı söhbət'
-                              : 'Oflayn'}
+                              : formatLastSeen(
+                                  lastSeenByUser[activeDmUser.id] ?? activeDmUser.lastSeenAt,
+                                )}
                         </p>
                       </div>
                     </div>

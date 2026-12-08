@@ -279,7 +279,12 @@ async function startServer() {
       const userId = user.id;
       if (!userSockets.has(userId)) userSockets.set(userId, new Set());
       userSockets.get(userId)!.add(ws);
-      wsBroadcastAll({ type: 'presence:sync', onlineUserIds: Array.from(userSockets.keys()) });
+      const lastSeenOnConnect = await store.updateUserLastSeen(userId, Date.now()).catch(() => ({}));
+      wsBroadcastAll({
+        type: 'presence:sync',
+        onlineUserIds: Array.from(userSockets.keys()),
+        lastSeenByUser: lastSeenOnConnect,
+      });
 
       const voiceState: Record<string, string[]> = {};
       const voiceVideoState: Record<string, string[]> = {};
@@ -468,9 +473,13 @@ async function startServer() {
                   if (members.size === 0) groupVoiceRooms.delete(gId);
                 }
               }
+              const lastSeenOnDisconnect = await store
+                .updateUserLastSeen(userId, Date.now())
+                .catch(() => ({}));
               wsBroadcastAll({
                 type: 'presence:sync',
                 onlineUserIds: Array.from(userSockets.keys()),
+                lastSeenByUser: lastSeenOnDisconnect,
               });
             }, 8000);
           }
