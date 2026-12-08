@@ -37,13 +37,20 @@ import {
   LockedMsgTheme,
   MSG_THEME_CATALOG,
   PhoneRequestRecord,
+  PlusPlan,
   PlusRequestRecord,
   RoScrollPost,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
-import { PlusBadge, resolveAccountBadges, VerifiedBadge, VerifiedBadges } from './VerifiedBadge';
+import {
+  PlusBadge,
+  resolveAccountBadges,
+  UltraPlusBadge,
+  VerifiedBadge,
+  VerifiedBadges,
+} from './VerifiedBadge';
 
 interface AdminModalProps {
   me: UserMe;
@@ -257,18 +264,23 @@ export function AdminModal({
     }
   }
 
-  async function toggleUserPlus(u: AdminUserRecord, nextActive: boolean) {
+  async function toggleUserPlus(
+    u: AdminUserRecord,
+    nextActive: boolean,
+    tier: PlusPlan = 'plus',
+  ) {
     try {
       await apiFetch(`/api/admin/users/${u.id}/plus`, {
         method: 'POST',
-        body: JSON.stringify({ active: nextActive, months: 1 }),
+        body: JSON.stringify({ active: nextActive, tier, months: 1 }),
       });
       await loadOverview();
       onDataChanged();
+      const label = tier === 'ultraplus' ? 'UltraPlus' : 'HiChat Plus';
       flashStatus(
         nextActive
-          ? `${u.username} üçün HiChat Plus (1 ay) aktiv edildi!`
-          : `${u.username} üçün HiChat Plus ləğv edildi.`,
+          ? `${u.username} üçün ${label} (1 ay) aktiv edildi!`
+          : `${u.username} üçün Plus/UltraPlus ləğv edildi.`,
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Plus statusu dəyişdirilmədi');
@@ -787,6 +799,7 @@ export function AdminModal({
                                         username={u.username}
                                         userId={u.id}
                                         isPlus={u.isPlus}
+                                        plusTier={u.plusTier}
                                       />
                                     </div>
                                     <div className="text-[11px] text-slate-500">
@@ -843,20 +856,51 @@ export function AdminModal({
                               </td>
                               <td className="px-4 py-3">
                                 <div className="flex flex-col items-start gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleUserPlus(u, !u.isPlus)}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-bold transition ${
-                                      u.isPlus
-                                        ? 'border-amber-400/60 bg-gradient-to-r from-amber-500/20 to-violet-500/20 text-amber-700 dark:text-amber-300'
-                                        : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    <PlusBadge sizeClass="h-3.5 w-3.5" />
-                                    <span>{u.isPlus ? 'Plus Aktiv (Ləğv et)' : 'Plus ver (1 ay)'}</span>
-                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        toggleUserPlus(
+                                          u,
+                                          u.plusTier !== 'plus',
+                                          'plus',
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                                        u.plusTier === 'plus'
+                                          ? 'border-amber-400/60 bg-gradient-to-r from-amber-500/20 to-violet-500/20 text-amber-700 dark:text-amber-300'
+                                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      <PlusBadge sizeClass="h-3.5 w-3.5" />
+                                      <span>{u.plusTier === 'plus' ? 'Plus (Ləğv)' : 'Plus'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        toggleUserPlus(
+                                          u,
+                                          u.plusTier !== 'ultraplus',
+                                          'ultraplus',
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                                        u.plusTier === 'ultraplus'
+                                          ? 'border-cyan-400/70 bg-gradient-to-r from-cyan-500/20 to-amber-500/20 text-cyan-700 dark:text-cyan-300'
+                                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-cyan-400/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
+                                      <span>
+                                        {u.plusTier === 'ultraplus'
+                                          ? 'UltraPlus (Ləğv)'
+                                          : 'UltraPlus'}
+                                      </span>
+                                    </button>
+                                  </div>
                                   {u.isPlus && u.plusInfo?.expiresAt && (
                                     <span className="text-[10px] font-mono-num text-slate-400">
+                                      {u.plusTier === 'ultraplus' ? 'UltraPlus' : 'Plus'} ·{' '}
                                       {new Date(u.plusInfo.expiresAt).toLocaleDateString('az-AZ')}
                                     </span>
                                   )}
@@ -1138,6 +1182,7 @@ export function AdminModal({
                                     username={u.username}
                                     userId={u.id}
                                     isPlus={u.isPlus}
+                                    plusTier={u.plusTier}
                                   />
                                 </span>
                               </div>
@@ -1215,71 +1260,100 @@ export function AdminModal({
                   exit={{ opacity: 0, y: -8 }}
                   className="space-y-6"
                 >
-                  {/* HiChat Plus Ödəniş Sorğuları */}
+                  {/* HiChat Plus & UltraPlus Ödəniş Sorğuları */}
                   <div className="space-y-3">
                     <div className="flex items-center gap-2">
-                      <PlusBadge sizeClass="h-4 w-4" />
+                      <UltraPlusBadge sizeClass="h-4 w-4" />
                       <h3 className="font-display text-sm font-bold">
-                        HiChat Plus Ödəniş Sorğuları
+                        HiChat Plus və UltraPlus Ödəniş Sorğuları
                       </h3>
                     </div>
                     {plusRequests.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ HiChat Plus sifarişi yoxdur.
+                        Hələ abunəlik sifarişi yoxdur.
                       </div>
                     ) : (
-                      plusRequests.map((pr) => (
-                        <div
-                          key={pr.id}
-                          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-300/50 bg-amber-50/40 p-4 dark:border-amber-500/30 dark:bg-amber-950/15"
-                        >
-                          <div>
-                            <div className="flex items-center gap-1.5 text-sm font-bold">
-                              <PlusBadge sizeClass="h-4 w-4" />
-                              <span>{pr.username}</span>
-                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                                {pr.priceAzn.toFixed(2)} ₼
-                              </span>
-                            </div>
-                            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                              {pr.monthNumber}-ci ay abunəlik · {new Date(pr.createdAt).toLocaleString('az-AZ')}
-                            </div>
-                            {pr.note && (
-                              <div className="mt-1 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] text-slate-700 dark:bg-slate-900/80 dark:text-slate-200">
-                                Qeyd: {pr.note}
+                      plusRequests.map((pr) => {
+                        const isUltra = pr.plan === 'ultraplus';
+                        return (
+                          <div
+                            key={pr.id}
+                            className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-4 ${
+                              isUltra
+                                ? 'border-cyan-400/50 bg-cyan-50/40 dark:border-cyan-500/35 dark:bg-cyan-950/15'
+                                : 'border-amber-300/50 bg-amber-50/40 dark:border-amber-500/30 dark:bg-amber-950/15'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
+                                {isUltra ? (
+                                  <UltraPlusBadge sizeClass="h-4 w-4" />
+                                ) : (
+                                  <PlusBadge sizeClass="h-4 w-4" />
+                                )}
+                                <span>{pr.username}</span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                                    isUltra
+                                      ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300'
+                                      : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isUltra ? 'UltraPlus' : 'Plus'}
+                                </span>
+                                <span className="rounded bg-slate-900/10 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-800 dark:bg-white/10 dark:text-white">
+                                  {pr.priceAzn.toFixed(2)} ₼
+                                </span>
                               </div>
+                              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                {pr.monthNumber}-ci ay ·{' '}
+                                {pr.paymentMethod === 'm10'
+                                  ? 'm10 (+994 60 579 65 91)'
+                                  : pr.paymentMethod === 'card'
+                                    ? 'Bank kartı (5243 ... 7290)'
+                                    : 'Ödəniş'}{' '}
+                                {pr.last4 ? `· Son 4 rəqəm: ${pr.last4}` : ''} ·{' '}
+                                {new Date(pr.createdAt).toLocaleString('az-AZ')}
+                              </div>
+                              {pr.note && (
+                                <div className="mt-1 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] text-slate-700 dark:bg-slate-900/80 dark:text-slate-200">
+                                  Qeyd: {pr.note}
+                                </div>
+                              )}
+                            </div>
+                            {pr.status === 'pending' ? (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => resolvePlusRequest(pr.id, 'rejected')}
+                                  className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                  Rədd et
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => resolvePlusRequest(pr.id, 'approved')}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  Ödənişi təsdiqlə və aktiv et
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className={`text-xs font-semibold ${
+                                  pr.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
+                                }`}
+                              >
+                                {pr.status === 'approved'
+                                  ? `Təsdiqləndi (${isUltra ? 'UltraPlus' : 'Plus'} aktiv)`
+                                  : 'Rədd edildi'}
+                              </span>
                             )}
                           </div>
-                          {pr.status === 'pending' ? (
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => resolvePlusRequest(pr.id, 'rejected')}
-                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                                Rədd et
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => resolvePlusRequest(pr.id, 'approved')}
-                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                                Ödənişi təsdiqlə və Plus aç
-                              </button>
-                            </div>
-                          ) : (
-                            <span
-                              className={`text-xs font-semibold ${
-                                pr.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
-                              }`}
-                            >
-                              {pr.status === 'approved' ? 'Təsdiqləndi (Plus aktiv)' : 'Rədd edildi'}
-                            </span>
-                          )}
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -1418,6 +1492,7 @@ export function AdminModal({
                                       username={uname}
                                       userId={pid}
                                       isPlus={participant?.isPlus}
+                                      plusTier={participant?.plusTier}
                                     />
                                   </span>
                                   {pid !== me.id && (
@@ -1543,6 +1618,7 @@ export function AdminModal({
                                       <VerifiedBadges
                                         badges={selectedAcc.badges}
                                         isPlus={selectedAcc.isPlus}
+                                        plusTier={selectedAcc.plusTier}
                                       />
                                     </div>
                                     <div className="text-[11px] text-slate-500 dark:text-slate-400">

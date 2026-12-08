@@ -5,6 +5,7 @@ import {
   BellRing,
   Camera,
   Check,
+  Copy,
   CreditCard,
   Crown,
   Download,
@@ -20,6 +21,7 @@ import {
   Sparkles,
   Sun,
   User,
+  Wallet,
   X,
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
@@ -38,13 +40,25 @@ import {
   BADGE_CATALOG,
   MSG_THEME_CATALOG,
   MsgTheme,
+  PlusPaymentMethod,
+  PlusPlan,
   PlusRequestRecord,
+  PlusTier,
   ThemeMode,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
-import { PlusBadge, resolveAccountBadges, VerifiedBadge, VerifiedBadges } from './VerifiedBadge';
+import {
+  PlusBadge,
+  resolveAccountBadges,
+  UltraPlusBadge,
+  VerifiedBadge,
+  VerifiedBadges,
+} from './VerifiedBadge';
+
+const M10_TARGET_NUMBER = '+994 (60) 579-65-91';
+const BANK_CARD_TARGET_NUMBER = '5243 7544 5171 7290';
 
 interface ProfileModalProps {
   me: UserMe;
@@ -93,32 +107,44 @@ export function ProfileModal({
   const [plusStatus, setPlusStatus] = useState<{
     stripeConfigured: boolean;
     active: boolean;
+    tier: PlusTier;
     expiresAt: number | null;
     monthsPurchased: number;
+    ultraMonthsPurchased: number;
     introMonthsRemaining: number;
     nextPriceAzn: number;
     isIntroPrice: boolean;
+    ultraIntroMonthsRemaining: number;
+    ultraNextPriceAzn: number;
+    ultraIsIntroPrice: boolean;
     pendingRequest: PlusRequestRecord | null;
   } | null>(null);
   const [plusBusy, setPlusBusy] = useState(false);
-  const [plusNote, setPlusNote] = useState('');
-  const [showManualPlusForm, setShowManualPlusForm] = useState(false);
+  const [checkoutPlan, setCheckoutPlan] = useState<PlusPlan | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PlusPaymentMethod | null>(null);
+  const [senderLast4, setSenderLast4] = useState('');
+  const [copiedRequisite, setCopiedRequisite] = useState<'m10' | 'card' | null>(null);
   const [unlockingThemeId, setUnlockingThemeId] = useState<string | null>(null);
 
   useEffect(() => {
     apiFetch<{
       stripeConfigured: boolean;
       active: boolean;
+      tier: PlusTier;
       expiresAt: number | null;
       monthsPurchased: number;
+      ultraMonthsPurchased: number;
       introMonthsRemaining: number;
       nextPriceAzn: number;
       isIntroPrice: boolean;
+      ultraIntroMonthsRemaining: number;
+      ultraNextPriceAzn: number;
+      ultraIsIntroPrice: boolean;
       pendingRequest: PlusRequestRecord | null;
     }>('/api/plus/status')
       .then((res) => setPlusStatus(res))
       .catch(() => {});
-  }, [me.isPlus, me.plusInfo?.monthsPurchased]);
+  }, [me.isPlus, me.plusTier, me.plusInfo?.monthsPurchased, me.plusInfo?.ultraMonthsPurchased]);
 
   async function handleEnablePhonePush() {
     setEnablingPush(true);
@@ -211,43 +237,59 @@ export function ProfileModal({
     }
   }
 
-  async function handleStartPlusPurchase() {
-    setPlusBusy(true);
+  function handleStartPlanPurchase(plan: PlusPlan) {
     setError('');
     setSuccess('');
+    setCheckoutPlan(plan);
+    setPaymentMethod(null);
+    setSenderLast4('');
+    setCopiedRequisite(null);
+  }
+
+  async function handleCopyRequisite(kind: 'm10' | 'card', text: string) {
     try {
-      const res = await apiFetch<{
-        mode: 'stripe' | 'manual';
-        checkoutUrl?: string;
-        priceAzn?: number;
-      }>('/api/plus/checkout', { method: 'POST' });
-      if (res.mode === 'stripe' && res.checkoutUrl) {
-        window.location.assign(res.checkoutUrl);
-        return;
-      }
-      setShowManualPlusForm(true);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Ödəniş başlatıla bilmədi');
-    } finally {
-      setPlusBusy(false);
+      await navigator.clipboard.writeText(text);
+      setCopiedRequisite(kind);
+      window.setTimeout(() => setCopiedRequisite((prev) => (prev === kind ? null : prev)), 1800);
+    } catch {
+      // ignore
     }
   }
 
   async function handleSubmitManualPlusRequest() {
+    if (!checkoutPlan) return;
+    if (!paymentMethod) {
+      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      return;
+    }
+    if (!/^\d{4}$/.test(senderLast4)) {
+      setError(
+        paymentMethod === 'm10'
+          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
+          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+      );
+      return;
+    }
     setPlusBusy(true);
     setError('');
     setSuccess('');
     try {
       const res = await apiFetch<{ ok: boolean; request: PlusRequestRecord }>('/api/plus/request', {
         method: 'POST',
-        body: JSON.stringify({ note: plusNote }),
+        body: JSON.stringify({
+          plan: checkoutPlan,
+          paymentMethod,
+          last4: senderLast4,
+        }),
       });
       setPlusStatus((prev) =>
         prev ? { ...prev, pendingRequest: res.request } : prev,
       );
-      setShowManualPlusForm(false);
-      setPlusNote('');
-      setSuccess('HiChat Plus sifarişiniz admin təsdiqinə göndərildi!');
+      const planLabel = checkoutPlan === 'ultraplus' ? 'UltraPlus' : 'Plus';
+      setCheckoutPlan(null);
+      setPaymentMethod(null);
+      setSenderLast4('');
+      setSuccess(`Sifarişiniz qeydə alındı! Yoxlamadan sonra ${planLabel} aktivləşdiriləcək.`);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
     } finally {
@@ -256,8 +298,9 @@ export function ProfileModal({
   }
 
   async function handleUnlockPlusTheme(themeId: MsgTheme) {
-    if (!me.isPlus) {
-      setError('Bu mesaj rəngini almaq üçün əvvəlcə yuxarıdan HiChat Plus abunəliyi alın.');
+    const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
+    if (myTier === 'none') {
+      setError('Bu mesaj rəngini açmaq üçün HiChat Plus və ya UltraPlus əldə edin.');
       plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
@@ -271,7 +314,7 @@ export function ProfileModal({
       });
       onUpdated(res.user);
       setActiveMsgTheme(res.user.activeMsgTheme);
-      setSuccess('Plus özəl mesaj rəngi açıldı və aktivləşdirildi!');
+      setSuccess('Mesaj rəngi açıldı və aktivləşdirildi!');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Rəng açıla bilmədi');
     } finally {
@@ -316,6 +359,7 @@ export function ProfileModal({
                   username={me.username}
                   userId={me.id}
                   isPlus={me.isPlus}
+                  plusTier={me.plusTier}
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -588,149 +632,344 @@ export function ProfileModal({
             </div>
           </div>
 
-          {/* HiChat Plus Subscription Storefront */}
-          <div
-            id="hichat-plus-card"
-            ref={plusSectionRef}
-            className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800"
-          >
-            <div className="relative overflow-hidden rounded-2xl border border-amber-400/40 bg-gradient-to-br from-amber-500/12 via-pink-500/10 to-violet-600/15 p-4 dark:border-amber-400/35">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <PlusBadge sizeClass="h-8 w-8" />
-                  <div>
-                    <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
-                      <span>HiChat Plus</span>
-                      {me.isPlus && (
-                        <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                          Aktivdir
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                      Adının qarşısında Plus işarəsi + 2 özəl canlı mesaj rəngi
-                    </p>
-                  </div>
+          {/* HiChat Plus & UltraPlus Subscription Storefront */}
+          {(() => {
+            const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
+            const plusNextPrice =
+              plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? 0.99;
+            const plusIsIntro =
+              plusStatus?.isIntroPrice ?? me.plusInfo?.isIntroPrice ?? true;
+            const plusIntroLeft =
+              plusStatus?.introMonthsRemaining ??
+              me.plusInfo?.introMonthsRemaining ??
+              3;
+
+            const ultraNextPrice =
+              plusStatus?.ultraNextPriceAzn ?? me.plusInfo?.ultraNextPriceAzn ?? 4.99;
+            const ultraIsIntro =
+              plusStatus?.ultraIsIntroPrice ?? me.plusInfo?.ultraIsIntroPrice ?? true;
+            const ultraIntroLeft =
+              plusStatus?.ultraIntroMonthsRemaining ??
+              me.plusInfo?.ultraIntroMonthsRemaining ??
+              3;
+
+            const selectedPrice =
+              checkoutPlan === 'ultraplus' ? ultraNextPrice : plusNextPrice;
+            const selectedPlanLabel =
+              checkoutPlan === 'ultraplus' ? 'UltraPlus' : 'Plus';
+
+            return (
+              <div
+                id="hichat-plus-card"
+                ref={plusSectionRef}
+                className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    HiChat Plus və UltraPlus Abunəlikləri
+                  </span>
+                  {myTier !== 'none' && (plusStatus?.expiresAt || me.plusInfo?.expiresAt) && (
+                    <span className="font-mono-num text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
+                      Bitmə tarixi:{' '}
+                      {new Date(
+                        (plusStatus?.expiresAt || me.plusInfo?.expiresAt) as number,
+                      ).toLocaleDateString('az-AZ')}
+                    </span>
+                  )}
                 </div>
 
-                <div className="text-right">
-                  {(() => {
-                    const nextPrice =
-                      plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? 0.99;
-                    const isIntro =
-                      plusStatus?.isIntroPrice ?? me.plusInfo?.isIntroPrice ?? true;
-                    const introLeft =
-                      plusStatus?.introMonthsRemaining ??
-                      me.plusInfo?.introMonthsRemaining ??
-                      3;
-                    return (
-                      <div>
-                        <div className="font-mono-num text-base font-extrabold text-amber-600 dark:text-amber-300">
-                          {nextPrice.toFixed(2)} ₼{' '}
-                          <span className="text-[11px] font-semibold opacity-80">/ ay</span>
+                {/* Two Plan Cards: Plus & UltraPlus */}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {/* Standard Plus */}
+                  <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-amber-400/45 bg-gradient-to-br from-amber-500/12 via-pink-500/10 to-violet-600/15 p-3.5 dark:border-amber-400/35">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <PlusBadge sizeClass="h-7 w-7" />
+                          <div>
+                            <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
+                              <span>HiChat Plus</span>
+                              {myTier === 'plus' && (
+                                <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                                  Aktivdir
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {plusIsIntro
+                                ? `İlk 3 ay 0.99 ₼ (${plusIntroLeft} ay qalıb)`
+                                : 'Sonrakı aylar: 2.99 ₼ / ay'}
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {isIntro
-                            ? `İlk 3 ay 0.99 ₼ (${introLeft} endirimli ay qalıb)`
-                            : 'Standart qiymət: 2.99 ₼ / ay'}
+                        <div className="text-right font-mono-num text-sm font-extrabold text-amber-600 dark:text-amber-300">
+                          {plusNextPrice.toFixed(2)} ₼
+                          <span className="text-[10px] font-semibold opacity-80">/ay</span>
                         </div>
                       </div>
-                    );
-                  })()}
-                </div>
-              </div>
 
-              <div className="mt-3 grid gap-2 sm:grid-cols-2 text-[11px]">
-                <div className="flex items-center gap-2 rounded-xl bg-white/75 px-3 py-2 text-slate-800 dark:bg-slate-900/75 dark:text-slate-200">
-                  <PlusBadge sizeClass="h-4 w-4" />
-                  <span>Hesab adının qarşısında Plus nişanı</span>
-                </div>
-                <div className="flex items-center gap-2 rounded-xl bg-white/75 px-3 py-2 text-slate-800 dark:bg-slate-900/75 dark:text-slate-200">
-                  <Crown className="h-4 w-4 shrink-0 text-amber-500" />
-                  <span>2 özəl Plus mesaj rəngi (Zümrüd &amp; Qürub)</span>
-                </div>
-              </div>
+                      <ul className="mt-2.5 space-y-1 text-[11px] text-slate-700 dark:text-slate-200">
+                        <li className="flex items-center gap-1.5">
+                          <PlusBadge sizeClass="h-3.5 w-3.5" />
+                          <span>Adın qarşısında Plus işarəsi</span>
+                        </li>
+                        <li className="flex items-center gap-1.5">
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          <span>2 özəl Plus mesaj rəngi (Zümrüd &amp; Qürub)</span>
+                        </li>
+                      </ul>
+                    </div>
 
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                <span>
-                  Qiymət siyasəti: <strong>İlk 3 ay 0.99 ₼</strong>, sonrakı aylar{' '}
-                  <strong>2.99 ₼</strong>
-                </span>
-                {me.isPlus && (plusStatus?.expiresAt || me.plusInfo?.expiresAt) && (
-                  <span className="font-mono-num font-semibold text-emerald-600 dark:text-emerald-300">
-                    Bitmə tarixi:{' '}
-                    {new Date(
-                      (plusStatus?.expiresAt || me.plusInfo?.expiresAt) as number,
-                    ).toLocaleDateString('az-AZ')}
-                  </span>
+                    {!plusStatus?.pendingRequest && (
+                      <button
+                        type="button"
+                        disabled={plusBusy}
+                        onClick={() => handleStartPlanPurchase('plus')}
+                        className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 via-pink-500 to-violet-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                        {myTier === 'plus'
+                          ? `Plus uzat (${plusNextPrice.toFixed(2)} ₼)`
+                          : `HiChat Plus al (${plusNextPrice.toFixed(2)} ₼)`}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* UltraPlus */}
+                  <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl border border-cyan-400/55 bg-gradient-to-br from-cyan-500/15 via-indigo-500/15 to-amber-400/15 p-3.5 dark:border-cyan-400/40">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <UltraPlusBadge sizeClass="h-7 w-7" />
+                          <div>
+                            <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
+                              <span>UltraPlus</span>
+                              {myTier === 'ultraplus' && (
+                                <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                                  Aktivdir
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {ultraIsIntro
+                                ? `İlk 3 ay 4.99 ₼ (${ultraIntroLeft} ay qalıb)`
+                                : 'Sonrakı aylar: 9.99 ₼ / ay'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right font-mono-num text-sm font-extrabold text-cyan-600 dark:text-cyan-300">
+                          {ultraNextPrice.toFixed(2)} ₼
+                          <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                        </div>
+                      </div>
+
+                      <ul className="mt-2.5 space-y-1 text-[11px] text-slate-700 dark:text-slate-200">
+                        <li className="flex items-center gap-1.5">
+                          <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
+                          <span>Adın qarşısında parlaq UltraPlus nişanı</span>
+                        </li>
+                        <li className="flex items-center gap-1.5">
+                          <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          <span>
+                            <strong>Bütün mesaj rəngləri</strong> dərhal açılır
+                          </span>
+                        </li>
+                      </ul>
+                    </div>
+
+                    {!plusStatus?.pendingRequest && (
+                      <button
+                        type="button"
+                        disabled={plusBusy}
+                        onClick={() => handleStartPlanPurchase('ultraplus')}
+                        className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-amber-500 px-3 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                      >
+                        <Crown className="h-3.5 w-3.5" />
+                        {myTier === 'ultraplus'
+                          ? `UltraPlus uzat (${ultraNextPrice.toFixed(2)} ₼)`
+                          : `UltraPlus al (${ultraNextPrice.toFixed(2)} ₼)`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Pending Order Status (NO mention of admin) */}
+                {plusStatus?.pendingRequest && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    {plusStatus.pendingRequest.plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} ödəniş sorğunuz (
+                    {plusStatus.pendingRequest.priceAzn.toFixed(2)} ₼
+                    {plusStatus.pendingRequest.paymentMethod
+                      ? ` · ${plusStatus.pendingRequest.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'}`
+                      : ''}
+                    {plusStatus.pendingRequest.last4
+                      ? ` · son 4: ${plusStatus.pendingRequest.last4}`
+                      : ''}
+                    ) qeydə alınıb. Yoxlamadan sonra{' '}
+                    {plusStatus.pendingRequest.plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} aktivləşdiriləcək.
+                  </div>
+                )}
+
+                {/* 2-Step Payment Selector: m10 & Bank kartı */}
+                {checkoutPlan && !plusStatus?.pendingRequest && (
+                  <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 text-xs dark:border-slate-700 dark:bg-slate-900/90">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {selectedPlanLabel} ödəniş üsulunu seçin ({selectedPrice.toFixed(2)} ₼)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutPlan(null);
+                          setPaymentMethod(null);
+                          setSenderLast4('');
+                        }}
+                        className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                      >
+                        Bağla
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('m10');
+                          setSenderLast4('');
+                          setError('');
+                        }}
+                        className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                          paymentMethod === 'm10'
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        <Wallet className="h-4 w-4 text-emerald-500" />
+                        <span>m10</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('card');
+                          setSenderLast4('');
+                          setError('');
+                        }}
+                        className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                          paymentMethod === 'card'
+                            ? 'border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-blue-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        <CreditCard className="h-4 w-4 text-blue-500" />
+                        <span>Bank kartı</span>
+                      </button>
+                    </div>
+
+                    {paymentMethod && (
+                      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
+                        <div>
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Ödənişi bu karta göndərin:
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                            <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
+                              {paymentMethod === 'm10'
+                                ? M10_TARGET_NUMBER
+                                : BANK_CARD_TARGET_NUMBER}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyRequisite(
+                                  paymentMethod,
+                                  paymentMethod === 'm10'
+                                    ? M10_TARGET_NUMBER
+                                    : BANK_CARD_TARGET_NUMBER,
+                                )
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            >
+                              {copiedRequisite === paymentMethod ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                  <span>Kopyalandı</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" />
+                                  <span>Kopyala</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="plus-sender-last4"
+                            className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                          >
+                            {paymentMethod === 'm10'
+                              ? 'Nömrənizin son 4 rəqəmini qeyd edin'
+                              : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                          </label>
+                          <input
+                            id="plus-sender-last4"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            maxLength={4}
+                            value={senderLast4}
+                            onKeyDown={(e) => {
+                              if (e.key === ' ') e.preventDefault();
+                            }}
+                            onChange={(e) =>
+                              setSenderLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
+                            }
+                            placeholder="Yalnız 4 rəqəm (məs: 1234)"
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                          Yoxlamadan sonra {selectedPlanLabel} aktivləşdiriləcək.
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCheckoutPlan(null);
+                              setPaymentMethod(null);
+                              setSenderLast4('');
+                            }}
+                            className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            Ləğv et
+                          </button>
+                          <button
+                            type="button"
+                            disabled={plusBusy || senderLast4.length !== 4}
+                            onClick={handleSubmitManualPlusRequest}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {plusBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {plusStatus?.pendingRequest ? (
-                  <div className="w-full rounded-xl border border-amber-300 bg-amber-50/90 px-3 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
-                    HiChat Plus sifarişiniz ({plusStatus.pendingRequest.priceAzn.toFixed(2)} ₼) admin təsdiqi gözləyir.
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={plusBusy}
-                    onClick={handleStartPlusPurchase}
-                    className="inline-flex flex-1 min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 via-pink-500 to-violet-600 px-4 py-2 text-xs font-extrabold text-white shadow-md transition hover:brightness-110 disabled:opacity-60"
-                  >
-                    <CreditCard className="h-4 w-4" />
-                    {plusBusy
-                      ? 'Hazırlanır...'
-                      : me.isPlus
-                        ? `Plus müddətini uzat (${(plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? 0.99).toFixed(2)} ₼)`
-                        : `HiChat Plus al (${(plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? 0.99).toFixed(2)} ₼)`}
-                  </button>
-                )}
-              </div>
-
-              {showManualPlusForm && !plusStatus?.pendingRequest && (
-                <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-white/90 p-3 text-xs dark:border-slate-700 dark:bg-slate-900/90">
-                  <div className="font-bold text-slate-900 dark:text-white">
-                    Ödəniş və Admin Təsdiqi ({(plusStatus?.nextPriceAzn ?? 0.99).toFixed(2)} ₼)
-                  </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                    Kart və ya m10 ilə ödəniş etdikdən sonra istəyə bağlı qeyd/çek məlumatı yazıb sorğu göndərin — Admin təsdiqlədikdə Plus dərhal açılacaq.
-                  </p>
-                  <input
-                    type="text"
-                    value={plusNote}
-                    onChange={(e) => setPlusNote(e.target.value)}
-                    placeholder="Ödəniş qeydi (məs: m10 köçürmə, son 4 rəqəm)"
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                  />
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowManualPlusForm(false)}
-                      className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      Ləğv et
-                    </button>
-                    <button
-                      type="button"
-                      disabled={plusBusy}
-                      onClick={handleSubmitManualPlusRequest}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      {plusBusy ? 'Göndərilir...' : 'Plus Sifarişi Göndər'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Locked Message Themes */}
           <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Mesaj Temaları (Admin və ya HiChat Plus)
+                Mesaj Temaları (Plus / UltraPlus)
               </span>
               <span className="text-[11px] text-slate-400">
                 Göndərdiyiniz mesajlarda görünür
@@ -758,32 +997,41 @@ export function ProfileModal({
               </button>
 
               {MSG_THEME_CATALOG.map((themeItem) => {
+                const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
                 const isPlusTheme = Boolean(themeItem.requiresPlus);
-                const unlocked = isPlusTheme
-                  ? Boolean(me.isPlus) && me.unlockedThemes.includes(themeItem.id)
-                  : me.unlockedThemes.includes(themeItem.id);
-                const canClaimWithPlus = isPlusTheme && Boolean(me.isPlus) && !unlocked;
+                const unlocked =
+                  myTier === 'ultraplus' ||
+                  (isPlusTheme
+                    ? myTier === 'plus' && me.unlockedThemes.includes(themeItem.id)
+                    : me.unlockedThemes.includes(themeItem.id));
+                const canClaimWithPlus =
+                  (isPlusTheme && myTier === 'plus' && !unlocked) ||
+                  (myTier === 'ultraplus' && !me.unlockedThemes.includes(themeItem.id));
                 const selected = activeMsgTheme === themeItem.id;
                 return (
                   <button
                     key={themeItem.id}
                     type="button"
-                    disabled={!unlocked && !isPlusTheme}
                     onClick={() => {
-                      if (isPlusTheme && !me.isPlus) {
-                        handleUnlockPlusTheme(themeItem.id);
-                        return;
-                      }
                       if (canClaimWithPlus) {
                         handleUnlockPlusTheme(themeItem.id);
                         return;
                       }
-                      if (unlocked) setActiveMsgTheme(themeItem.id);
+                      if (unlocked) {
+                        setActiveMsgTheme(themeItem.id);
+                        return;
+                      }
+                      setError(
+                        isPlusTheme
+                          ? 'Bu rəngi açmaq üçün HiChat Plus və ya UltraPlus əldə edin.'
+                          : 'Bütün mesaj rənglərini açmaq üçün UltraPlus əldə edin.',
+                      );
+                      plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
                     className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all ${
                       !unlocked && !isPlusTheme
-                        ? 'cursor-not-allowed border-slate-200 bg-slate-100/70 opacity-65 dark:border-slate-800 dark:bg-slate-900/60'
-                        : isPlusTheme && !me.isPlus
+                        ? 'border-cyan-300/45 bg-slate-100/70 opacity-85 hover:border-cyan-400 dark:border-cyan-500/25 dark:bg-slate-900/60'
+                        : isPlusTheme && myTier === 'none'
                           ? 'border-amber-300/60 bg-amber-50/40 hover:border-amber-400 dark:border-amber-500/30 dark:bg-amber-950/20'
                           : selected
                             ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
@@ -795,7 +1043,11 @@ export function ProfileModal({
                         {themeItem.id === 'gold' && (
                           <Sparkles className="h-3 w-3 shrink-0 text-amber-500" />
                         )}
-                        {isPlusTheme && <PlusBadge sizeClass="h-3.5 w-3.5" />}
+                        {isPlusTheme ? (
+                          <PlusBadge sizeClass="h-3.5 w-3.5" />
+                        ) : (
+                          !unlocked && <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
+                        )}
                         <span className="truncate">{themeItem.label}</span>
                       </span>
                       {!unlocked ? (
@@ -818,9 +1070,11 @@ export function ProfileModal({
                           ? 'Açılır...'
                           : canClaimWithPlus
                             ? 'Plus ilə aç'
-                            : isPlusTheme && !me.isPlus
+                            : isPlusTheme && myTier === 'none'
                               ? 'Plus tələb edir'
-                              : themeItem.preview}
+                              : !unlocked
+                                ? 'UltraPlus ilə açılır'
+                                : themeItem.preview}
                       </div>
                     )}
                   </button>

@@ -259,16 +259,24 @@ export interface ChatStore {
   markStripeSessionUsed(sessionId: string): Promise<void>;
 }
 
+export type PlusPlan = 'plus' | 'ultraplus';
+export type PlusTier = 'none' | PlusPlan;
+export type PlusPaymentMethod = 'm10' | 'card';
+
 export const PLUS_INTRO_PRICE_AZN = 0.99;
 export const PLUS_REGULAR_PRICE_AZN = 2.99;
+export const ULTRAPLUS_INTRO_PRICE_AZN = 4.99;
+export const ULTRAPLUS_REGULAR_PRICE_AZN = 9.99;
 export const PLUS_INTRO_MONTHS = 3;
 export const PLUS_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface UserPlusRecord {
   active: boolean;
+  tier?: PlusPlan;
   startedAt: number;
   expiresAt: number;
   monthsPurchased: number;
+  ultraMonthsPurchased?: number;
   provider: 'stripe' | 'manual' | 'admin';
   lastPaidAzn: number;
   updatedAt: number;
@@ -278,6 +286,9 @@ export interface PlusRequestRecord {
   id: string;
   userId: string;
   username: string;
+  plan?: PlusPlan;
+  paymentMethod?: PlusPaymentMethod;
+  last4?: string;
   priceAzn: number;
   monthNumber: number;
   note: string;
@@ -290,21 +301,44 @@ export function isUserPlusActive(record?: UserPlusRecord | null, now = Date.now(
   return Boolean(record && record.active && record.expiresAt > now);
 }
 
-export function getNextPlusPriceInfo(record?: UserPlusRecord | null): {
+export function getUserPlusTier(record?: UserPlusRecord | null, now = Date.now()): PlusTier {
+  if (!isUserPlusActive(record, now) || !record) return 'none';
+  return record.tier === 'ultraplus' ? 'ultraplus' : 'plus';
+}
+
+export function getNextPlanPriceInfo(
+  record: UserPlusRecord | null | undefined,
+  plan: PlusPlan = 'plus',
+): {
   priceAzn: number;
   isIntroPrice: boolean;
   introMonthsRemaining: number;
   nextMonthNumber: number;
 } {
-  const used = Math.max(0, Number(record?.monthsPurchased || 0));
+  const used =
+    plan === 'ultraplus'
+      ? Math.max(0, Number(record?.ultraMonthsPurchased || 0))
+      : Math.max(0, Number(record?.monthsPurchased || 0));
   const introMonthsRemaining = Math.max(0, PLUS_INTRO_MONTHS - used);
   const isIntroPrice = introMonthsRemaining > 0;
+  const priceAzn =
+    plan === 'ultraplus'
+      ? isIntroPrice
+        ? ULTRAPLUS_INTRO_PRICE_AZN
+        : ULTRAPLUS_REGULAR_PRICE_AZN
+      : isIntroPrice
+        ? PLUS_INTRO_PRICE_AZN
+        : PLUS_REGULAR_PRICE_AZN;
   return {
-    priceAzn: isIntroPrice ? PLUS_INTRO_PRICE_AZN : PLUS_REGULAR_PRICE_AZN,
+    priceAzn,
     isIntroPrice,
     introMonthsRemaining,
     nextMonthNumber: used + 1,
   };
+}
+
+export function getNextPlusPriceInfo(record?: UserPlusRecord | null) {
+  return getNextPlanPriceInfo(record, 'plus');
 }
 
 export type BadgeType = 'blue' | 'yellow' | 'green';
@@ -422,8 +456,13 @@ export function sanitizeUser(
     unlocked = [];
   }
   const plusRec = plusMap?.[u.id] || null;
-  const isPlus = isUserPlusActive(plusRec);
-  const nextPricing = getNextPlusPriceInfo(plusRec);
+  const plusTier = getUserPlusTier(plusRec);
+  const isPlus = plusTier !== 'none';
+  if (plusTier === 'ultraplus') {
+    unlocked = Array.from(new Set([...unlocked, ...LOCKED_MSG_THEME_IDS]));
+  }
+  const nextPricing = getNextPlanPriceInfo(plusRec, 'plus');
+  const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus');
   return {
     id: u.id,
     username: u.username,
@@ -438,13 +477,19 @@ export function sanitizeUser(
     createdAt: Number(u.created_at),
     badges: resolveUserBadges(u, badgesMap),
     isPlus,
+    plusTier,
     plusInfo: {
       active: isPlus,
+      tier: plusTier,
       expiresAt: isPlus && plusRec ? plusRec.expiresAt : null,
       monthsPurchased: plusRec ? plusRec.monthsPurchased : 0,
+      ultraMonthsPurchased: plusRec?.ultraMonthsPurchased || 0,
       introMonthsRemaining: nextPricing.introMonthsRemaining,
       nextPriceAzn: nextPricing.priceAzn,
       isIntroPrice: nextPricing.isIntroPrice,
+      ultraIntroMonthsRemaining: nextUltraPricing.introMonthsRemaining,
+      ultraNextPriceAzn: nextUltraPricing.priceAzn,
+      ultraIsIntroPrice: nextUltraPricing.isIntroPrice,
     },
   };
 }
@@ -460,7 +505,11 @@ export function getPublicUser(
   } catch {
     unlocked = [];
   }
-  const isPlus = isUserPlusActive(plusMap?.[u.id]);
+  const plusTier = getUserPlusTier(plusMap?.[u.id]);
+  const isPlus = plusTier !== 'none';
+  if (plusTier === 'ultraplus') {
+    unlocked = Array.from(new Set([...unlocked, ...LOCKED_MSG_THEME_IDS]));
+  }
   return {
     id: u.id,
     username: u.username,
@@ -470,6 +519,7 @@ export function getPublicUser(
     unlockedThemes: unlocked,
     badges: resolveUserBadges(u, badgesMap),
     isPlus,
+    plusTier,
   };
 }
 

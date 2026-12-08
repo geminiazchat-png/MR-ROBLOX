@@ -14,8 +14,9 @@ import {
   AllowedMsgTheme,
   ChatStore,
   DbUser,
-  getNextPlusPriceInfo,
+  getNextPlanPriceInfo,
   getPublicUser,
+  getUserPlusTier,
   isUserPlusActive,
   LOCKED_MSG_THEME_IDS,
   makeDmRoomKey,
@@ -24,6 +25,8 @@ import {
   PLUS_INTRO_PRICE_AZN,
   PLUS_ONLY_MSG_THEME_IDS,
   PLUS_REGULAR_PRICE_AZN,
+  PlusPaymentMethod,
+  PlusPlan,
   RealtimeEmitter,
   resolveUserBadges,
   RoScrollAccountRow,
@@ -31,6 +34,8 @@ import {
   RoScrollPostRow,
   sanitizeBadgeList,
   sanitizeUser,
+  ULTRAPLUS_INTRO_PRICE_AZN,
+  ULTRAPLUS_REGULAR_PRICE_AZN,
   UserPlusRecord,
 } from './store.ts';
 import { sendPushToUsers } from './push.ts';
@@ -410,14 +415,19 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       const plusMapBefore = await store.getUserPlusMap();
-      const userHasPlus = isUserPlusActive(plusMapBefore[authUser.id]);
+      const userPlusTier = getUserPlusTier(plusMapBefore[authUser.id]);
+      const userHasPlus = userPlusTier !== 'none';
+      const userHasUltraPlus = userPlusTier === 'ultraplus';
 
       let nextMsgTheme = authUser.active_msg_theme;
       if (
         typeof activeMsgTheme === 'string' &&
         ALL_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)
       ) {
-        if (PLUS_ONLY_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)) {
+        if (userHasUltraPlus && activeMsgTheme !== 'none') {
+          unlocked = Array.from(new Set([...unlocked, ...LOCKED_MSG_THEME_IDS]));
+          nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
+        } else if (PLUS_ONLY_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)) {
           if (!userHasPlus) {
             res
               .status(403)
@@ -716,11 +726,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         unlocked = [];
       }
       const plusMap = await store.getUserPlusMap();
-      const userHasPlus = isUserPlusActive(plusMap[authUser.id]);
+      const userPlusTier = getUserPlusTier(plusMap[authUser.id]);
+      const userHasPlus = userPlusTier !== 'none';
+      const userHasUltraPlus = userPlusTier === 'ultraplus';
       const activeTheme =
         authUser.active_msg_theme !== 'none' &&
-        unlocked.includes(authUser.active_msg_theme) &&
-        (!PLUS_ONLY_MSG_THEME_IDS.includes(authUser.active_msg_theme) || userHasPlus)
+        (userHasUltraPlus ||
+          (unlocked.includes(authUser.active_msg_theme) &&
+            (!PLUS_ONLY_MSG_THEME_IDS.includes(authUser.active_msg_theme) || userHasPlus)))
           ? authUser.active_msg_theme
           : 'none';
 
@@ -1086,6 +1099,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
                 unlockedThemes: [],
                 badges: [],
                 isPlus: false,
+                plusTier: 'none',
               },
           groupId: c.group_id,
           groupName: c.group_id ? groupMap.get(c.group_id)?.name || 'Qrup' : null,
@@ -1612,10 +1626,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (u) return resolveUserBadges(u, badgesMap);
       return badgesMap[chatUserId] || [];
     };
-    const getRoIsPlus = (chatUserId: string | null) => {
-      if (!chatUserId) return false;
-      return isUserPlusActive(plusMap[chatUserId]);
+    const getRoPlusTier = (chatUserId: string | null) => {
+      if (!chatUserId) return 'none' as const;
+      return getUserPlusTier(plusMap[chatUserId]);
     };
+    const getRoIsPlus = (chatUserId: string | null) => getRoPlusTier(chatUserId) !== 'none';
 
     const myRaw = accountsRaw.find((a) => a.chat_user_id === viewerChatUserId) || null;
     const myAccountId = myRaw?.id || null;
@@ -1665,6 +1680,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       createdAt: a.created_at,
       badges: getRoBadges(a.chat_user_id),
       isPlus: getRoIsPlus(a.chat_user_id),
+      plusTier: getRoPlusTier(a.chat_user_id),
     });
 
     const accounts = accountsRaw.map(serializeAccount);
@@ -1679,6 +1695,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         authorChatUserId: author?.chat_user_id || null,
         authorBadges: getRoBadges(author?.chat_user_id || null),
         authorIsPlus: getRoIsPlus(author?.chat_user_id || null),
+        authorPlusTier: getRoPlusTier(author?.chat_user_id || null),
         mediaType: p.media_type,
         mediaUrl: p.media_url,
         caption: p.caption || '',
@@ -2123,6 +2140,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorAvatarUrl: a?.avatar_url || null,
           authorBadges: cu ? resolveUserBadges(cu, badgesMap) : [],
           authorIsPlus: cu ? isUserPlusActive(plusMap[cu.id]) : false,
+          authorPlusTier: cu ? getUserPlusTier(plusMap[cu.id]) : 'none',
           content: c.content,
           createdAt: c.created_at,
         };
@@ -2173,6 +2191,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorAvatarUrl: myAcc.avatar_url,
           authorBadges: resolveUserBadges(authUser, badgesMap),
           authorIsPlus: isUserPlusActive(plusMap[authUser.id]),
+          authorPlusTier: getUserPlusTier(plusMap[authUser.id]),
           content: created.content,
           createdAt: created.created_at,
         },
@@ -2319,23 +2338,32 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     monthsToAdd: number,
     provider: 'stripe' | 'manual' | 'admin',
     paidAzn: number,
+    plan: PlusPlan = 'plus',
   ): Promise<UserPlusRecord> {
     const plusMap = await store.getUserPlusMap();
     const prev = plusMap[userId];
     const now = Date.now();
     const baseStart = prev && isUserPlusActive(prev, now) ? prev.expiresAt : now;
+    const prevTier = getUserPlusTier(prev, now);
+    const effectiveTier: PlusPlan =
+      plan === 'ultraplus' || prevTier === 'ultraplus' ? 'ultraplus' : 'plus';
+    const addCount = Math.max(1, monthsToAdd);
     const nextRec: UserPlusRecord = {
       active: true,
+      tier: effectiveTier,
       startedAt: prev?.startedAt || now,
-      expiresAt: baseStart + Math.max(1, monthsToAdd) * PLUS_DURATION_MS,
-      monthsPurchased: (prev?.monthsPurchased || 0) + Math.max(1, monthsToAdd),
+      expiresAt: baseStart + addCount * PLUS_DURATION_MS,
+      monthsPurchased:
+        (prev?.monthsPurchased || 0) + (plan === 'plus' ? addCount : 0),
+      ultraMonthsPurchased:
+        (prev?.ultraMonthsPurchased || 0) + (plan === 'ultraplus' ? addCount : 0),
       provider,
       lastPaidAzn: paidAzn,
       updatedAt: now,
     };
     await store.setUserPlus(userId, nextRec);
 
-    // Auto-unlock both Plus-exclusive message themes on the account
+    // Auto-unlock Plus themes (or ALL locked themes for UltraPlus)
     const u = await store.getUserById(userId);
     if (u) {
       let unlocked: string[] = [];
@@ -2344,7 +2372,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       } catch {
         unlocked = [];
       }
-      const nextUnlocked = Array.from(new Set([...unlocked, ...PLUS_ONLY_MSG_THEME_IDS]));
+      const themesToGrant =
+        effectiveTier === 'ultraplus' ? LOCKED_MSG_THEME_IDS : PLUS_ONLY_MSG_THEME_IDS;
+      const nextUnlocked = Array.from(new Set([...unlocked, ...themesToGrant]));
       if (nextUnlocked.length !== unlocked.length) {
         await store.updateUser(userId, { unlocked_themes: JSON.stringify(nextUnlocked) });
       }
@@ -2362,21 +2392,30 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getPlusRequests(),
       ]);
       const rec = plusMap[authUser.id] || null;
-      const pricing = getNextPlusPriceInfo(rec);
+      const tier = getUserPlusTier(rec);
+      const pricing = getNextPlanPriceInfo(rec, 'plus');
+      const ultraPricing = getNextPlanPriceInfo(rec, 'ultraplus');
       const pendingReq = plusRequests.find(
         (r) => r.userId === authUser.id && r.status === 'pending',
       );
       res.json({
         stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
-        active: isUserPlusActive(rec),
-        expiresAt: isUserPlusActive(rec) && rec ? rec.expiresAt : null,
+        active: tier !== 'none',
+        tier,
+        expiresAt: tier !== 'none' && rec ? rec.expiresAt : null,
         monthsPurchased: rec?.monthsPurchased || 0,
+        ultraMonthsPurchased: rec?.ultraMonthsPurchased || 0,
         introPriceAzn: PLUS_INTRO_PRICE_AZN,
         regularPriceAzn: PLUS_REGULAR_PRICE_AZN,
+        ultraIntroPriceAzn: ULTRAPLUS_INTRO_PRICE_AZN,
+        ultraRegularPriceAzn: ULTRAPLUS_REGULAR_PRICE_AZN,
         introMonthsTotal: PLUS_INTRO_MONTHS,
         introMonthsRemaining: pricing.introMonthsRemaining,
         nextPriceAzn: pricing.priceAzn,
         isIntroPrice: pricing.isIntroPrice,
+        ultraIntroMonthsRemaining: ultraPricing.introMonthsRemaining,
+        ultraNextPriceAzn: ultraPricing.priceAzn,
+        ultraIsIntroPrice: ultraPricing.isIntroPrice,
         pendingRequest: pendingReq || null,
       });
     }),
@@ -2388,14 +2427,21 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const themeId = typeof req.body?.themeId === 'string' ? req.body.themeId : '';
-      if (!PLUS_ONLY_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
-        res.status(400).json({ error: 'Keçərli Plus mesaj rəngi seçilməyib' });
+      if (!LOCKED_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
+        res.status(400).json({ error: 'Keçərli mesaj rəngi seçilməyib' });
         return;
       }
       const plusMap = await store.getUserPlusMap();
-      if (!isUserPlusActive(plusMap[authUser.id])) {
+      const tier = getUserPlusTier(plusMap[authUser.id]);
+      if (tier === 'none') {
         res.status(403).json({
-          error: 'Bu mesaj rəngini almaq üçün əvvəlcə HiChat Plus abunəliyi alın',
+          error: 'Bu mesaj rəngini almaq üçün əvvəlcə HiChat Plus və ya UltraPlus alın',
+        });
+        return;
+      }
+      if (tier === 'plus' && !PLUS_ONLY_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
+        res.status(403).json({
+          error: 'Bütün mesaj rənglərini açmaq üçün UltraPlus lazımdır',
         });
         return;
       }
@@ -2423,13 +2469,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const plan: PlusPlan = req.body?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
       const plusMap = await store.getUserPlusMap();
-      const pricing = getNextPlusPriceInfo(plusMap[authUser.id]);
+      const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan);
       const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
 
       if (!stripeKey) {
         res.json({
           mode: 'manual',
+          plan,
           priceAzn: pricing.priceAzn,
           isIntroPrice: pricing.isIntroPrice,
           introMonthsRemaining: pricing.introMonthsRemaining,
@@ -2451,9 +2499,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       form.set('line_items[0][price_data][unit_amount]', String(Math.round(pricing.priceAzn * 100)));
       form.set(
         'line_items[0][price_data][product_data][name]',
-        `HiChat Plus — 1 Aylıq (${pricing.isIntroPrice ? 'İlk 3 ay endirimli' : 'Standart'})`,
+        `HiChat ${plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} — 1 Aylıq (${pricing.isIntroPrice ? 'İlk 3 ay endirimli' : 'Standart'})`,
       );
       form.set('metadata[userId]', authUser.id);
+      form.set('metadata[plan]', plan);
       form.set('metadata[priceAzn]', String(pricing.priceAzn));
       form.set('success_url', `${baseOrigin}/?plus_stripe_session={CHECKOUT_SESSION_ID}`);
       form.set('cancel_url', `${baseOrigin}/?plus_cancelled=1`);
@@ -2479,6 +2528,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
       res.json({
         mode: 'stripe',
+        plan,
         checkoutUrl: stripeData.url,
         priceAzn: pricing.priceAzn,
       });
@@ -2524,6 +2574,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         payment_status?: string;
         client_reference_id?: string;
         amount_total?: number;
+        metadata?: { plan?: string };
       };
       if (
         !verifyResp.ok ||
@@ -2536,7 +2587,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       await store.markStripeSessionUsed(sessionId);
       const paidAzn = Number(((sessionObj.amount_total || 99) / 100).toFixed(2));
-      await grantPlusMonthsForUser(authUser.id, 1, 'stripe', paidAzn);
+      const plan: PlusPlan = sessionObj.metadata?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
+      await grantPlusMonthsForUser(authUser.id, 1, 'stripe', paidAzn, plan);
 
       const [freshUser, badgesMap, plusMap] = await Promise.all([
         store.getUserById(authUser.id),
@@ -2560,19 +2612,44 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         (r) => r.userId === authUser.id && r.status === 'pending',
       );
       if (existing) {
-        res.status(409).json({ error: 'Artıq gözləyən HiChat Plus sifarişiniz var' });
+        res.status(409).json({
+          error: 'Artıq yoxlamada olan abunəlik sifarişiniz var. Yoxlamadan sonra aktivləşdiriləcək.',
+        });
+        return;
+      }
+
+      const plan: PlusPlan = req.body?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
+      const paymentMethodRaw = req.body?.paymentMethod;
+      if (paymentMethodRaw !== 'm10' && paymentMethodRaw !== 'card') {
+        res.status(400).json({ error: 'Ödəniş üsulunu seçin (m10 və ya Bank kartı)' });
+        return;
+      }
+      const paymentMethod: PlusPaymentMethod = paymentMethodRaw;
+      const last4Raw = typeof req.body?.last4 === 'string' ? req.body.last4 : '';
+      if (!/^\d{4}$/.test(last4Raw)) {
+        res.status(400).json({
+          error:
+            paymentMethod === 'm10'
+              ? 'Nömrənizin son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)'
+              : 'Göndərən kartın son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)',
+        });
         return;
       }
 
       const plusMap = await store.getUserPlusMap();
-      const pricing = getNextPlusPriceInfo(plusMap[authUser.id]);
+      const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan);
       const note =
-        typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
+        typeof req.body?.note === 'string' && req.body.note.trim()
+          ? req.body.note.trim().slice(0, 140)
+          : `${paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · Son 4 rəqəm: ${last4Raw}`;
       const now = Date.now();
       const reqRecord = {
         id: `plusreq-${crypto.randomUUID()}`,
         userId: authUser.id,
         username: authUser.username,
+        plan,
+        paymentMethod,
+        last4: last4Raw,
         priceAzn: pricing.priceAzn,
         monthNumber: pricing.nextMonthNumber,
         note,
@@ -2583,10 +2660,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       await store.createPlusRequest(reqRecord);
 
       const admins = await store.getAdmins();
+      const planLabel = plan === 'ultraplus' ? 'UltraPlus' : 'Plus';
+      const methodLabel = paymentMethod === 'm10' ? 'm10' : 'Bank kartı';
       for (const adm of admins) {
         const notifId = `notif-${crypto.randomUUID()}`;
-        const title = 'HiChat Plus Ödəniş Sorğusu';
-        const body = `${authUser.username} HiChat Plus (${pricing.priceAzn.toFixed(2)} ₼) almaq üçün sorğu göndərdi.`;
+        const title = `HiChat ${planLabel} Ödəniş Sorğusu`;
+        const body = `${authUser.username} ${planLabel} (${pricing.priceAzn.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) sorğusu göndərdi.`;
         await store.createNotification({
           id: notifId,
           user_id: adm.id,
@@ -2630,17 +2709,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      const plan: PlusPlan = pr.plan === 'ultraplus' ? 'ultraplus' : 'plus';
+      const planLabel = plan === 'ultraplus' ? 'UltraPlus' : 'Plus';
       if (decision === 'approved') {
-        await grantPlusMonthsForUser(pr.userId, 1, 'manual', pr.priceAzn);
+        await grantPlusMonthsForUser(pr.userId, 1, 'manual', pr.priceAzn, plan);
       }
 
       const notifId = `notif-${crypto.randomUUID()}`;
       const title =
-        decision === 'approved' ? 'HiChat Plus Aktiv Edildi!' : 'HiChat Plus Sorğusu Rədd Edildi';
+        decision === 'approved'
+          ? `HiChat ${planLabel} Aktiv Edildi!`
+          : `HiChat ${planLabel} Sorğusu Təsdiqlənmədi`;
       const body =
         decision === 'approved'
-          ? 'Təbriklər! HiChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.'
-          : 'HiChat Plus ödəniş sorğunuz admin tərəfindən rədd edildi.';
+          ? plan === 'ultraplus'
+            ? 'Təbriklər! Yoxlama tamamlandı — HiChat UltraPlus abunəliyiniz və bütün mesaj rəngləri aktiv edildi.'
+            : 'Təbriklər! Yoxlama tamamlandı — HiChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.'
+          : 'Ödəniş yoxlaması təsdiqlənmədi.';
       await store.createNotification({
         id: notifId,
         user_id: pr.userId,
@@ -2689,20 +2774,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       const active = Boolean(req.body?.active);
+      const tier: PlusPlan = req.body?.tier === 'ultraplus' ? 'ultraplus' : 'plus';
       const months = Math.max(1, Math.min(12, Math.floor(Number(req.body?.months || 1))));
       const plusMapBefore = await store.getUserPlusMap();
       const prev = plusMapBefore[targetId];
 
       if (active) {
-        const pricing = getNextPlusPriceInfo(prev);
-        await grantPlusMonthsForUser(targetId, months, 'admin', pricing.priceAzn);
+        const pricing = getNextPlanPriceInfo(prev, tier);
+        await grantPlusMonthsForUser(targetId, months, 'admin', pricing.priceAzn, tier);
       } else {
         const now = Date.now();
         await store.setUserPlus(targetId, {
           active: false,
+          tier: undefined,
           startedAt: prev?.startedAt || now,
           expiresAt: now - 1000,
           monthsPurchased: prev?.monthsPurchased || 0,
+          ultraMonthsPurchased: prev?.ultraMonthsPurchased || 0,
           provider: 'admin',
           lastPaidAzn: prev?.lastPaidAzn || 0,
           updatedAt: now,

@@ -258,6 +258,7 @@ export function ChatWorkspace({
         activeMsgTheme: curMe.activeMsgTheme,
         badges: curMe.badges || [],
         isPlus: Boolean(curMe.isPlus),
+        plusTier: curMe.plusTier ?? (curMe.isPlus ? 'plus' : 'none'),
       };
       supaChannelRef.current
         .send({
@@ -2940,6 +2941,7 @@ export function ChatWorkspace({
                                 username={u.username}
                                 userId={u.id}
                                 isPlus={u.isPlus}
+                                plusTier={u.plusTier}
                               />
                             </span>
                             {last && (
@@ -2986,6 +2988,7 @@ export function ChatWorkspace({
                     username={me.username}
                     userId={me.id}
                     isPlus={me.isPlus}
+                    plusTier={me.plusTier}
                   />
                 </div>
                 <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
@@ -3054,6 +3057,7 @@ export function ChatWorkspace({
                             username={activeDmUser.username}
                             userId={activeDmUser.id}
                             isPlus={activeDmUser.isPlus}
+                            plusTier={activeDmUser.plusTier}
                           />
                         </h2>
                         <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
@@ -3228,6 +3232,7 @@ export function ChatWorkspace({
                             username={uname}
                             userId={pid}
                             isPlus={pu?.isPlus}
+                            plusTier={pu?.plusTier}
                           />
                           {me.role === 'admin' && pid !== me.id && (
                             <div className="ml-1 inline-flex items-center gap-1">
@@ -3715,6 +3720,7 @@ export function ChatWorkspace({
                               username={pu?.username || ''}
                               userId={pid}
                               isPlus={pu?.isPlus}
+                              plusTier={pu?.plusTier}
                             />
                           </div>
 

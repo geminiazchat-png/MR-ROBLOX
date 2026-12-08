@@ -1,4 +1,4 @@
-import { BADGE_CATALOG, BadgeType } from '../types';
+import { BADGE_CATALOG, BadgeType, PlusTier } from '../types';
 
 export function isVerifiedAccount(username?: string | null, userId?: string | null): boolean {
   if (userId === 'user-tofiq-admin') return true;
@@ -100,11 +100,61 @@ export function PlusBadge({
   );
 }
 
+export function UltraPlusBadge({
+  className = '',
+  sizeClass = 'h-4 w-4',
+}: {
+  className?: string;
+  sizeClass?: string;
+}) {
+  return (
+    <span
+      title="HiChat UltraPlus üzvü"
+      aria-label="HiChat UltraPlus üzvü"
+      className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        className={`${sizeClass} drop-shadow-[0_1px_4px_rgba(34,211,238,0.65)]`}
+        fill="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id="hc-ultraplus-grad" x1="1" y1="1" x2="23" y2="23" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#22D3EE" />
+            <stop offset="48%" stopColor="#6366F1" />
+            <stop offset="100%" stopColor="#FACC15" />
+          </linearGradient>
+          <linearGradient id="hc-ultraplus-rim" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FDE047" />
+            <stop offset="50%" stopColor="#FFFFFF" />
+            <stop offset="100%" stopColor="#38BDF8" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M12 1.2L15.1 4.1L19.4 3.7L19.9 7.9L22.8 11.1L20.8 14.9L21.9 19.1L17.8 20.4L14.9 23.2L12 21.4L9.1 23.2L6.2 20.4L2.1 19.1L3.2 14.9L1.2 11.1L4.1 7.9L4.6 3.7L8.9 4.1L12 1.2Z"
+          fill="url(#hc-ultraplus-grad)"
+          stroke="url(#hc-ultraplus-rim)"
+          strokeWidth="1.2"
+        />
+        <path
+          d="M12 7.2v9.6M7.2 12h9.6"
+          stroke="#FFFFFF"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+        <circle cx="17.8" cy="6.2" r="1.3" fill="#FEF08A" />
+      </svg>
+    </span>
+  );
+}
+
 export function VerifiedBadges({
   badges,
   username,
   userId,
   isPlus = false,
+  plusTier,
   className = '',
   sizeClass = 'h-4 w-4',
 }: {
@@ -112,14 +162,20 @@ export function VerifiedBadges({
   username?: string | null;
   userId?: string | null;
   isPlus?: boolean;
+  plusTier?: PlusTier;
   className?: string;
   sizeClass?: string;
 }) {
   const list = resolveAccountBadges(badges, username, userId);
-  if (list.length === 0 && !isPlus) return null;
+  const tier: PlusTier = plusTier ?? (isPlus ? 'plus' : 'none');
+  if (list.length === 0 && tier === 'none') return null;
   return (
     <span className={`inline-flex shrink-0 items-center gap-0.5 align-middle ${className}`}>
-      {isPlus && <PlusBadge sizeClass={sizeClass} />}
+      {tier === 'ultraplus' ? (
+        <UltraPlusBadge sizeClass={sizeClass} />
+      ) : tier === 'plus' ? (
+        <PlusBadge sizeClass={sizeClass} />
+      ) : null}
       {list.map((b) => (
         <VerifiedBadge key={b} badge={b} sizeClass={sizeClass} />
       ))}

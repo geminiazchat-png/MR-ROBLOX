@@ -399,6 +399,7 @@ export function ChatMessageBubble({
               username={sender?.username}
               userId={sender?.id}
               isPlus={sender?.isPlus}
+              plusTier={sender?.plusTier}
             />
           </span>
         )}

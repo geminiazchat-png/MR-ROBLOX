@@ -418,6 +418,7 @@ function RoScrollFeedSlide({
               username={post.authorDisplayName}
               userId={post.authorChatUserId}
               isPlus={post.authorIsPlus}
+              plusTier={post.authorPlusTier}
               sizeClass="h-3.5 w-3.5"
             />
           </button>
@@ -1612,6 +1613,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   username={currentChatUser.username}
                   userId={currentChatUser.id}
                   isPlus={myAccount.isPlus ?? currentChatUser.isPlus}
+                  plusTier={myAccount.plusTier ?? currentChatUser.plusTier}
                 />
               </div>
               <div className="text-xs font-semibold text-rose-400">@{myAccount.handle}</div>
@@ -1973,6 +1975,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                               <VerifiedBadges
                                 badges={c.authorBadges}
                                 isPlus={c.authorIsPlus}
+                                plusTier={c.authorPlusTier}
                                 sizeClass="h-3.5 w-3.5"
                               />
                             </span>
@@ -2051,6 +2054,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <VerifiedBadges
                     badges={viewingAccount.badges}
                     isPlus={viewingAccount.isPlus}
+                    plusTier={viewingAccount.plusTier}
                     sizeClass="h-3.5 w-3.5"
                   />
                 </span>
@@ -2065,6 +2069,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     <VerifiedBadges
                       badges={viewingAccount.badges}
                       isPlus={viewingAccount.isPlus}
+                      plusTier={viewingAccount.plusTier}
                     />
                   </h3>
                   <div className="text-xs font-semibold text-rose-400">@{viewingAccount.handle}</div>

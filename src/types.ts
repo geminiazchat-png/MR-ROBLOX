@@ -142,13 +142,22 @@ export const MSG_THEME_CATALOG: {
   },
 ];
 
+export type PlusPlan = 'plus' | 'ultraplus';
+export type PlusTier = 'none' | PlusPlan;
+export type PlusPaymentMethod = 'm10' | 'card';
+
 export interface UserPlusInfo {
   active: boolean;
+  tier?: PlusTier;
   expiresAt: number | null;
   monthsPurchased: number;
+  ultraMonthsPurchased?: number;
   introMonthsRemaining: number;
   nextPriceAzn: number;
   isIntroPrice: boolean;
+  ultraIntroMonthsRemaining?: number;
+  ultraNextPriceAzn?: number;
+  ultraIsIntroPrice?: boolean;
 }
 
 export interface UserMe {
@@ -165,6 +174,7 @@ export interface UserMe {
   createdAt: number;
   badges?: BadgeType[];
   isPlus?: boolean;
+  plusTier?: PlusTier;
   plusInfo?: UserPlusInfo;
 }
 
@@ -177,6 +187,7 @@ export interface PublicUser {
   unlockedThemes: LockedMsgTheme[];
   badges?: BadgeType[];
   isPlus?: boolean;
+  plusTier?: PlusTier;
 }
 
 export interface AdminUserRecord extends UserMe {
@@ -227,6 +238,9 @@ export interface PlusRequestRecord {
   id: string;
   userId: string;
   username: string;
+  plan?: PlusPlan;
+  paymentMethod?: PlusPaymentMethod;
+  last4?: string;
   priceAzn: number;
   monthNumber: number;
   note: string;
@@ -264,6 +278,7 @@ export interface RoScrollAccount {
   createdAt: number;
   badges?: BadgeType[];
   isPlus?: boolean;
+  plusTier?: PlusTier;
 }
 
 export interface RoScrollPost {
@@ -275,6 +290,7 @@ export interface RoScrollPost {
   authorChatUserId: string | null;
   authorBadges?: BadgeType[];
   authorIsPlus?: boolean;
+  authorPlusTier?: PlusTier;
   mediaType: 'video' | 'image';
   mediaUrl: string;
   caption: string;
@@ -299,6 +315,7 @@ export interface RoScrollComment {
   authorAvatarUrl: string | null;
   authorBadges?: BadgeType[];
   authorIsPlus?: boolean;
+  authorPlusTier?: PlusTier;
   content: string;
   createdAt: number;
 }

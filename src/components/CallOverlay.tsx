@@ -260,6 +260,7 @@ export function CallOverlay({
                     username={call.peer.username}
                     userId={call.peer.id}
                     isPlus={call.peer.isPlus}
+                    plusTier={call.peer.plusTier}
                   />
                 </h2>
 
@@ -323,6 +324,7 @@ export function CallOverlay({
                     username={call.peer.username}
                     userId={call.peer.id}
                     isPlus={call.peer.isPlus}
+                    plusTier={call.peer.plusTier}
                   />
                   <span className="text-white/50">·</span>
                   <span className="font-mono-num text-xs sm:text-sm font-semibold text-emerald-300">
@@ -514,6 +516,7 @@ export function CallOverlay({
                       username={call.peer.username}
                       userId={call.peer.id}
                       isPlus={call.peer.isPlus}
+                      plusTier={call.peer.plusTier}
                     />
                   </div>
                   <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400">
