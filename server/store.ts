@@ -6,7 +6,14 @@ export type AllowedMsgTheme =
   | 'aurora'
   | 'crimson'
   | 'ocean'
-  | 'galaxy';
+  | 'galaxy'
+  | 'emerald_pulse'
+  | 'sunset_velvet';
+
+export const PLUS_ONLY_MSG_THEME_IDS: AllowedMsgTheme[] = [
+  'emerald_pulse',
+  'sunset_velvet',
+];
 
 export const LOCKED_MSG_THEME_IDS: AllowedMsgTheme[] = [
   'rainbow',
@@ -16,6 +23,7 @@ export const LOCKED_MSG_THEME_IDS: AllowedMsgTheme[] = [
   'crimson',
   'ocean',
   'galaxy',
+  ...PLUS_ONLY_MSG_THEME_IDS,
 ];
 
 export const ALL_MSG_THEME_IDS: AllowedMsgTheme[] = ['none', ...LOCKED_MSG_THEME_IDS];
@@ -236,6 +244,67 @@ export interface ChatStore {
   getMessageRepliesMap(): Promise<Record<string, MessageReplyMeta>>;
   saveMessageReply(messageId: string, reply: MessageReplyMeta): Promise<void>;
   deleteMessageReply(messageId: string): Promise<void>;
+
+  // HiChat Plus Membership & Payments
+  getUserPlusMap(): Promise<Record<string, UserPlusRecord>>;
+  setUserPlus(userId: string, record: UserPlusRecord): Promise<void>;
+  getPlusRequests(): Promise<PlusRequestRecord[]>;
+  createPlusRequest(req: PlusRequestRecord): Promise<void>;
+  resolvePlusRequest(
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    resolvedAt: number,
+  ): Promise<PlusRequestRecord | null>;
+  isStripeSessionUsed(sessionId: string): Promise<boolean>;
+  markStripeSessionUsed(sessionId: string): Promise<void>;
+}
+
+export const PLUS_INTRO_PRICE_AZN = 0.99;
+export const PLUS_REGULAR_PRICE_AZN = 2.99;
+export const PLUS_INTRO_MONTHS = 3;
+export const PLUS_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export interface UserPlusRecord {
+  active: boolean;
+  startedAt: number;
+  expiresAt: number;
+  monthsPurchased: number;
+  provider: 'stripe' | 'manual' | 'admin';
+  lastPaidAzn: number;
+  updatedAt: number;
+}
+
+export interface PlusRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  priceAzn: number;
+  monthNumber: number;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export function isUserPlusActive(record?: UserPlusRecord | null, now = Date.now()): boolean {
+  return Boolean(record && record.active && record.expiresAt > now);
+}
+
+export function getNextPlusPriceInfo(record?: UserPlusRecord | null): {
+  priceAzn: number;
+  isIntroPrice: boolean;
+  introMonthsRemaining: number;
+  nextMonthNumber: number;
+} {
+  const used = Math.max(0, Number(record?.monthsPurchased || 0));
+  const introMonthsRemaining = Math.max(0, PLUS_INTRO_MONTHS - used);
+  const isIntroPrice = introMonthsRemaining > 0;
+  return {
+    priceAzn: isIntroPrice ? PLUS_INTRO_PRICE_AZN : PLUS_REGULAR_PRICE_AZN,
+    isIntroPrice,
+    introMonthsRemaining,
+    nextMonthNumber: used + 1,
+  };
 }
 
 export type BadgeType = 'blue' | 'yellow' | 'green';
@@ -341,13 +410,20 @@ export interface RoScrollCommentRow {
   created_at: number;
 }
 
-export function sanitizeUser(u: DbUser, badgesMap?: Record<string, BadgeType[]>) {
+export function sanitizeUser(
+  u: DbUser,
+  badgesMap?: Record<string, BadgeType[]>,
+  plusMap?: Record<string, UserPlusRecord>,
+) {
   let unlocked: string[] = [];
   try {
     unlocked = JSON.parse(u.unlocked_themes || '[]');
   } catch {
     unlocked = [];
   }
+  const plusRec = plusMap?.[u.id] || null;
+  const isPlus = isUserPlusActive(plusRec);
+  const nextPricing = getNextPlusPriceInfo(plusRec);
   return {
     id: u.id,
     username: u.username,
@@ -361,16 +437,30 @@ export function sanitizeUser(u: DbUser, badgesMap?: Record<string, BadgeType[]>)
     canChangePhone: Boolean(u.can_change_phone),
     createdAt: Number(u.created_at),
     badges: resolveUserBadges(u, badgesMap),
+    isPlus,
+    plusInfo: {
+      active: isPlus,
+      expiresAt: isPlus && plusRec ? plusRec.expiresAt : null,
+      monthsPurchased: plusRec ? plusRec.monthsPurchased : 0,
+      introMonthsRemaining: nextPricing.introMonthsRemaining,
+      nextPriceAzn: nextPricing.priceAzn,
+      isIntroPrice: nextPricing.isIntroPrice,
+    },
   };
 }
 
-export function getPublicUser(u: DbUser, badgesMap?: Record<string, BadgeType[]>) {
+export function getPublicUser(
+  u: DbUser,
+  badgesMap?: Record<string, BadgeType[]>,
+  plusMap?: Record<string, UserPlusRecord>,
+) {
   let unlocked: string[] = [];
   try {
     unlocked = JSON.parse(u.unlocked_themes || '[]');
   } catch {
     unlocked = [];
   }
+  const isPlus = isUserPlusActive(plusMap?.[u.id]);
   return {
     id: u.id,
     username: u.username,
@@ -379,6 +469,7 @@ export function getPublicUser(u: DbUser, badgesMap?: Record<string, BadgeType[]>
     activeMsgTheme: u.active_msg_theme,
     unlockedThemes: unlocked,
     badges: resolveUserBadges(u, badgesMap),
+    isPlus,
   };
 }
 

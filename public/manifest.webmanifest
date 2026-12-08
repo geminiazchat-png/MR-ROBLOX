@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "ROBLOX CHAT",
-  "short_name": "ROBLOX CHAT",
-  "description": "Canlı mesajlaşma, səsli və görüntülü zənglər, qrup söhbətləri və RoScroll.",
+  "name": "HiChat",
+  "short_name": "HiChat",
+  "description": "Canlı mesajlaşma, səsli və görüntülü zənglər, qrup söhbətləri və HiScroll.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

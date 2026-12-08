@@ -81,7 +81,7 @@ export default function App() {
   if (booting) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#0B0F17] text-slate-200">
-        <div className="text-sm font-semibold tracking-wide">ROBLOX CHAT yüklənir...</div>
+        <div className="text-sm font-semibold tracking-wide">HiChat yüklənir...</div>
       </div>
     );
   }

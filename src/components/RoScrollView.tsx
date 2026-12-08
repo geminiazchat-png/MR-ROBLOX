@@ -91,18 +91,18 @@ function RoScrollOnboardingTour({
       ? {
           selector: '[data-rs-tour="identity"]',
           title: 'Addım 1 / 3 — Ad və @Takma ad seçin',
-          body: 'RoScroll hesabınız üçün görünən adınızı və boşluqsuz @takma adınızı yazın (məs: tural_pro).',
+          body: 'HiScroll hesabınız üçün görünən adınızı və boşluqsuz @takma adınızı yazın (məs: tural_pro).',
         }
       : step === 2
         ? {
             selector: '[data-rs-tour="security"]',
-            title: 'Addım 2 / 3 — RoScroll şifrəsi və avatar',
-            body: 'Burada ayrıca RoScroll profil şəklinizi seçin və RoScroll üçün şifrə təyin edin (saytdakı şifrənizdən ayrıdır).',
+            title: 'Addım 2 / 3 — HiScroll şifrəsi və avatar',
+            body: 'Burada ayrıca HiScroll profil şəklinizi seçin və HiScroll üçün şifrə təyin edin (saytdakı şifrənizdən ayrıdır).',
           }
         : {
             selector: '[data-rs-tour="submit"]',
             title: 'Addım 3 / 3 — Hesabı yaradın',
-            body: 'Hazırsınız! «RoScroll Hesabı Yarat» düyməsinə basıb videoları izləməyə və paylaşmağa başlayın.',
+            body: 'Hazırsınız! «HiScroll Hesabı Yarat» düyməsinə basıb videoları izləməyə və paylaşmağa başlayın.',
           };
 
   useEffect(() => {
@@ -383,7 +383,7 @@ function RoScrollFeedSlide({
         ) : (
           <img
             src={post.mediaUrl}
-            alt={post.caption || 'RoScroll paylaşımı'}
+            alt={post.caption || 'HiScroll paylaşımı'}
             referrerPolicy="no-referrer"
             className="h-full w-full object-contain bg-black"
           />
@@ -417,6 +417,7 @@ function RoScrollFeedSlide({
               badges={post.authorBadges}
               username={post.authorDisplayName}
               userId={post.authorChatUserId}
+              isPlus={post.authorIsPlus}
               sizeClass="h-3.5 w-3.5"
             />
           </button>
@@ -660,7 +661,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         setTourStep(null);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'RoScroll yüklənmədi');
+      setErrorMsg(err instanceof Error ? err.message : 'HiScroll yüklənmədi');
     } finally {
       setLoading(false);
     }
@@ -731,7 +732,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setRegPassword('');
       applySnapshot(snap);
       setTab('feed');
-      flashToast('RoScroll hesabınız yaradıldı!');
+      flashToast('HiScroll hesabınız yaradıldı!');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Hesab yaradıla bilmədi');
     } finally {
@@ -757,7 +758,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setLoginPassword('');
       applySnapshot(snap);
       setTab('feed');
-      flashToast('RoScroll hesabına daxil oldunuz!');
+      flashToast('HiScroll hesabına daxil oldunuz!');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Giriş uğursuz oldu');
     } finally {
@@ -795,7 +796,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       });
       applySnapshot(snap);
       setEditPassword('');
-      flashToast('RoScroll profiliniz yeniləndi!');
+      flashToast('HiScroll profiliniz yeniləndi!');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Profil yenilənmədi');
     } finally {
@@ -868,7 +869,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setFeedFilter('all');
       setActiveIndex(0);
       if (feedContainerRef.current) feedContainerRef.current.scrollTo({ top: 0 });
-      flashToast('Paylaşımınız RoScroll-da yayımlandı!');
+      flashToast('Paylaşımınız HiScroll-da yayımlandı!');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Paylaşılmadı');
     } finally {
@@ -1063,12 +1064,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   if (loading) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[#07090F] text-sm font-medium text-slate-400">
-        RoScroll yüklənir...
+        HiScroll yüklənir...
       </div>
     );
   }
 
-  // ONBOARDING / ACCOUNT GATE (Mandatory RoScroll Account + Interactive Spotlight Tutorial)
+  // ONBOARDING / ACCOUNT GATE (Mandatory HiScroll Account + Interactive Spotlight Tutorial)
   if (!myAccount) {
     return (
       <div className="relative flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[#07090F] p-4 text-white">
@@ -1090,7 +1091,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 <Clapperboard className="h-6 w-6" />
               </div>
               <div>
-                <h1 className="font-display text-xl font-extrabold tracking-tight">RoScroll</h1>
+                <h1 className="font-display text-xl font-extrabold tracking-tight">HiScroll</h1>
                 <p className="text-xs text-slate-400">
                   Qısa videolar · Şəkillər · Musiqi axını
                 </p>
@@ -1122,7 +1123,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              RoScroll hesabı aç
+              HiScroll hesabı aç
             </button>
             <button
               type="button"
@@ -1207,7 +1208,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">
-                    RoScroll şifrəsi (minimum 4 simvol, boşluqsuz)
+                    HiScroll şifrəsi (minimum 4 simvol, boşluqsuz)
                   </label>
                   <NoSpaceInput
                     type="password"
@@ -1225,7 +1226,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     type="text"
                     value={regBio}
                     onChange={(e) => setRegBio(e.target.value)}
-                    placeholder="Roblox oyunçusu və video yaradıcı"
+                    placeholder="HiChat oyunçusu və video yaradıcı"
                     className="w-full rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-sm text-white outline-none focus:border-rose-500"
                   />
                 </div>
@@ -1238,7 +1239,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 py-3.5 text-sm font-extrabold text-white shadow-lg hover:from-rose-500 hover:to-pink-500 disabled:opacity-60"
               >
                 <UserPlus className="h-4 w-4" />
-                {authBusy ? 'Yaradılır...' : 'RoScroll Hesabı Yarat'}
+                {authBusy ? 'Yaradılır...' : 'HiScroll Hesabı Yarat'}
               </button>
             </form>
           ) : (
@@ -1255,7 +1256,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-300">
-                  RoScroll şifrəsi
+                  HiScroll şifrəsi
                 </label>
                 <NoSpaceInput
                   type="password"
@@ -1270,7 +1271,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3.5 text-sm font-extrabold text-white shadow-lg hover:bg-rose-700 disabled:opacity-60"
               >
                 <KeyRound className="h-4 w-4" />
-                {authBusy ? 'Yoxlanılır...' : 'RoScroll-a daxil ol'}
+                {authBusy ? 'Yoxlanılır...' : 'HiScroll-a daxil ol'}
               </button>
             </form>
           )}
@@ -1354,7 +1355,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 <h3 className="mt-4 font-display text-lg font-bold">
                   {feedFilter === 'following'
                     ? 'İzlədiyiniz hesablarda paylaşım yoxdur'
-                    : 'Hələ RoScroll videosu yoxdur'}
+                    : 'Hələ HiScroll videosu yoxdur'}
                 </h3>
                 <p className="mt-2 max-w-xs text-xs text-slate-400">
                   {feedFilter === 'following'
@@ -1402,7 +1403,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
           <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-display text-lg font-extrabold">Yeni RoScroll Paylaşımı</h2>
+                <h2 className="font-display text-lg font-extrabold">Yeni HiScroll Paylaşımı</h2>
                 <p className="text-xs text-slate-400">
                   Video və ya şəkil yükləyin, üzərinə musiqi əlavə edin
                 </p>
@@ -1582,7 +1583,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         {tab === 'profile' && (
           <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-6 space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-extrabold">RoScroll Profilim</h2>
+              <h2 className="font-display text-lg font-extrabold">HiScroll Profilim</h2>
               <button
                 type="button"
                 onClick={handleRoScrollLogout}
@@ -1610,6 +1611,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   badges={myAccount.badges ?? currentChatUser.badges}
                   username={currentChatUser.username}
                   userId={currentChatUser.id}
+                  isPlus={myAccount.isPlus ?? currentChatUser.isPlus}
                 />
               </div>
               <div className="text-xs font-semibold text-rose-400">@{myAccount.handle}</div>
@@ -1637,14 +1639,14 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               </div>
             </div>
 
-            {/* Edit RoScroll Profile + Independent RoScroll Password */}
+            {/* Edit HiScroll Profile + Independent HiScroll Password */}
             <form
               onSubmit={handleSaveProfile}
               className="rounded-3xl border border-white/10 bg-white/[0.03] p-4 space-y-3"
             >
               <div className="flex items-center gap-2 text-xs font-extrabold text-slate-200">
                 <Settings className="h-4 w-4 text-rose-400" />
-                Profil və RoScroll şifrə ayarları
+                Profil və HiScroll şifrə ayarları
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -1654,7 +1656,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
                 >
                   <ImageIcon className="h-3.5 w-3.5 text-rose-400" />
-                  RoScroll şəkli seç
+                  HiScroll şəkli seç
                 </button>
                 <button
                   type="button"
@@ -1708,7 +1710,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-                  Yeni RoScroll şifrəsi (ROBLOX CHAT şifrənizə təsir etmir)
+                  Yeni HiScroll şifrəsi (HiChat şifrənizə təsir etmir)
                 </label>
                 <NoSpaceInput
                   type="password"
@@ -1724,7 +1726,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-60"
               >
                 <Check className="h-4 w-4" />
-                {savingProfile ? 'Yadda saxlanılır...' : 'RoScroll profilini yenilə'}
+                {savingProfile ? 'Yadda saxlanılır...' : 'HiScroll profilini yenilə'}
               </button>
             </form>
 
@@ -1829,7 +1831,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
                 <div>
                   <h3 className="font-display text-sm font-extrabold">
-                    RoScroll Musiqi Kitabxanası ({ROSCROLL_MUSIC_LIBRARY.length})
+                    HiScroll Musiqi Kitabxanası ({ROSCROLL_MUSIC_LIBRARY.length})
                   </h3>
                   <p className="text-[11px] text-slate-400">
                     Dinləyin və paylaşımınıza əlavə edin
@@ -1968,7 +1970,11 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                           <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-200">
                               <span>@{c.authorHandle}</span>
-                              <VerifiedBadges badges={c.authorBadges} sizeClass="h-3.5 w-3.5" />
+                              <VerifiedBadges
+                                badges={c.authorBadges}
+                                isPlus={c.authorIsPlus}
+                                sizeClass="h-3.5 w-3.5"
+                              />
                             </span>
                             <span className="font-mono-num text-[10px] text-slate-500">
                               {formatTime(c.createdAt)}
@@ -2042,7 +2048,11 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 </button>
                 <span className="inline-flex items-center gap-1 text-xs font-extrabold">
                   <span>@{viewingAccount.handle}</span>
-                  <VerifiedBadges badges={viewingAccount.badges} sizeClass="h-3.5 w-3.5" />
+                  <VerifiedBadges
+                    badges={viewingAccount.badges}
+                    isPlus={viewingAccount.isPlus}
+                    sizeClass="h-3.5 w-3.5"
+                  />
                 </span>
                 <div className="w-10" />
               </div>
@@ -2052,7 +2062,10 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <Avatar src={viewingAccount.avatarUrl} name={viewingAccount.displayName} size="xl" />
                   <h3 className="mt-3 flex items-center justify-center gap-1 font-display text-lg font-extrabold">
                     <span>{viewingAccount.displayName}</span>
-                    <VerifiedBadges badges={viewingAccount.badges} />
+                    <VerifiedBadges
+                      badges={viewingAccount.badges}
+                      isPlus={viewingAccount.isPlus}
+                    />
                   </h3>
                   <div className="text-xs font-semibold text-rose-400">@{viewingAccount.handle}</div>
                   {viewingAccount.bio && (

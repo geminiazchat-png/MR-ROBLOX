@@ -63,7 +63,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           animate={{ scale: 1, opacity: 0.88 }}
           transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
           src={ASSETS.loginHero}
-          alt="ROBLOX CHAT sosial dünyası"
+          alt="HiChat sosial dünyası"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover"
         />
@@ -77,12 +77,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           >
             <img
               src={ASSETS.logo}
-              alt="ROBLOX CHAT"
+              alt="HiChat"
               referrerPolicy="no-referrer"
               className="h-12 w-12 rounded-2xl object-cover shadow-lg ring-1 ring-white/20"
             />
             <span className="font-display text-2xl font-extrabold tracking-tight text-white">
-              ROBLOX CHAT
+              HiChat
             </span>
           </motion.div>
           <motion.h1
@@ -91,7 +91,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             transition={{ delay: 0.25, duration: 0.55 }}
             className="font-display text-4xl font-bold leading-tight text-white text-balance"
           >
-            Dostlarınla canlı yazış, səsli zəng et və Roblox dünyasını paylaş.
+            Dostlarınla canlı yazış, səsli zəng et və HiScroll dünyasını paylaş.
           </motion.h1>
           <motion.p
             initial={{ y: 20, opacity: 0 }}
@@ -115,12 +115,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           <div className="flex items-center gap-3 mb-6 lg:hidden">
             <img
               src={ASSETS.logo}
-              alt="ROBLOX CHAT"
+              alt="HiChat"
               referrerPolicy="no-referrer"
               className="h-10 w-10 rounded-xl object-cover"
             />
             <span className="font-display text-xl font-extrabold tracking-tight">
-              ROBLOX CHAT
+              HiChat
             </span>
           </div>
 
@@ -129,7 +129,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               Daxil ol
             </h2>
             <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-              Mövcud hesab məlumatlarınızla ROBLOX CHAT-ə qoşulun.
+              Mövcud hesab məlumatlarınızla HiChat-ə qoşulun.
             </p>
           </div>
 

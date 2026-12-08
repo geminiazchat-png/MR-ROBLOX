@@ -118,7 +118,12 @@ export function ChatMessageBubble({
   const isFrameTheme = theme === 'rainbow' || theme === 'neon';
   const isGold = theme === 'gold';
   const isGradientFill =
-    theme === 'aurora' || theme === 'crimson' || theme === 'ocean' || theme === 'galaxy';
+    theme === 'aurora' ||
+    theme === 'crimson' ||
+    theme === 'ocean' ||
+    theme === 'galaxy' ||
+    theme === 'emerald_pulse' ||
+    theme === 'sunset_velvet';
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -389,7 +394,12 @@ export function ChatMessageBubble({
         {showSenderHeader && !isMine && (
           <span className="mb-1 ml-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             <span>{sender?.username || 'İstifadəçi'}</span>
-            <VerifiedBadges badges={sender?.badges} username={sender?.username} userId={sender?.id} />
+            <VerifiedBadges
+              badges={sender?.badges}
+              username={sender?.username}
+              userId={sender?.id}
+              isPlus={sender?.isPlus}
+            />
           </span>
         )}
 

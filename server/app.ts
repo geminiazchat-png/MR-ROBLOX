@@ -14,9 +14,16 @@ import {
   AllowedMsgTheme,
   ChatStore,
   DbUser,
+  getNextPlusPriceInfo,
   getPublicUser,
+  isUserPlusActive,
   LOCKED_MSG_THEME_IDS,
   makeDmRoomKey,
+  PLUS_DURATION_MS,
+  PLUS_INTRO_MONTHS,
+  PLUS_INTRO_PRICE_AZN,
+  PLUS_ONLY_MSG_THEME_IDS,
+  PLUS_REGULAR_PRICE_AZN,
   RealtimeEmitter,
   resolveUserBadges,
   RoScrollAccountRow,
@@ -24,6 +31,7 @@ import {
   RoScrollPostRow,
   sanitizeBadgeList,
   sanitizeUser,
+  UserPlusRecord,
 } from './store.ts';
 import { sendPushToUsers } from './push.ts';
 
@@ -151,11 +159,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   app.use(express.json({ limit: '10mb' }));
 
   async function broadcastDirectoryUpdate() {
-    const [rawUsers, badgesMap] = await Promise.all([
+    const [rawUsers, badgesMap, plusMap] = await Promise.all([
       store.getAllUsers(),
       store.getUserBadgesMap(),
+      store.getUserPlusMap(),
     ]);
-    const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap));
+    const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap));
     await realtime.broadcastAll({ type: 'directory:users', users: allUsers });
   }
 
@@ -274,8 +283,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       await store.createSession(token, matchedUser.id, expiresAt, persistent);
 
       setSessionCookie(req, res, token, persistent);
-      const badgesMap = await store.getUserBadgesMap();
-      res.json({ user: sanitizeUser(matchedUser, badgesMap), sessionPersistent: persistent });
+      const [badgesMap, plusMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      res.json({
+        user: sanitizeUser(matchedUser, badgesMap, plusMap),
+        sessionPersistent: persistent,
+      });
     }),
   );
 
@@ -301,8 +316,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const badgesMap = await store.getUserBadgesMap();
-      res.json({ user: sanitizeUser(session.user, badgesMap), sessionPersistent: session.isPersistent });
+      const [badgesMap, plusMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      res.json({
+        user: sanitizeUser(session.user, badgesMap, plusMap),
+        sessionPersistent: session.isPersistent,
+      });
     }),
   );
 
@@ -357,7 +378,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         if (authUser.role !== 'admin' && !authUser.can_change_phone) {
           res
             .status(403)
-            .json({ error: 'Nömrəni dəyişdirmək üçün MR ROBLOX CHAT-dən icazə almalısınız' });
+            .json({ error: 'Nömrəni dəyişdirmək üçün HiChat Admin-dən icazə almalısınız' });
           return;
         }
         if (!phone || hasWhitespace(phone)) {
@@ -388,12 +409,26 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         unlocked = [];
       }
 
+      const plusMapBefore = await store.getUserPlusMap();
+      const userHasPlus = isUserPlusActive(plusMapBefore[authUser.id]);
+
       let nextMsgTheme = authUser.active_msg_theme;
       if (
         typeof activeMsgTheme === 'string' &&
         ALL_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)
       ) {
-        if (activeMsgTheme === 'none' || unlocked.includes(activeMsgTheme)) {
+        if (PLUS_ONLY_MSG_THEME_IDS.includes(activeMsgTheme as AllowedMsgTheme)) {
+          if (!userHasPlus) {
+            res
+              .status(403)
+              .json({ error: 'Bu mesaj rəngini almaq üçün HiChat Plus üzvlüyü lazımdır' });
+            return;
+          }
+          if (!unlocked.includes(activeMsgTheme)) {
+            unlocked = [...unlocked, activeMsgTheme];
+          }
+          nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
+        } else if (activeMsgTheme === 'none' || unlocked.includes(activeMsgTheme)) {
           nextMsgTheme = activeMsgTheme as AllowedMsgTheme;
         } else {
           res.status(403).json({ error: 'Bu mesaj teması sizin üçün kilidlidir' });
@@ -416,13 +451,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         can_change_phone: nextCanChangePhone,
         avatar_url: nextAvatar,
         theme_mode: nextThemeMode,
+        unlocked_themes: JSON.stringify(unlocked),
         active_msg_theme: nextMsgTheme,
         first_login_completed: nextOnboarding,
       });
 
       await broadcastDirectoryUpdate();
-      const badgesMap = await store.getUserBadgesMap();
-      const sanitizedMe = sanitizeUser(updated, badgesMap);
+      const [badgesMap, plusMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      const sanitizedMe = sanitizeUser(updated, badgesMap, plusMap);
       await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe });
       res.json({ user: sanitizedMe });
     }),
@@ -552,12 +591,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const [rawUsers, badgesMap, repliesMap] = await Promise.all([
+      const [rawUsers, badgesMap, repliesMap, plusMap, plusReqs] = await Promise.all([
         store.getAllUsers(),
         store.getUserBadgesMap(),
         store.getMessageRepliesMap(),
+        store.getUserPlusMap(),
+        store.getPlusRequests(),
       ]);
-      const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap));
+      const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap));
       const groups = await store.getGroupsForUser(authUser.id);
 
       const accessibleRooms: string[] = [];
@@ -588,11 +629,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       const notifications = await store.getNotifications(authUser.id, 40);
       const pendingPhoneRequest = await store.hasPendingPhoneRequest(authUser.id);
+      const pendingPlusReqsCount = plusReqs.filter((r) => r.status === 'pending').length;
       const adminPendingRequestsCount =
-        authUser.role === 'admin' ? await store.countPendingPhoneRequests() : 0;
+        authUser.role === 'admin'
+          ? (await store.countPendingPhoneRequests()) + pendingPlusReqsCount
+          : 0;
 
       res.json({
-        me: sanitizeUser(authUser, badgesMap),
+        me: sanitizeUser(authUser, badgesMap, plusMap),
         users: allUsers,
         groups,
         lastMessages,
@@ -671,8 +715,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       } catch {
         unlocked = [];
       }
+      const plusMap = await store.getUserPlusMap();
+      const userHasPlus = isUserPlusActive(plusMap[authUser.id]);
       const activeTheme =
-        authUser.active_msg_theme !== 'none' && unlocked.includes(authUser.active_msg_theme)
+        authUser.active_msg_theme !== 'none' &&
+        unlocked.includes(authUser.active_msg_theme) &&
+        (!PLUS_ONLY_MSG_THEME_IDS.includes(authUser.active_msg_theme) || userHasPlus)
           ? authUser.active_msg_theme
           : 'none';
 
@@ -830,12 +878,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAdmin,
     asyncRoute(async (_req, res) => {
       const vKey = await store.getVaultKey();
-      const [usersRaw, badgesMap] = await Promise.all([
+      const [usersRaw, badgesMap, plusMap, plusRequests] = await Promise.all([
         store.getAllUsers(),
         store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+        store.getPlusRequests(),
       ]);
       const users = usersRaw.map((u) => ({
-        ...sanitizeUser(u, badgesMap),
+        ...sanitizeUser(u, badgesMap, plusMap),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
       const groups = await store.getAllGroups();
@@ -849,6 +899,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         groups,
         activeCalls,
         phoneRequests,
+        plusRequests,
       });
     }),
   );
@@ -1006,7 +1057,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
       const groupMap = new Map(groups.map((g) => [g.id, g]));
 
-      const badgesMap = await store.getUserBadgesMap();
+      const [badgesMap, plusMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
       const calls = pending.map((c) => {
         const caller = userMap.get(c.caller_id);
         let offer: unknown = null;
@@ -1022,7 +1076,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           kind: c.kind,
           callerId: c.caller_id,
           caller: caller
-            ? getPublicUser(caller, badgesMap)
+            ? getPublicUser(caller, badgesMap, plusMap)
             : {
                 id: c.caller_id,
                 username: 'İstifadəçi',
@@ -1031,6 +1085,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
                 activeMsgTheme: 'none',
                 unlockedThemes: [],
                 badges: [],
+                isPlus: false,
               },
           groupId: c.group_id,
           groupName: c.group_id ? groupMap.get(c.group_id)?.name || 'Qrup' : null,
@@ -1230,12 +1285,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.setUserBadges(userId, cleanBadges);
       }
 
-      const badgesMap = await store.getUserBadgesMap();
+      const [badgesMap, plusMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
       await broadcastDirectoryUpdate();
       await realtime.broadcastAll({ type: 'roscroll:updated' });
       res.json({
         user: {
-          ...sanitizeUser(created, badgesMap),
+          ...sanitizeUser(created, badgesMap, plusMap),
           passwordPlain: password,
         },
       });
@@ -1343,8 +1401,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.setUserBadges(targetId, sanitizeBadgeList(badges));
       }
 
-      const badgesMap = await store.getUserBadgesMap();
-      const sanitizedUpdated = sanitizeUser(updated, badgesMap);
+      const [badgesMap, plusMap] = await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      const sanitizedUpdated = sanitizeUser(updated, badgesMap, plusMap);
       await broadcastDirectoryUpdate();
       await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated });
       await realtime.broadcastAll({ type: 'roscroll:updated' });
@@ -1485,7 +1546,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       const notifId = `notif-${crypto.randomUUID()}`;
       const title =
-        decision === 'approved' ? 'MR ROBLOX CHAT icazə verdi' : 'MR ROBLOX CHAT istəyi rədd etdi';
+        decision === 'approved' ? 'HiChat Admin icazə verdi' : 'HiChat Admin istəyi rədd etdi';
       const body =
         decision === 'approved'
           ? 'Əlaqə nömrənizi dəyişdirmək üçün icazəniz təsdiqləndi. Profil ayarlarından nömrənizi yeniləyə bilərsiniz.'
@@ -1501,15 +1562,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const [updatedUser, badgesMap] = await Promise.all([
+      const [updatedUser, badgesMap, plusMap] = await Promise.all([
         store.getUserById(pr.user_id),
         store.getUserBadgesMap(),
+        store.getUserPlusMap(),
       ]);
       if (updatedUser) {
         await realtime.sendToUser(pr.user_id, {
           type: 'phone:resolved',
           decision,
-          user: sanitizeUser(updatedUser, badgesMap),
+          user: sanitizeUser(updatedUser, badgesMap, plusMap),
           notification: {
             id: notifId,
             title,
@@ -1531,7 +1593,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function buildRoScrollSnapshot(viewerChatUserId: string) {
-    const [accountsRaw, postsRaw, follows, likes, commentCounts, chatUsers, badgesMap] =
+    const [accountsRaw, postsRaw, follows, likes, commentCounts, chatUsers, badgesMap, plusMap] =
       await Promise.all([
         store.getAllRoScrollAccounts(),
         store.getAllRoScrollPosts(),
@@ -1540,6 +1602,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getAllRoScrollCommentCounts(),
         store.getAllUsers(),
         store.getUserBadgesMap(),
+        store.getUserPlusMap(),
       ]);
 
     const chatUserMap = new Map(chatUsers.map((u) => [u.id, u]));
@@ -1548,6 +1611,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const u = chatUserMap.get(chatUserId);
       if (u) return resolveUserBadges(u, badgesMap);
       return badgesMap[chatUserId] || [];
+    };
+    const getRoIsPlus = (chatUserId: string | null) => {
+      if (!chatUserId) return false;
+      return isUserPlusActive(plusMap[chatUserId]);
     };
 
     const myRaw = accountsRaw.find((a) => a.chat_user_id === viewerChatUserId) || null;
@@ -1597,6 +1664,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       tutorialCompleted: Boolean(a.tutorial_completed),
       createdAt: a.created_at,
       badges: getRoBadges(a.chat_user_id),
+      isPlus: getRoIsPlus(a.chat_user_id),
     });
 
     const accounts = accountsRaw.map(serializeAccount);
@@ -1606,10 +1674,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         id: p.id,
         authorId: p.author_id,
         authorHandle: author?.handle || 'istifadeci',
-        authorDisplayName: author?.display_name || 'RoScroll İstifadəçisi',
+        authorDisplayName: author?.display_name || 'HiScroll İstifadəçisi',
         authorAvatarUrl: author?.avatar_url || null,
         authorChatUserId: author?.chat_user_id || null,
         authorBadges: getRoBadges(author?.chat_user_id || null),
+        authorIsPlus: getRoIsPlus(author?.chat_user_id || null),
         mediaType: p.media_type,
         mediaUrl: p.media_url,
         caption: p.caption || '',
@@ -1708,7 +1777,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       if (password.length < 4) {
-        res.status(400).json({ error: 'RoScroll şifrəsi minimum 4 simvol olmalıdır' });
+        res.status(400).json({ error: 'HiScroll şifrəsi minimum 4 simvol olmalıdır' });
         return;
       }
       if (await store.isRoScrollHandleTaken(cleanHandle)) {
@@ -1766,7 +1835,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const cleanHandle = normalizeRoHandle(rawHandle);
       const acc = await store.getRoScrollAccountByHandle(cleanHandle);
       if (!acc || !verifyPassword(password, acc.password_hash)) {
-        res.status(401).json({ error: 'RoScroll takma adı və ya şifrəsi yanlışdır' });
+        res.status(401).json({ error: 'HiScroll takma adı və ya şifrəsi yanlışdır' });
         return;
       }
 
@@ -1812,7 +1881,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(404).json({ error: 'RoScroll hesabınız tapılmadı' });
+        res.status(404).json({ error: 'HiScroll hesabınız tapılmadı' });
         return;
       }
 
@@ -1886,7 +1955,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Paylaşım etmək üçün əvvəlcə RoScroll hesabı yaradın' });
+        res.status(403).json({ error: 'Paylaşım etmək üçün əvvəlcə HiScroll hesabı yaradın' });
         return;
       }
 
@@ -1978,7 +2047,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Bəyənmək üçün əvvəlcə RoScroll hesabınıza daxil olun' });
+        res.status(403).json({ error: 'Bəyənmək üçün əvvəlcə HiScroll hesabınıza daxil olun' });
         return;
       }
       const post = await store.getRoScrollPostById(req.params.id);
@@ -2033,11 +2102,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     '/api/roscroll/posts/:id/comments',
     requireAuth,
     asyncRoute(async (req, res) => {
-      const [commentsRaw, accountsRaw, chatUsers, badgesMap] = await Promise.all([
+      const [commentsRaw, accountsRaw, chatUsers, badgesMap, plusMap] = await Promise.all([
         store.getRoScrollComments(req.params.id),
         store.getAllRoScrollAccounts(),
         store.getAllUsers(),
         store.getUserBadgesMap(),
+        store.getUserPlusMap(),
       ]);
       const accMap = new Map(accountsRaw.map((a) => [a.id, a]));
       const chatUserMap = new Map(chatUsers.map((u) => [u.id, u]));
@@ -2049,9 +2119,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           postId: c.post_id,
           authorId: c.author_id,
           authorHandle: a?.handle || 'istifadeci',
-          authorDisplayName: a?.display_name || 'RoScroll İstifadəçisi',
+          authorDisplayName: a?.display_name || 'HiScroll İstifadəçisi',
           authorAvatarUrl: a?.avatar_url || null,
           authorBadges: cu ? resolveUserBadges(cu, badgesMap) : [],
+          authorIsPlus: cu ? isUserPlusActive(plusMap[cu.id]) : false,
           content: c.content,
           createdAt: c.created_at,
         };
@@ -2067,7 +2138,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Yorum yazmaq üçün əvvəlcə RoScroll hesabınıza daxil olun' });
+        res.status(403).json({ error: 'Yorum yazmaq üçün əvvəlcə HiScroll hesabınıza daxil olun' });
         return;
       }
       const post = await store.getRoScrollPostById(req.params.id);
@@ -2080,7 +2151,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(400).json({ error: 'Yorum boş ola bilməz' });
         return;
       }
-      const [created, badgesMap] = await Promise.all([
+      const [created, badgesMap, plusMap] = await Promise.all([
         store.createRoScrollComment({
           id: `rscmt-${crypto.randomUUID()}`,
           post_id: post.id,
@@ -2089,6 +2160,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           created_at: Date.now(),
         }),
         store.getUserBadgesMap(),
+        store.getUserPlusMap(),
       ]);
       await realtime.broadcastAll({ type: 'roscroll:updated' });
       res.json({
@@ -2100,6 +2172,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorDisplayName: myAcc.display_name,
           authorAvatarUrl: myAcc.avatar_url,
           authorBadges: resolveUserBadges(authUser, badgesMap),
+          authorIsPlus: isUserPlusActive(plusMap[authUser.id]),
           content: created.content,
           createdAt: created.created_at,
         },
@@ -2139,7 +2212,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Takib etmək üçün əvvəlcə RoScroll hesabınıza daxil olun' });
+        res.status(403).json({ error: 'Takib etmək üçün əvvəlcə HiScroll hesabınıza daxil olun' });
         return;
       }
       const targetAcc = await store.getRoScrollAccountById(req.params.id);
@@ -2185,7 +2258,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
       const acc = await store.getRoScrollAccountById(accountId);
       if (!acc) {
-        res.status(404).json({ error: 'RoScroll hesabı tapılmadı' });
+        res.status(404).json({ error: 'HiScroll hesabı tapılmadı' });
         return;
       }
       const follows = await store.getAllRoScrollFollows();
@@ -2237,6 +2310,419 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       await realtime.broadcastAll({ type: 'roscroll:updated' });
       const overview = await buildAdminRoScrollOverview();
       res.json(overview);
+    }),
+  );
+
+  // --- HICHAT PLUS MEMBERSHIP & PAYMENTS ---
+  async function grantPlusMonthsForUser(
+    userId: string,
+    monthsToAdd: number,
+    provider: 'stripe' | 'manual' | 'admin',
+    paidAzn: number,
+  ): Promise<UserPlusRecord> {
+    const plusMap = await store.getUserPlusMap();
+    const prev = plusMap[userId];
+    const now = Date.now();
+    const baseStart = prev && isUserPlusActive(prev, now) ? prev.expiresAt : now;
+    const nextRec: UserPlusRecord = {
+      active: true,
+      startedAt: prev?.startedAt || now,
+      expiresAt: baseStart + Math.max(1, monthsToAdd) * PLUS_DURATION_MS,
+      monthsPurchased: (prev?.monthsPurchased || 0) + Math.max(1, monthsToAdd),
+      provider,
+      lastPaidAzn: paidAzn,
+      updatedAt: now,
+    };
+    await store.setUserPlus(userId, nextRec);
+
+    // Auto-unlock both Plus-exclusive message themes on the account
+    const u = await store.getUserById(userId);
+    if (u) {
+      let unlocked: string[] = [];
+      try {
+        unlocked = JSON.parse(u.unlocked_themes || '[]');
+      } catch {
+        unlocked = [];
+      }
+      const nextUnlocked = Array.from(new Set([...unlocked, ...PLUS_ONLY_MSG_THEME_IDS]));
+      if (nextUnlocked.length !== unlocked.length) {
+        await store.updateUser(userId, { unlocked_themes: JSON.stringify(nextUnlocked) });
+      }
+    }
+    return nextRec;
+  }
+
+  app.get(
+    '/api/plus/status',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const [plusMap, plusRequests] = await Promise.all([
+        store.getUserPlusMap(),
+        store.getPlusRequests(),
+      ]);
+      const rec = plusMap[authUser.id] || null;
+      const pricing = getNextPlusPriceInfo(rec);
+      const pendingReq = plusRequests.find(
+        (r) => r.userId === authUser.id && r.status === 'pending',
+      );
+      res.json({
+        stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
+        active: isUserPlusActive(rec),
+        expiresAt: isUserPlusActive(rec) && rec ? rec.expiresAt : null,
+        monthsPurchased: rec?.monthsPurchased || 0,
+        introPriceAzn: PLUS_INTRO_PRICE_AZN,
+        regularPriceAzn: PLUS_REGULAR_PRICE_AZN,
+        introMonthsTotal: PLUS_INTRO_MONTHS,
+        introMonthsRemaining: pricing.introMonthsRemaining,
+        nextPriceAzn: pricing.priceAzn,
+        isIntroPrice: pricing.isIntroPrice,
+        pendingRequest: pendingReq || null,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/plus/unlock-theme',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const themeId = typeof req.body?.themeId === 'string' ? req.body.themeId : '';
+      if (!PLUS_ONLY_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
+        res.status(400).json({ error: 'Keçərli Plus mesaj rəngi seçilməyib' });
+        return;
+      }
+      const plusMap = await store.getUserPlusMap();
+      if (!isUserPlusActive(plusMap[authUser.id])) {
+        res.status(403).json({
+          error: 'Bu mesaj rəngini almaq üçün əvvəlcə HiChat Plus abunəliyi alın',
+        });
+        return;
+      }
+      let unlocked: string[] = [];
+      try {
+        unlocked = JSON.parse(authUser.unlocked_themes || '[]');
+      } catch {
+        unlocked = [];
+      }
+      const nextUnlocked = Array.from(new Set([...unlocked, themeId]));
+      const updated = await store.updateUser(authUser.id, {
+        unlocked_themes: JSON.stringify(nextUnlocked),
+        active_msg_theme: themeId as AllowedMsgTheme,
+      });
+      const badgesMap = await store.getUserBadgesMap();
+      const sanitized = sanitizeUser(updated, badgesMap, plusMap);
+      await broadcastDirectoryUpdate();
+      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized });
+      res.json({ user: sanitized });
+    }),
+  );
+
+  app.post(
+    '/api/plus/checkout',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const plusMap = await store.getUserPlusMap();
+      const pricing = getNextPlusPriceInfo(plusMap[authUser.id]);
+      const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+
+      if (!stripeKey) {
+        res.json({
+          mode: 'manual',
+          priceAzn: pricing.priceAzn,
+          isIntroPrice: pricing.isIntroPrice,
+          introMonthsRemaining: pricing.introMonthsRemaining,
+          nextMonthNumber: pricing.nextMonthNumber,
+        });
+        return;
+      }
+
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+      const proto = isHttpsRequest(req) ? 'https' : 'http';
+      const baseOrigin = `${proto}://${host}`;
+
+      const form = new URLSearchParams();
+      form.set('mode', 'payment');
+      form.append('payment_method_types[]', 'card');
+      form.set('client_reference_id', authUser.id);
+      form.set('line_items[0][quantity]', '1');
+      form.set('line_items[0][price_data][currency]', 'azn');
+      form.set('line_items[0][price_data][unit_amount]', String(Math.round(pricing.priceAzn * 100)));
+      form.set(
+        'line_items[0][price_data][product_data][name]',
+        `HiChat Plus — 1 Aylıq (${pricing.isIntroPrice ? 'İlk 3 ay endirimli' : 'Standart'})`,
+      );
+      form.set('metadata[userId]', authUser.id);
+      form.set('metadata[priceAzn]', String(pricing.priceAzn));
+      form.set('success_url', `${baseOrigin}/?plus_stripe_session={CHECKOUT_SESSION_ID}`);
+      form.set('cancel_url', `${baseOrigin}/?plus_cancelled=1`);
+
+      const stripeResp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${stripeKey}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: form.toString(),
+      });
+      const stripeData = (await stripeResp.json().catch(() => ({}))) as {
+        id?: string;
+        url?: string;
+        error?: { message?: string };
+      };
+      if (!stripeResp.ok || !stripeData.url) {
+        res.status(502).json({
+          error: stripeData.error?.message || 'Stripe ödəniş səhifəsi açıla bilmədi',
+        });
+        return;
+      }
+      res.json({
+        mode: 'stripe',
+        checkoutUrl: stripeData.url,
+        priceAzn: pricing.priceAzn,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/plus/confirm-stripe',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      if (!/^cs_(test|live)_[A-Za-z0-9_]+$/.test(sessionId)) {
+        res.status(400).json({ error: 'Ödəniş sessiya kodu düzgün deyil' });
+        return;
+      }
+      const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+      if (!stripeKey) {
+        res.status(400).json({ error: 'Serverdə Stripe açarı təyin edilməyib' });
+        return;
+      }
+      if (await store.isStripeSessionUsed(sessionId)) {
+        const [freshUser, badgesMap, plusMap] = await Promise.all([
+          store.getUserById(authUser.id),
+          store.getUserBadgesMap(),
+          store.getUserPlusMap(),
+        ]);
+        res.json({
+          ok: true,
+          alreadyProcessed: true,
+          user: sanitizeUser(freshUser || authUser, badgesMap, plusMap),
+        });
+        return;
+      }
+
+      const verifyResp = await fetch(
+        `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          headers: { Authorization: `Bearer ${stripeKey}` },
+        },
+      );
+      const sessionObj = (await verifyResp.json().catch(() => ({}))) as {
+        payment_status?: string;
+        client_reference_id?: string;
+        amount_total?: number;
+      };
+      if (
+        !verifyResp.ok ||
+        sessionObj.payment_status !== 'paid' ||
+        sessionObj.client_reference_id !== authUser.id
+      ) {
+        res.status(400).json({ error: 'Ödəniş təsdiqlənmədi' });
+        return;
+      }
+
+      await store.markStripeSessionUsed(sessionId);
+      const paidAzn = Number(((sessionObj.amount_total || 99) / 100).toFixed(2));
+      await grantPlusMonthsForUser(authUser.id, 1, 'stripe', paidAzn);
+
+      const [freshUser, badgesMap, plusMap] = await Promise.all([
+        store.getUserById(authUser.id),
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      const sanitized = sanitizeUser(freshUser || authUser, badgesMap, plusMap);
+      await broadcastDirectoryUpdate();
+      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized });
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({ ok: true, user: sanitized });
+    }),
+  );
+
+  app.post(
+    '/api/plus/request',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const existing = (await store.getPlusRequests()).find(
+        (r) => r.userId === authUser.id && r.status === 'pending',
+      );
+      if (existing) {
+        res.status(409).json({ error: 'Artıq gözləyən HiChat Plus sifarişiniz var' });
+        return;
+      }
+
+      const plusMap = await store.getUserPlusMap();
+      const pricing = getNextPlusPriceInfo(plusMap[authUser.id]);
+      const note =
+        typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
+      const now = Date.now();
+      const reqRecord = {
+        id: `plusreq-${crypto.randomUUID()}`,
+        userId: authUser.id,
+        username: authUser.username,
+        priceAzn: pricing.priceAzn,
+        monthNumber: pricing.nextMonthNumber,
+        note,
+        status: 'pending' as const,
+        createdAt: now,
+        resolvedAt: null,
+      };
+      await store.createPlusRequest(reqRecord);
+
+      const admins = await store.getAdmins();
+      for (const adm of admins) {
+        const notifId = `notif-${crypto.randomUUID()}`;
+        const title = 'HiChat Plus Ödəniş Sorğusu';
+        const body = `${authUser.username} HiChat Plus (${pricing.priceAzn.toFixed(2)} ₼) almaq üçün sorğu göndərdi.`;
+        await store.createNotification({
+          id: notifId,
+          user_id: adm.id,
+          title,
+          body,
+          type: 'plus_request',
+          is_read: 0,
+          created_at: now,
+        });
+        await realtime.sendToUser(adm.id, {
+          type: 'admin:phone-request',
+          notification: {
+            id: notifId,
+            title,
+            body,
+            type: 'plus_request',
+            isRead: false,
+            createdAt: now,
+          },
+        });
+      }
+
+      res.json({ ok: true, request: reqRecord });
+    }),
+  );
+
+  app.post(
+    '/api/admin/plus-requests/:id/resolve',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const decision = req.body?.decision;
+      if (decision !== 'approved' && decision !== 'rejected') {
+        res.status(400).json({ error: 'Qərar yanlışdır' });
+        return;
+      }
+      const now = Date.now();
+      const pr = await store.resolvePlusRequest(req.params.id, decision, now);
+      if (!pr) {
+        res.status(404).json({ error: 'Plus sorğusu tapılmadı' });
+        return;
+      }
+
+      if (decision === 'approved') {
+        await grantPlusMonthsForUser(pr.userId, 1, 'manual', pr.priceAzn);
+      }
+
+      const notifId = `notif-${crypto.randomUUID()}`;
+      const title =
+        decision === 'approved' ? 'HiChat Plus Aktiv Edildi!' : 'HiChat Plus Sorğusu Rədd Edildi';
+      const body =
+        decision === 'approved'
+          ? 'Təbriklər! HiChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.'
+          : 'HiChat Plus ödəniş sorğunuz admin tərəfindən rədd edildi.';
+      await store.createNotification({
+        id: notifId,
+        user_id: pr.userId,
+        title,
+        body,
+        type: `plus_${decision}`,
+        is_read: 0,
+        created_at: now,
+      });
+
+      const [updatedUser, badgesMap, plusMap] = await Promise.all([
+        store.getUserById(pr.userId),
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      if (updatedUser) {
+        const sanitized = sanitizeUser(updatedUser, badgesMap, plusMap);
+        await broadcastDirectoryUpdate();
+        await realtime.sendToUser(pr.userId, {
+          type: 'me:updated',
+          user: sanitized,
+          notification: {
+            id: notifId,
+            title,
+            body,
+            type: `plus_${decision}`,
+            isRead: false,
+            createdAt: now,
+          },
+        });
+        await realtime.broadcastAll({ type: 'roscroll:updated' });
+      }
+      res.json({ ok: true, decision });
+    }),
+  );
+
+  app.post(
+    '/api/admin/users/:id/plus',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = req.params.id;
+      const target = await store.getUserById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+      const active = Boolean(req.body?.active);
+      const months = Math.max(1, Math.min(12, Math.floor(Number(req.body?.months || 1))));
+      const plusMapBefore = await store.getUserPlusMap();
+      const prev = plusMapBefore[targetId];
+
+      if (active) {
+        const pricing = getNextPlusPriceInfo(prev);
+        await grantPlusMonthsForUser(targetId, months, 'admin', pricing.priceAzn);
+      } else {
+        const now = Date.now();
+        await store.setUserPlus(targetId, {
+          active: false,
+          startedAt: prev?.startedAt || now,
+          expiresAt: now - 1000,
+          monthsPurchased: prev?.monthsPurchased || 0,
+          provider: 'admin',
+          lastPaidAzn: prev?.lastPaidAzn || 0,
+          updatedAt: now,
+        });
+        // If user currently equipped a Plus-only theme, reset to none
+        if (PLUS_ONLY_MSG_THEME_IDS.includes(target.active_msg_theme)) {
+          await store.updateUser(targetId, { active_msg_theme: 'none' });
+        }
+      }
+
+      const [freshUser, badgesMap, plusMap] = await Promise.all([
+        store.getUserById(targetId),
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+      ]);
+      const sanitized = sanitizeUser(freshUser || target, badgesMap, plusMap);
+      await broadcastDirectoryUpdate();
+      await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized });
+      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      res.json({ user: sanitized });
     }),
   );
 

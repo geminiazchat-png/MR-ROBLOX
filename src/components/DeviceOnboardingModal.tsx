@@ -105,7 +105,7 @@ export function DeviceOnboardingModal({
       try {
         const accepted = await promptInstall();
         if (accepted) {
-          setInstallFeedback('ROBLOX CHAT uğurla Ana Ekrana əlavə edildi!');
+          setInstallFeedback('HiChat uğurla Ana Ekrana əlavə edildi!');
         } else {
           setInstallFeedback('Quraşdırma ləğv edildi. Aşağıdakı qısa yolla da əlavə edə bilərsiniz.');
         }
@@ -178,7 +178,7 @@ export function DeviceOnboardingModal({
             )}
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                ROBLOX CHAT • Addım {step} / 3
+                HiChat • Addım {step} / 3
               </p>
               <div className="mt-1 flex items-center gap-1.5">
                 {[1, 2, 3].map((idx) => (
@@ -637,7 +637,7 @@ export function DeviceOnboardingModal({
                             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/20 font-bold text-indigo-300">
                               3
                             </span>
-                            <span>ROBLOX CHAT birbaşa Mac Dock panelinə əlavə ediləcək.</span>
+                            <span>HiChat birbaşa Mac Dock panelinə əlavə ediləcək.</span>
                           </li>
                         </ol>
                       )}

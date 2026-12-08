@@ -252,7 +252,7 @@ export async function requestAndEnablePush(): Promise<{
       ok: false,
       status: current,
       error:
-        'Bildiriş icazəsi əvvəllər rədd edilib. Telefonunuzun/brauzerinizin ayarlarından ROBLOX CHAT bildirişlərinə icazə verin.',
+        'Bildiriş icazəsi əvvəllər rədd edilib. Telefonunuzun/brauzerinizin ayarlarından HiChat bildirişlərinə icazə verin.',
     };
   }
 

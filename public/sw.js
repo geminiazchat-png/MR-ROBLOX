@@ -1,5 +1,5 @@
 /* eslint-disable no-restricted-globals */
-// ROBLOX CHAT Service Worker — Cross-platform Web Push (iOS 16.4+ PWA & Android Chrome)
+// HiChat Service Worker — Cross-platform Web Push (iOS 16.4+ PWA & Android Chrome)
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -51,7 +51,7 @@ self.addEventListener('push', (event) => {
     } catch {
       try {
         const txt = event.data.text();
-        data = { kind: 'message', senderName: 'ROBLOX CHAT', preview: txt, msgType: 'text' };
+        data = { kind: 'message', senderName: 'HiChat', preview: txt, msgType: 'text' };
       } catch {
         data = null;
       }

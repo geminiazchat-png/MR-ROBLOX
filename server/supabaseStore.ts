@@ -14,11 +14,13 @@ import {
   NotificationRow,
   PendingCallRecord,
   PhoneRequestJoined,
+  PlusRequestRecord,
   PushSubscriptionRow,
   RealtimeEmitter,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  UserPlusRecord,
 } from './store.ts';
 
 const MEDIA_BUCKET = 'roblox-chat-media';
@@ -1571,6 +1573,124 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         .from('app_settings')
         .upsert({ key: 'msg_replies_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
       assertOk({ data: null, error });
+    },
+
+    // --- HICHAT PLUS MEMBERSHIP & REQUESTS ---
+    async getUserPlusMap() {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'user_plus_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return {};
+      try {
+        const parsed = JSON.parse(data.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, UserPlusRecord>;
+        }
+        return {};
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserPlus(userId, record) {
+      const map = await this.getUserPlusMap();
+      map[userId] = record;
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'user_plus_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+    },
+
+    async getPlusRequests() {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'plus_requests_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return [];
+      try {
+        const parsed = JSON.parse(data.value);
+        return Array.isArray(parsed) ? (parsed as PlusRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createPlusRequest(reqItem) {
+      const list = await this.getPlusRequests();
+      list.unshift(reqItem);
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert(
+          { key: 'plus_requests_v1', value: JSON.stringify(list.slice(0, 300)) },
+          { onConflict: 'key' },
+        );
+      assertOk({ data: null, error });
+    },
+
+    async resolvePlusRequest(requestId, decision, resolvedAt) {
+      const list = await this.getPlusRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: PlusRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      const { error } = await supabase
+        .from('app_settings')
+        .upsert({ key: 'plus_requests_v1', value: JSON.stringify(list) }, { onConflict: 'key' });
+      assertOk({ data: null, error });
+      return updated;
+    },
+
+    async isStripeSessionUsed(sessionId) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'plus_stripe_sessions_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return false;
+      try {
+        const list = JSON.parse(data.value) as string[];
+        return Array.isArray(list) && list.includes(sessionId);
+      } catch {
+        return false;
+      }
+    },
+
+    async markStripeSessionUsed(sessionId) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'plus_stripe_sessions_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      let list: string[] = [];
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(data.value);
+          if (Array.isArray(parsed)) list = parsed;
+        } catch {
+          list = [];
+        }
+      }
+      if (!list.includes(sessionId)) {
+        list.push(sessionId);
+      }
+      const { error: upErr } = await supabase
+        .from('app_settings')
+        .upsert(
+          { key: 'plus_stripe_sessions_v1', value: JSON.stringify(list.slice(-500)) },
+          { onConflict: 'key' },
+        );
+      assertOk({ data: null, error: upErr });
     },
   };
 }

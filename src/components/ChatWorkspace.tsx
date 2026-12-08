@@ -257,6 +257,7 @@ export function ChatWorkspace({
         unlockedThemes: curMe.unlockedThemes,
         activeMsgTheme: curMe.activeMsgTheme,
         badges: curMe.badges || [],
+        isPlus: Boolean(curMe.isPlus),
       };
       supaChannelRef.current
         .send({
@@ -494,7 +495,40 @@ export function ChatWorkspace({
     syncPushSubscription()
       .then((res) => setPushStatus(res.status))
       .catch(() => {});
-  }, [loadBootstrap]);
+
+    try {
+      const url = new URL(window.location.href);
+      const stripeSession = url.searchParams.get('plus_stripe_session');
+      const plusCancelled = url.searchParams.get('plus_cancelled');
+      if (stripeSession) {
+        url.searchParams.delete('plus_stripe_session');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        apiFetch<{ ok: boolean; user: UserMe }>('/api/plus/confirm-stripe', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId: stripeSession }),
+        })
+          .then((res) => {
+            setMe(res.user);
+            meRef.current = res.user;
+            onMeChangeRef.current(res.user);
+            loadBootstrap();
+            showToast('HiChat Plus aktiv edildi!', 'Plus nişanı və 2 özəl mesaj rəngi artıq aktivdir.');
+          })
+          .catch((err: unknown) => {
+            showToast(
+              'Ödəniş təsdiqlənmədi',
+              err instanceof Error ? err.message : 'Plus ödənişi yoxlanıla bilmədi',
+            );
+          });
+      } else if (plusCancelled) {
+        url.searchParams.delete('plus_cancelled');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        showToast('Ödəniş ləğv edildi', 'HiChat Plus sifarişi tamamlanmadı.');
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+  }, [loadBootstrap, showToast]);
 
   // Open target chat room or call screen immediately when user taps a phone push notification
   useEffect(() => {
@@ -2473,15 +2507,15 @@ export function ChatWorkspace({
             )}
             <img
               src={ASSETS.logo}
-              alt="ROBLOX CHAT"
+              alt="HiChat"
               referrerPolicy="no-referrer"
               className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
             />
             <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
-              ROBLOX CHAT
+              HiChat
             </span>
 
-            {/* Desktop Söhbət / RoScroll Mode Toggle */}
+            {/* Desktop Söhbət / HiScroll Mode Toggle */}
             <div className="hidden sm:flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900">
               <button
                 type="button"
@@ -2505,7 +2539,7 @@ export function ChatWorkspace({
                 }`}
               >
                 <Clapperboard className="h-3.5 w-3.5" />
-                <span>RoScroll</span>
+                <span>HiScroll</span>
               </button>
             </div>
           </div>
@@ -2686,7 +2720,7 @@ export function ChatWorkspace({
             }`}
           >
             <Clapperboard className="h-3.5 w-3.5" />
-            <span>RoScroll</span>
+            <span>HiScroll</span>
           </button>
         </div>
       </header>
@@ -2901,7 +2935,12 @@ export function ChatWorkspace({
                           <div className="flex items-center justify-between gap-1">
                             <span className="flex items-center gap-1 truncate text-xs font-bold">
                               <span className="truncate">{u.username}</span>
-                              <VerifiedBadges badges={u.badges} username={u.username} userId={u.id} />
+                              <VerifiedBadges
+                                badges={u.badges}
+                                username={u.username}
+                                userId={u.id}
+                                isPlus={u.isPlus}
+                              />
                             </span>
                             {last && (
                               <span className="text-[10px] text-slate-400 font-mono-num">
@@ -2942,7 +2981,12 @@ export function ChatWorkspace({
               <div className="min-w-0">
                 <div className="flex items-center gap-1 truncate text-xs font-bold">
                   <span className="truncate">{me.username}</span>
-                  <VerifiedBadges badges={me.badges} username={me.username} userId={me.id} />
+                  <VerifiedBadges
+                    badges={me.badges}
+                    username={me.username}
+                    userId={me.id}
+                    isPlus={me.isPlus}
+                  />
                 </div>
                 <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                   {(() => {
@@ -2972,7 +3016,7 @@ export function ChatWorkspace({
                   <MessageSquare className="h-7 w-7" />
                 </div>
                 <h2 className="mt-4 font-display text-lg font-bold">
-                  ROBLOX CHAT-a xoş gəldiniz
+                  HiChat-a xoş gəldiniz
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                   Yazışmaq və ya səsli zəng etmək üçün sol siyahıdan istifadəçi və ya qrup seçin.
@@ -3005,7 +3049,12 @@ export function ChatWorkspace({
                       <div className="min-w-0">
                         <h2 className="flex items-center gap-1 truncate font-display text-sm font-bold">
                           <span className="truncate">{activeDmUser.username}</span>
-                          <VerifiedBadges badges={activeDmUser.badges} username={activeDmUser.username} userId={activeDmUser.id} />
+                          <VerifiedBadges
+                            badges={activeDmUser.badges}
+                            username={activeDmUser.username}
+                            userId={activeDmUser.id}
+                            isPlus={activeDmUser.isPlus}
+                          />
                         </h2>
                         <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                           {activeRoomKey && typingByRoom[activeRoomKey]
@@ -3174,7 +3223,12 @@ export function ChatWorkspace({
                         >
                           {hasVid && <Video className="h-3 w-3 text-blue-500" />}
                           <span>{uname}</span>
-                          <VerifiedBadges badges={pu?.badges} username={uname} userId={pid} />
+                          <VerifiedBadges
+                            badges={pu?.badges}
+                            username={uname}
+                            userId={pid}
+                            isPlus={pu?.isPlus}
+                          />
                           {me.role === 'admin' && pid !== me.id && (
                             <div className="ml-1 inline-flex items-center gap-1">
                               <button
@@ -3656,7 +3710,12 @@ export function ChatWorkspace({
                         <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2">
                           <div className="inline-flex items-center gap-1.5 rounded-xl bg-black/55 px-2.5 py-1 text-xs font-bold backdrop-blur-md">
                             <span className="truncate">{uname}</span>
-                            <VerifiedBadges badges={pu?.badges} username={pu?.username || ''} userId={pid} />
+                            <VerifiedBadges
+                              badges={pu?.badges}
+                              username={pu?.username || ''}
+                              userId={pid}
+                              isPlus={pu?.isPlus}
+                            />
                           </div>
 
                           {me.role === 'admin' && !isSelf && (
@@ -3809,7 +3868,7 @@ export function ChatWorkspace({
                   <strong>"Ana Ekrana Əlavə Et" (Add to Home Screen)</strong> seçib <strong>Əlavə et</strong> deyin.
                 </div>
                 <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
-                  <strong>3.</strong> Ana ekranda yaranan <strong>ROBLOX CHAT</strong> ikonundan açın və{' '}
+                  <strong>3.</strong> Ana ekranda yaranan <strong>HiChat</strong> ikonundan açın və{' '}
                   <strong>"Aktiv et"</strong> düyməsinə basın.
                 </div>
               </div>

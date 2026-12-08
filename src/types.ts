@@ -52,7 +52,9 @@ export type LockedMsgTheme =
   | 'aurora'
   | 'crimson'
   | 'ocean'
-  | 'galaxy';
+  | 'galaxy'
+  | 'emerald_pulse'
+  | 'sunset_velvet';
 export type MsgTheme = 'none' | LockedMsgTheme;
 
 export const LOCKED_MSG_THEMES: LockedMsgTheme[] = [
@@ -63,6 +65,13 @@ export const LOCKED_MSG_THEMES: LockedMsgTheme[] = [
   'crimson',
   'ocean',
   'galaxy',
+  'emerald_pulse',
+  'sunset_velvet',
+];
+
+export const PLUS_ONLY_MSG_THEMES: LockedMsgTheme[] = [
+  'emerald_pulse',
+  'sunset_velvet',
 ];
 
 export const MSG_THEME_CATALOG: {
@@ -71,6 +80,7 @@ export const MSG_THEME_CATALOG: {
   preview: string;
   cssClass: string;
   wrappedInner?: boolean;
+  requiresPlus?: boolean;
 }[] = [
   {
     id: 'rainbow',
@@ -116,7 +126,30 @@ export const MSG_THEME_CATALOG: {
     preview: 'Ulduzlu bənövşəyi işıq',
     cssClass: 'msg-theme-galaxy',
   },
+  {
+    id: 'emerald_pulse',
+    label: 'Zümrüd İşıq',
+    preview: 'Plus özəl canlı zümrüd',
+    cssClass: 'msg-theme-emerald_pulse',
+    requiresPlus: true,
+  },
+  {
+    id: 'sunset_velvet',
+    label: 'Qürub Məxməri',
+    preview: 'Plus özəl məxmər qürub',
+    cssClass: 'msg-theme-sunset_velvet',
+    requiresPlus: true,
+  },
 ];
+
+export interface UserPlusInfo {
+  active: boolean;
+  expiresAt: number | null;
+  monthsPurchased: number;
+  introMonthsRemaining: number;
+  nextPriceAzn: number;
+  isIntroPrice: boolean;
+}
 
 export interface UserMe {
   id: string;
@@ -131,6 +164,8 @@ export interface UserMe {
   canChangePhone: boolean;
   createdAt: number;
   badges?: BadgeType[];
+  isPlus?: boolean;
+  plusInfo?: UserPlusInfo;
 }
 
 export interface PublicUser {
@@ -141,6 +176,7 @@ export interface PublicUser {
   activeMsgTheme: MsgTheme;
   unlockedThemes: LockedMsgTheme[];
   badges?: BadgeType[];
+  isPlus?: boolean;
 }
 
 export interface AdminUserRecord extends UserMe {
@@ -187,6 +223,18 @@ export interface PhoneRequestRecord {
   resolvedAt: number | null;
 }
 
+export interface PlusRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  priceAzn: number;
+  monthNumber: number;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 export interface AdminActiveCallRecord {
   id: string;
   kind: 'direct' | 'group';
@@ -215,6 +263,7 @@ export interface RoScrollAccount {
   tutorialCompleted: boolean;
   createdAt: number;
   badges?: BadgeType[];
+  isPlus?: boolean;
 }
 
 export interface RoScrollPost {
@@ -225,6 +274,7 @@ export interface RoScrollPost {
   authorAvatarUrl: string | null;
   authorChatUserId: string | null;
   authorBadges?: BadgeType[];
+  authorIsPlus?: boolean;
   mediaType: 'video' | 'image';
   mediaUrl: string;
   caption: string;
@@ -248,6 +298,7 @@ export interface RoScrollComment {
   authorDisplayName: string;
   authorAvatarUrl: string | null;
   authorBadges?: BadgeType[];
+  authorIsPlus?: boolean;
   content: string;
   createdAt: number;
 }
@@ -257,4 +308,5 @@ export interface AdminRoScrollAccount extends RoScrollAccount {
   linkedChatUsername: string | null;
   postsCount: number;
 }
+
 

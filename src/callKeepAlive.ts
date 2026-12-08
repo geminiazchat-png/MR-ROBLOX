@@ -229,7 +229,7 @@ export function startCallKeepAlive(
       if (typeof MediaMetadata !== 'undefined') {
         ms.metadata = new MediaMetadata({
           title: peerTitle,
-          artist: 'ROBLOX CHAT',
+          artist: 'HiChat',
           album: isVideo ? 'Canlı Görüntülü Zəng' : 'Canlı Səsli Zəng',
         });
       }

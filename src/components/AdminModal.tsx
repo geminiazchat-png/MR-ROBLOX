@@ -37,12 +37,13 @@ import {
   LockedMsgTheme,
   MSG_THEME_CATALOG,
   PhoneRequestRecord,
+  PlusRequestRecord,
   RoScrollPost,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
-import { resolveAccountBadges, VerifiedBadge, VerifiedBadges } from './VerifiedBadge';
+import { PlusBadge, resolveAccountBadges, VerifiedBadge, VerifiedBadges } from './VerifiedBadge';
 
 interface AdminModalProps {
   me: UserMe;
@@ -64,6 +65,7 @@ export function AdminModal({
   const [groups, setGroups] = useState<GroupChat[]>([]);
   const [serverActiveCalls, setServerActiveCalls] = useState<AdminActiveCallRecord[]>([]);
   const [requests, setRequests] = useState<PhoneRequestRecord[]>([]);
+  const [plusRequests, setPlusRequests] = useState<PlusRequestRecord[]>([]);
   const [roAccounts, setRoAccounts] = useState<AdminRoScrollAccount[]>([]);
   const [roPosts, setRoPosts] = useState<RoScrollPost[]>([]);
   const [selectedRoAccountId, setSelectedRoAccountId] = useState<string>('');
@@ -116,11 +118,13 @@ export function AdminModal({
         groups: GroupChat[];
         activeCalls?: AdminActiveCallRecord[];
         phoneRequests: PhoneRequestRecord[];
+        plusRequests?: PlusRequestRecord[];
       }>('/api/admin/overview');
       setUsers(data.users);
       setGroups(data.groups);
       setServerActiveCalls(data.activeCalls || []);
       setRequests(data.phoneRequests);
+      setPlusRequests(data.plusRequests || []);
       await loadRoScrollOverview();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Məlumatlar yüklənmədi');
@@ -250,6 +254,24 @@ export function AdminModal({
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Tik yenilənmədi');
+    }
+  }
+
+  async function toggleUserPlus(u: AdminUserRecord, nextActive: boolean) {
+    try {
+      await apiFetch(`/api/admin/users/${u.id}/plus`, {
+        method: 'POST',
+        body: JSON.stringify({ active: nextActive, months: 1 }),
+      });
+      await loadOverview();
+      onDataChanged();
+      flashStatus(
+        nextActive
+          ? `${u.username} üçün HiChat Plus (1 ay) aktiv edildi!`
+          : `${u.username} üçün HiChat Plus ləğv edildi.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Plus statusu dəyişdirilmədi');
     }
   }
 
@@ -398,6 +420,24 @@ export function AdminModal({
     }
   }
 
+  async function resolvePlusRequest(reqId: string, decision: 'approved' | 'rejected') {
+    try {
+      await apiFetch(`/api/admin/plus-requests/${reqId}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      await loadOverview();
+      onDataChanged();
+      flashStatus(
+        decision === 'approved'
+          ? 'HiChat Plus ödənişi təsdiqləndi və abunəlik aktiv edildi!'
+          : 'HiChat Plus sorğusu rədd edildi.',
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    }
+  }
+
   async function kickFromCall(targetUserId: string, call: AdminActiveCallRecord) {
     try {
       await apiFetch('/api/admin/calls/kick', {
@@ -445,7 +485,7 @@ export function AdminModal({
 
   async function handleBoostFollowers(mode: 'add' | 'remove') {
     if (!selectedRoAccountId) {
-      setErrorMsg('Zəhmət olmasa RoScroll profili seçin');
+      setErrorMsg('Zəhmət olmasa HiScroll profili seçin');
       return;
     }
     const qty = Math.floor(Number(followerAmount));
@@ -518,7 +558,9 @@ export function AdminModal({
     }
   }
 
-  const pendingCount = requests.filter((r) => r.status === 'pending').length;
+  const pendingCount =
+    requests.filter((r) => r.status === 'pending').length +
+    plusRequests.filter((r) => r.status === 'pending').length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 sm:p-5 backdrop-blur-sm">
@@ -634,7 +676,7 @@ export function AdminModal({
             }`}
           >
             <Clapperboard className="h-3.5 w-3.5" />
-            RoScroll İdarəsi ({roAccounts.length})
+            HiScroll İdarəsi ({roAccounts.length})
           </button>
         </div>
 
@@ -721,6 +763,7 @@ export function AdminModal({
                           <th className="px-4 py-3 font-semibold">Parol</th>
                           <th className="px-4 py-3 font-semibold">Telefon nömrəsi</th>
                           <th className="px-4 py-3 font-semibold">Tiklər (max 3)</th>
+                          <th className="px-4 py-3 font-semibold">HiChat Plus</th>
                           <th className="px-4 py-3 font-semibold">Kilidli temalar</th>
                           <th className="px-4 py-3 text-right font-semibold">Əməliyyatlar</th>
                         </tr>
@@ -739,10 +782,15 @@ export function AdminModal({
                                   <div>
                                     <div className="flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
                                       <span>{u.username}</span>
-                                      <VerifiedBadges badges={u.badges} username={u.username} userId={u.id} />
+                                      <VerifiedBadges
+                                        badges={u.badges}
+                                        username={u.username}
+                                        userId={u.id}
+                                        isPlus={u.isPlus}
+                                      />
                                     </div>
                                     <div className="text-[11px] text-slate-500">
-                                      {u.role === 'admin' ? 'Admin (MR ROBLOX CHAT)' : 'İstifadəçi'}
+                                      {u.role === 'admin' ? 'Admin (HiChat)' : 'İstifadəçi'}
                                     </div>
                                   </div>
                                 </div>
@@ -791,6 +839,27 @@ export function AdminModal({
                                       </button>
                                     );
                                   })}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-col items-start gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleUserPlus(u, !u.isPlus)}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-bold transition ${
+                                      u.isPlus
+                                        ? 'border-amber-400/60 bg-gradient-to-r from-amber-500/20 to-violet-500/20 text-amber-700 dark:text-amber-300'
+                                        : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <PlusBadge sizeClass="h-3.5 w-3.5" />
+                                    <span>{u.isPlus ? 'Plus Aktiv (Ləğv et)' : 'Plus ver (1 ay)'}</span>
+                                  </button>
+                                  {u.isPlus && u.plusInfo?.expiresAt && (
+                                    <span className="text-[10px] font-mono-num text-slate-400">
+                                      {new Date(u.plusInfo.expiresAt).toLocaleDateString('az-AZ')}
+                                    </span>
+                                  )}
                                 </div>
                               </td>
                               <td className="px-4 py-3">
@@ -1064,7 +1133,12 @@ export function AdminModal({
                                 <Avatar src={u.avatarUrl} name={u.username} size="xs" />
                                 <span className="inline-flex items-center gap-1 text-xs font-semibold">
                                   {u.username}
-                                  <VerifiedBadges badges={u.badges} username={u.username} userId={u.id} />
+                                  <VerifiedBadges
+                                    badges={u.badges}
+                                    username={u.username}
+                                    userId={u.id}
+                                    isPlus={u.isPlus}
+                                  />
                                 </span>
                               </div>
                               <input
@@ -1139,56 +1213,130 @@ export function AdminModal({
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -8 }}
-                  className="space-y-3"
+                  className="space-y-6"
                 >
-                  {requests.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hələ telefon nömrəsi dəyişdirmə icazə istəyi yoxdur.
+                  {/* HiChat Plus Ödəniş Sorğuları */}
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      <PlusBadge sizeClass="h-4 w-4" />
+                      <h3 className="font-display text-sm font-bold">
+                        HiChat Plus Ödəniş Sorğuları
+                      </h3>
                     </div>
-                  ) : (
-                    requests.map((r) => (
-                      <div
-                        key={r.id}
-                        className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 p-4 dark:border-slate-800"
-                      >
-                        <div>
-                          <div className="text-sm font-bold">{r.username}</div>
-                          <div className="mt-0.5 text-xs text-slate-500">
-                            Hazırkı nömrə: <span className="font-mono-num">{r.phone}</span> ·{' '}
-                            {new Date(r.createdAt).toLocaleString('az-AZ')}
-                          </div>
-                        </div>
-                        {r.status === 'pending' ? (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => resolveRequest(r.id, 'rejected')}
-                              className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                              Rədd et
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => resolveRequest(r.id, 'approved')}
-                              className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                              Qəbul et
-                            </button>
-                          </div>
-                        ) : (
-                          <span
-                            className={`text-xs font-semibold ${
-                              r.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
-                            }`}
-                          >
-                            {r.status === 'approved' ? 'Qəbul edildi' : 'Rədd edildi'}
-                          </span>
-                        )}
+                    {plusRequests.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                        Hələ HiChat Plus sifarişi yoxdur.
                       </div>
-                    ))
-                  )}
+                    ) : (
+                      plusRequests.map((pr) => (
+                        <div
+                          key={pr.id}
+                          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-300/50 bg-amber-50/40 p-4 dark:border-amber-500/30 dark:bg-amber-950/15"
+                        >
+                          <div>
+                            <div className="flex items-center gap-1.5 text-sm font-bold">
+                              <PlusBadge sizeClass="h-4 w-4" />
+                              <span>{pr.username}</span>
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                                {pr.priceAzn.toFixed(2)} ₼
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              {pr.monthNumber}-ci ay abunəlik · {new Date(pr.createdAt).toLocaleString('az-AZ')}
+                            </div>
+                            {pr.note && (
+                              <div className="mt-1 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] text-slate-700 dark:bg-slate-900/80 dark:text-slate-200">
+                                Qeyd: {pr.note}
+                              </div>
+                            )}
+                          </div>
+                          {pr.status === 'pending' ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => resolvePlusRequest(pr.id, 'rejected')}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                Rədd et
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => resolvePlusRequest(pr.id, 'approved')}
+                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                Ödənişi təsdiqlə və Plus aç
+                              </button>
+                            </div>
+                          ) : (
+                            <span
+                              className={`text-xs font-semibold ${
+                                pr.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
+                              }`}
+                            >
+                              {pr.status === 'approved' ? 'Təsdiqləndi (Plus aktiv)' : 'Rədd edildi'}
+                            </span>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Telefon nömrəsi dəyişdirmə icazə istəkləri */}
+                  <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
+                    <h3 className="font-display text-sm font-bold">
+                      Telefon nömrəsi dəyişdirmə icazə istəkləri
+                    </h3>
+                    {requests.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800">
+                        Hələ telefon nömrəsi dəyişdirmə icazə istəyi yoxdur.
+                      </div>
+                    ) : (
+                      requests.map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 p-4 dark:border-slate-800"
+                        >
+                          <div>
+                            <div className="text-sm font-bold">{r.username}</div>
+                            <div className="mt-0.5 text-xs text-slate-500">
+                              Hazırkı nömrə: <span className="font-mono-num">{r.phone}</span> ·{' '}
+                              {new Date(r.createdAt).toLocaleString('az-AZ')}
+                            </div>
+                          </div>
+                          {r.status === 'pending' ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => resolveRequest(r.id, 'rejected')}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                Rədd et
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => resolveRequest(r.id, 'approved')}
+                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                Qəbul et
+                              </button>
+                            </div>
+                          ) : (
+                            <span
+                              className={`text-xs font-semibold ${
+                                r.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
+                              }`}
+                            >
+                              {r.status === 'approved' ? 'Qəbul edildi' : 'Rədd edildi'}
+                            </span>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </motion.div>
               )}
               {tab === 'calls' && (
@@ -1265,7 +1413,12 @@ export function AdminModal({
                                   />
                                   <span className="inline-flex items-center gap-1 text-xs font-semibold">
                                     {uname}
-                                    <VerifiedBadges badges={participant?.badges} username={uname} userId={pid} />
+                                    <VerifiedBadges
+                                      badges={participant?.badges}
+                                      username={uname}
+                                      userId={pid}
+                                      isPlus={participant?.isPlus}
+                                    />
                                   </span>
                                   {pid !== me.id && (
                                     <div className="flex flex-wrap items-center gap-1">
@@ -1321,10 +1474,10 @@ export function AdminModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display text-sm font-bold">
-                        RoScroll Takipçi, Baxış və Bəyənmə İdarəetməsi
+                        HiScroll Takipçi, Baxış və Bəyənmə İdarəetməsi
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        İstənilən RoScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.
+                        İstənilən HiScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.
                       </p>
                     </div>
                     <button
@@ -1339,7 +1492,7 @@ export function AdminModal({
 
                   {roAccounts.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hələ heç bir RoScroll hesabı yaradılmayıb.
+                      Hələ heç bir HiScroll hesabı yaradılmayıb.
                     </div>
                   ) : (
                     (() => {
@@ -1356,7 +1509,7 @@ export function AdminModal({
                           <div className="rounded-2xl border border-slate-200 p-4 space-y-4 dark:border-slate-800">
                             <div>
                               <label className="mb-1.5 block text-xs font-bold">
-                                1. RoScroll Profilini seçin
+                                1. HiScroll Profilini seçin
                               </label>
                               <select
                                 value={selectedAcc?.id || ''}
@@ -1387,7 +1540,10 @@ export function AdminModal({
                                   <div className="min-w-0">
                                     <div className="flex items-center gap-1 truncate text-xs font-bold">
                                       <span className="truncate">{selectedAcc.displayName} (@{selectedAcc.handle})</span>
-                                      <VerifiedBadges badges={selectedAcc.badges} />
+                                      <VerifiedBadges
+                                        badges={selectedAcc.badges}
+                                        isPlus={selectedAcc.isPlus}
+                                      />
                                     </div>
                                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                       Takipçi: <span className="font-mono-num font-bold">{selectedAcc.followersCount}</span> · Video/Şəkil: {selectedAcc.postsCount}
@@ -1404,7 +1560,7 @@ export function AdminModal({
                                   onClick={() =>
                                     copyPassword(selectedAcc.id, selectedAcc.passwordPlain)
                                   }
-                                  title="RoScroll şifrəsini kopyala"
+                                  title="HiScroll şifrəsini kopyala"
                                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-slate-200/70 dark:border-slate-700 dark:hover:bg-slate-800"
                                 >
                                   {copiedUserId === selectedAcc.id ? (

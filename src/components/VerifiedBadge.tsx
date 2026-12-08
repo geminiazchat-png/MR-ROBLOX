@@ -62,23 +62,64 @@ export function VerifiedBadge({
   );
 }
 
+export function PlusBadge({
+  className = '',
+  sizeClass = 'h-4 w-4',
+}: {
+  className?: string;
+  sizeClass?: string;
+}) {
+  return (
+    <span
+      title="HiChat Plus üzvü"
+      aria-label="HiChat Plus üzvü"
+      className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        className={`${sizeClass} drop-shadow-[0_1px_2px_rgba(245,158,11,0.45)]`}
+        fill="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id="hc-plus-grad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#F59E0B" />
+            <stop offset="55%" stopColor="#EC4899" />
+            <stop offset="100%" stopColor="#8B5CF6" />
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="20" height="20" rx="6" fill="url(#hc-plus-grad)" />
+        <path
+          d="M12 7v10M7 12h10"
+          stroke="#FFFFFF"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
 export function VerifiedBadges({
   badges,
   username,
   userId,
+  isPlus = false,
   className = '',
   sizeClass = 'h-4 w-4',
 }: {
   badges?: BadgeType[] | null;
   username?: string | null;
   userId?: string | null;
+  isPlus?: boolean;
   className?: string;
   sizeClass?: string;
 }) {
   const list = resolveAccountBadges(badges, username, userId);
-  if (list.length === 0) return null;
+  if (list.length === 0 && !isPlus) return null;
   return (
     <span className={`inline-flex shrink-0 items-center gap-0.5 align-middle ${className}`}>
+      {isPlus && <PlusBadge sizeClass={sizeClass} />}
       {list.map((b) => (
         <VerifiedBadge key={b} badge={b} sizeClass={sizeClass} />
       ))}

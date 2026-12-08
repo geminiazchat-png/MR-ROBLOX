@@ -11,10 +11,12 @@ import {
   MessageRow,
   PendingCallRecord,
   PhoneRequestJoined,
+  PlusRequestRecord,
   PushSubscriptionRow,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  UserPlusRecord,
 } from './store.ts';
 
 export function createSqliteStore(): ChatStore {
@@ -908,6 +910,106 @@ export function createSqliteStore(): ChatStore {
       db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
         'msg_replies_v1',
         JSON.stringify(map),
+      );
+    },
+
+    // --- HICHAT PLUS MEMBERSHIP & REQUESTS ---
+    async getUserPlusMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_plus_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, UserPlusRecord>;
+        }
+        return {};
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserPlus(userId, record) {
+      const map = await this.getUserPlusMap();
+      map[userId] = record;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_plus_v1',
+        JSON.stringify(map),
+      );
+    },
+
+    async getPlusRequests() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('plus_requests_v1') as { value: string } | undefined;
+      if (!row?.value) return [];
+      try {
+        const parsed = JSON.parse(row.value);
+        return Array.isArray(parsed) ? (parsed as PlusRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createPlusRequest(reqItem) {
+      const list = await this.getPlusRequests();
+      list.unshift(reqItem);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'plus_requests_v1',
+        JSON.stringify(list.slice(0, 300)),
+      );
+    },
+
+    async resolvePlusRequest(requestId, decision, resolvedAt) {
+      const list = await this.getPlusRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: PlusRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'plus_requests_v1',
+        JSON.stringify(list),
+      );
+      return updated;
+    },
+
+    async isStripeSessionUsed(sessionId) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('plus_stripe_sessions_v1') as { value: string } | undefined;
+      if (!row?.value) return false;
+      try {
+        const list = JSON.parse(row.value) as string[];
+        return Array.isArray(list) && list.includes(sessionId);
+      } catch {
+        return false;
+      }
+    },
+
+    async markStripeSessionUsed(sessionId) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('plus_stripe_sessions_v1') as { value: string } | undefined;
+      let list: string[] = [];
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (Array.isArray(parsed)) list = parsed;
+        } catch {
+          list = [];
+        }
+      }
+      if (!list.includes(sessionId)) {
+        list.push(sessionId);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'plus_stripe_sessions_v1',
+        JSON.stringify(list.slice(-500)),
       );
     },
   };
