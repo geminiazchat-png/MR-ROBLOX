@@ -457,6 +457,17 @@ async function startServer() {
           if (set.size === 0) {
             userSockets.delete(userId);
             setTimeout(async () => {
+              if ((userSockets.get(userId)?.size || 0) > 0) return;
+              const lastSeenNow = await store
+                .updateUserLastSeen(userId, Date.now())
+                .catch(() => ({}));
+              wsBroadcastAll({
+                type: 'presence:sync',
+                onlineUserIds: Array.from(userSockets.keys()),
+                lastSeenByUser: lastSeenNow,
+              });
+            }, 1200);
+            setTimeout(async () => {
               // If user reconnected quickly (e.g. mobile network blip), keep call & voice state
               if ((userSockets.get(userId)?.size || 0) > 0) return;
               for (const [key, call] of activeDirectCalls.entries()) {
@@ -473,14 +484,6 @@ async function startServer() {
                   if (members.size === 0) groupVoiceRooms.delete(gId);
                 }
               }
-              const lastSeenOnDisconnect = await store
-                .updateUserLastSeen(userId, Date.now())
-                .catch(() => ({}));
-              wsBroadcastAll({
-                type: 'presence:sync',
-                onlineUserIds: Array.from(userSockets.keys()),
-                lastSeenByUser: lastSeenOnDisconnect,
-              });
             }, 8000);
           }
         }

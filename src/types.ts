@@ -244,6 +244,102 @@ export const MSG_THEME_CATALOG: {
   })),
 ];
 
+export type LockedBorderId =
+  | 'retro_pixel'
+  | 'controller'
+  | 'rgb_neon'
+  | 'cyber_mech'
+  | 'gamer_cat'
+  | 'level_up';
+
+export type BorderId = 'none' | LockedBorderId;
+
+export const LOCKED_BORDER_IDS: LockedBorderId[] = [
+  'retro_pixel',
+  'controller',
+  'rgb_neon',
+  'cyber_mech',
+  'gamer_cat',
+  'level_up',
+];
+
+export const ALL_BORDER_IDS: BorderId[] = ['none', ...LOCKED_BORDER_IDS];
+
+export interface AvatarBorderCatalogItem {
+  id: LockedBorderId;
+  label: string;
+  preview: string;
+  priceAzn: number;
+  accentColor: string;
+}
+
+export const BORDER_CATALOG: AvatarBorderCatalogItem[] = [
+  {
+    id: 'retro_pixel',
+    label: 'Retro Pixel',
+    preview: 'Joystick, piksel ürəklər & ulduzlar',
+    priceAzn: 5.99,
+    accentColor: '#8B5CF6',
+  },
+  {
+    id: 'controller',
+    label: 'Controller',
+    preview: 'Gamepad çərçivə & qulaqlıq',
+    priceAzn: 5.99,
+    accentColor: '#3B82F6',
+  },
+  {
+    id: 'rgb_neon',
+    label: 'RGB Neon',
+    preview: 'Canlı neon konsol işığı',
+    priceAzn: 5.99,
+    accentColor: '#EC4899',
+  },
+  {
+    id: 'cyber_mech',
+    label: 'Cyber Mech',
+    preview: 'Zirehli antena & zümrüd parıltı',
+    priceAzn: 8.99,
+    accentColor: '#10B981',
+  },
+  {
+    id: 'gamer_cat',
+    label: 'Gamer Cat',
+    preview: 'Qulaqlıqlı pişik & pəncə çərçivəsi',
+    priceAzn: 8.99,
+    accentColor: '#0EA5E9',
+  },
+  {
+    id: 'level_up',
+    label: 'Level Up',
+    preview: 'Yaşıl əjdaha & LVL UP gerbi',
+    priceAzn: 8.99,
+    accentColor: '#A855F7',
+  },
+];
+
+export interface PricingItemInfo {
+  itemKey: string;
+  label: string;
+  category: 'plus' | 'theme' | 'border';
+  defaultPriceAzn: number;
+  permanentPriceAzn: number;
+  regularPriceAzn: number;
+  priceAzn: number;
+  promoPriceAzn: number | null;
+  promoExpiresAt: number | null;
+  isPromoActive: boolean;
+}
+
+export type PricingMap = Record<string, PricingItemInfo>;
+
+export type MessageDeliveryState = 'sent' | 'delivered' | 'read';
+
+export interface RoomReceipts {
+  deliveredByUser: Record<string, number>;
+  readByUser: Record<string, number>;
+}
+
 export type PlusPlan = 'plus' | 'ultraplus';
 export type PlusTier = 'none' | PlusPlan;
 export type PlusPaymentMethod = 'm10' | 'card';
@@ -275,6 +371,9 @@ export interface UserMe {
   canChangePhone: boolean;
   createdAt: number;
   lastSeenAt?: number | null;
+  bio?: string;
+  activeAvatarBorder?: BorderId;
+  unlockedBorders?: LockedBorderId[];
   badges?: BadgeType[];
   isPlus?: boolean;
   plusTier?: PlusTier;
@@ -289,6 +388,9 @@ export interface PublicUser {
   activeMsgTheme: MsgTheme;
   unlockedThemes: LockedMsgTheme[];
   lastSeenAt?: number | null;
+  bio?: string;
+  activeAvatarBorder?: BorderId;
+  unlockedBorders?: LockedBorderId[];
   badges?: BadgeType[];
   isPlus?: boolean;
   plusTier?: PlusTier;
@@ -367,6 +469,32 @@ export interface ThemeRequestRecord {
   resolvedAt: number | null;
 }
 
+export interface BorderRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  borderId: LockedBorderId;
+  borderLabel: string;
+  priceAzn: number;
+  paymentMethod: PlusPaymentMethod;
+  last4: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface RegistrationRequestRecord {
+  id: string;
+  requestedName: string;
+  status: 'pending' | 'approved_manual' | 'approved_auto' | 'rejected';
+  createdUserId: string | null;
+  createdUsername: string | null;
+  createdPasswordPlain?: string | null;
+  claimed: boolean;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 export interface AdminActiveCallRecord {
   id: string;
   kind: 'direct' | 'group';
@@ -395,6 +523,7 @@ export interface RoScrollAccount {
   tutorialCompleted: boolean;
   createdAt: number;
   badges?: BadgeType[];
+  avatarBorder?: BorderId;
   isPlus?: boolean;
   plusTier?: PlusTier;
 }
@@ -407,6 +536,7 @@ export interface RoScrollPost {
   authorAvatarUrl: string | null;
   authorChatUserId: string | null;
   authorBadges?: BadgeType[];
+  authorAvatarBorder?: BorderId;
   authorIsPlus?: boolean;
   authorPlusTier?: PlusTier;
   mediaType: 'video' | 'image';
@@ -432,6 +562,7 @@ export interface RoScrollComment {
   authorDisplayName: string;
   authorAvatarUrl: string | null;
   authorBadges?: BadgeType[];
+  authorAvatarBorder?: BorderId;
   authorIsPlus?: boolean;
   authorPlusTier?: PlusTier;
   content: string;

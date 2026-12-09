@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export const ASSETS = {
-  logo: '/src/assets/images/roblox_chat_logo_1796471595954.jpg',
+  logo: '/assets/aistudio/logo_b7843fb4.jpg',
   defaultGroup: '/src/assets/images/default_group_avatar_1796471596205.jpg',
   loginHero: '/src/assets/images/login_hero_art_1796471595981.jpg',
 };

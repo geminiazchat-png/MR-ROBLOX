@@ -5,18 +5,24 @@ import { db, uploadsDir, vaultKey } from './db.ts';
 
 const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 import {
+  BorderRequestRecord,
   ChatStore,
   DbUser,
   GroupRecord,
+  LOCKED_BORDER_IDS,
+  LockedBorderId,
   MessageRow,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
+  PriceOverrideRecord,
   PushSubscriptionRow,
+  RegistrationRequestRecord,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
   ThemeRequestRecord,
+  UserBordersRecord,
   UserPlusRecord,
 } from './store.ts';
 
@@ -1084,20 +1090,23 @@ export function createSqliteStore(): ChatStore {
       return updated;
     },
 
-    async getRoomReadMap(userId) {
+    async getAllRoomReadsMap() {
       const row = db
         .prepare('SELECT value FROM app_settings WHERE key = ?')
         .get('user_room_reads_v1') as { value: string } | undefined;
       if (!row?.value) return {};
       try {
         const all = JSON.parse(row.value) as Record<string, Record<string, unknown>>;
-        const mine = all?.[userId];
-        if (!mine || typeof mine !== 'object') return {};
-        const out: Record<string, number> = {};
-        for (const [k, v] of Object.entries(mine)) {
-          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-            out[k] = v;
+        const out: Record<string, Record<string, number>> = {};
+        for (const [uid, rooms] of Object.entries(all || {})) {
+          if (!rooms || typeof rooms !== 'object') continue;
+          const clean: Record<string, number> = {};
+          for (const [rk, ts] of Object.entries(rooms)) {
+            if (typeof ts === 'number' && Number.isFinite(ts) && ts >= 0) {
+              clean[rk] = ts;
+            }
           }
+          out[uid] = clean;
         }
         return out;
       } catch {
@@ -1105,19 +1114,13 @@ export function createSqliteStore(): ChatStore {
       }
     },
 
+    async getRoomReadMap(userId) {
+      const all = await this.getAllRoomReadsMap();
+      return all[userId] || {};
+    },
+
     async markRoomRead(userId, roomKey, readAt = Date.now()) {
-      const row = db
-        .prepare('SELECT value FROM app_settings WHERE key = ?')
-        .get('user_room_reads_v1') as { value: string } | undefined;
-      let all: Record<string, Record<string, number>> = {};
-      if (row?.value) {
-        try {
-          const parsed = JSON.parse(row.value);
-          if (parsed && typeof parsed === 'object') all = parsed;
-        } catch {
-          all = {};
-        }
-      }
+      const all = await this.getAllRoomReadsMap();
       const mine = { ...(all[userId] || {}) };
       const ts = Number.isFinite(readAt) && readAt > 0 ? readAt : Date.now();
       mine[roomKey] = Math.max(mine[roomKey] || 0, ts);
@@ -1127,6 +1130,68 @@ export function createSqliteStore(): ChatStore {
         JSON.stringify(all),
       );
       return mine;
+    },
+
+    async getRoomDeliveredMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('room_delivered_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const all = JSON.parse(row.value) as Record<string, Record<string, unknown>>;
+        const out: Record<string, Record<string, number>> = {};
+        for (const [rk, users] of Object.entries(all || {})) {
+          if (!users || typeof users !== 'object') continue;
+          const clean: Record<string, number> = {};
+          for (const [uid, ts] of Object.entries(users)) {
+            if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+              clean[uid] = ts;
+            }
+          }
+          out[rk] = clean;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async markRoomDelivered(userId, roomKey, deliveredAt = Date.now()) {
+      const all = await this.getRoomDeliveredMap();
+      const room = { ...(all[roomKey] || {}) };
+      const ts = Number.isFinite(deliveredAt) && deliveredAt > 0 ? deliveredAt : Date.now();
+      if ((room[userId] || 0) >= ts) {
+        return room;
+      }
+      room[userId] = ts;
+      all[roomKey] = room;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'room_delivered_v1',
+        JSON.stringify(all),
+      );
+      return room;
+    },
+
+    async markRoomsDeliveredBatch(userId, roomKeys, deliveredAt = Date.now()) {
+      const all = await this.getRoomDeliveredMap();
+      const ts = Number.isFinite(deliveredAt) && deliveredAt > 0 ? deliveredAt : Date.now();
+      let changed = false;
+      for (const rk of roomKeys) {
+        if (!rk) continue;
+        const room = { ...(all[rk] || {}) };
+        if ((room[userId] || 0) < ts) {
+          room[userId] = ts;
+          all[rk] = room;
+          changed = true;
+        }
+      }
+      if (changed) {
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'room_delivered_v1',
+          JSON.stringify(all),
+        );
+      }
+      return all;
     },
 
     async countUnreadForRooms(userId, roomKeys, readMap, fallbackTs) {
@@ -1142,6 +1207,229 @@ export function createSqliteStore(): ChatStore {
         if (cnt > 0) out[rk] = cnt;
       }
       return out;
+    },
+
+    // --- FRIENDS, BIOS, BORDERS, REGISTRATION REQUESTS & PRICING ---
+    async getUserFriendsMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_friends_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const out: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (Array.isArray(v)) {
+            out[k] = Array.from(new Set(v.filter((x): x is string => typeof x === 'string' && x !== k)));
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async getFriendsForUser(userId) {
+      const map = await this.getUserFriendsMap();
+      return map[userId] || [];
+    },
+
+    async addFriend(userId, friendId) {
+      if (!friendId || friendId === userId) return this.getFriendsForUser(userId);
+      const map = await this.getUserFriendsMap();
+      const list = Array.from(new Set([...(map[userId] || []), friendId]));
+      map[userId] = list;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_friends_v1',
+        JSON.stringify(map),
+      );
+      return list;
+    },
+
+    async removeFriend(userId, friendId) {
+      const map = await this.getUserFriendsMap();
+      const list = (map[userId] || []).filter((id) => id !== friendId);
+      map[userId] = list;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_friends_v1',
+        JSON.stringify(map),
+      );
+      return list;
+    },
+
+    async getUserBiosMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_bios_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (typeof v === 'string') out[k] = v;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserBio(userId, bio) {
+      const map = await this.getUserBiosMap();
+      const clean = String(bio || '').trim().slice(0, 240);
+      map[userId] = clean;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_bios_v1',
+        JSON.stringify(map),
+      );
+      return clean;
+    },
+
+    async getUserBordersMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_borders_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, Partial<UserBordersRecord>>;
+        const out: Record<string, UserBordersRecord> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          const unlocked = Array.isArray(v?.unlocked)
+            ? v.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
+            : [];
+          const active =
+            v?.active && v.active !== 'none' && unlocked.includes(v.active as LockedBorderId)
+              ? v.active
+              : 'none';
+          out[k] = { unlocked, active };
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserBorders(userId, record) {
+      const map = await this.getUserBordersMap();
+      const unlocked = Array.from(
+        new Set(record.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))),
+      );
+      const active =
+        record.active && record.active !== 'none' && unlocked.includes(record.active as LockedBorderId)
+          ? record.active
+          : 'none';
+      const clean: UserBordersRecord = { unlocked, active };
+      map[userId] = clean;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_borders_v1',
+        JSON.stringify(map),
+      );
+      return clean;
+    },
+
+    async getBorderRequests() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('border_requests_v1') as { value: string } | undefined;
+      if (!row?.value) return [];
+      try {
+        const parsed = JSON.parse(row.value);
+        return Array.isArray(parsed) ? (parsed as BorderRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createBorderRequest(reqItem) {
+      const list = await this.getBorderRequests();
+      list.unshift(reqItem);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'border_requests_v1',
+        JSON.stringify(list.slice(0, 300)),
+      );
+    },
+
+    async resolveBorderRequest(requestId, decision, resolvedAt) {
+      const list = await this.getBorderRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: BorderRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'border_requests_v1',
+        JSON.stringify(list),
+      );
+      return updated;
+    },
+
+    async getRegistrationRequests() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('reg_requests_v1') as { value: string } | undefined;
+      if (!row?.value) return [];
+      try {
+        const parsed = JSON.parse(row.value);
+        return Array.isArray(parsed) ? (parsed as RegistrationRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async getRegistrationRequestById(id) {
+      const list = await this.getRegistrationRequests();
+      return list.find((r) => r.id === id) || null;
+    },
+
+    async createRegistrationRequest(reqItem) {
+      const list = await this.getRegistrationRequests();
+      list.unshift(reqItem);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'reg_requests_v1',
+        JSON.stringify(list.slice(0, 300)),
+      );
+    },
+
+    async updateRegistrationRequest(id, patch) {
+      const list = await this.getRegistrationRequests();
+      const idx = list.findIndex((r) => r.id === id);
+      if (idx === -1) return null;
+      const updated: RegistrationRequestRecord = { ...list[idx], ...patch };
+      list[idx] = updated;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'reg_requests_v1',
+        JSON.stringify(list),
+      );
+      return updated;
+    },
+
+    async getPriceOverrides() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('price_overrides_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, PriceOverrideRecord>;
+        }
+        return {};
+      } catch {
+        return {};
+      }
+    },
+
+    async setPriceOverride(itemKey, record) {
+      const map = await this.getPriceOverrides();
+      map[itemKey] = record;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'price_overrides_v1',
+        JSON.stringify(map),
+      );
+      return map;
     },
   };
 }

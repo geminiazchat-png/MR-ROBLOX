@@ -38,7 +38,11 @@ import {
 } from '../pushNotifications';
 import {
   BADGE_CATALOG,
+  BORDER_CATALOG,
+  BorderId,
+  BorderRequestRecord,
   GamingMsgTheme,
+  LockedBorderId,
   MSG_COLOR_CATALOG,
   MSG_GAMING_THEME_CATALOG,
   MsgTheme,
@@ -46,6 +50,7 @@ import {
   PlusPlan,
   PlusRequestRecord,
   PlusTier,
+  PricingMap,
   ThemeMode,
   ThemeRequestRecord,
   UserMe,
@@ -67,6 +72,7 @@ const BANK_CARD_TARGET_NUMBER = '5243 7544 5171 7290';
 interface ProfileModalProps {
   me: UserMe;
   pendingPhoneRequest: boolean;
+  pricing?: PricingMap;
   onClose: () => void;
   onUpdated: (user: UserMe) => void;
   onPhoneRequested: () => void;
@@ -79,6 +85,7 @@ interface ProfileModalProps {
 export function ProfileModal({
   me,
   pendingPhoneRequest,
+  pricing: initialPricing,
   onClose,
   onUpdated,
   onPhoneRequested,
@@ -90,9 +97,14 @@ export function ProfileModal({
   const [username, setUsername] = useState(me.username);
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState(me.phone);
+  const [bio, setBio] = useState(me.bio || '');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(me.avatarUrl);
   const [themeMode, setThemeMode] = useState<ThemeMode>(me.themeMode);
   const [activeMsgTheme, setActiveMsgTheme] = useState<MsgTheme>(me.activeMsgTheme);
+  const [activeAvatarBorder, setActiveAvatarBorder] = useState<BorderId>(
+    me.activeAvatarBorder || 'none',
+  );
+  const [pricingMap, setPricingMap] = useState<PricingMap>(initialPricing || {});
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
   const [reqLoading, setReqLoading] = useState(false);
@@ -138,6 +150,24 @@ export function ProfileModal({
   const [themePayBusy, setThemePayBusy] = useState(false);
   const themeCheckoutRef = useRef<HTMLDivElement>(null);
 
+  // Profil Kənarlıqları (Avatar Borders) Purchase State
+  const [pendingBorderReqs, setPendingBorderReqs] = useState<BorderRequestRecord[]>([]);
+  const [checkoutBorderId, setCheckoutBorderId] = useState<LockedBorderId | null>(null);
+  const [borderPayMethod, setBorderPayMethod] = useState<PlusPaymentMethod | null>(null);
+  const [borderLast4, setBorderLast4] = useState('');
+  const [borderPayBusy, setBorderPayBusy] = useState(false);
+  const borderCheckoutRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (initialPricing && Object.keys(initialPricing).length > 0) {
+      setPricingMap(initialPricing);
+    }
+  }, [initialPricing]);
+
+  useEffect(() => {
+    setActiveAvatarBorder(me.activeAvatarBorder || 'none');
+  }, [me.activeAvatarBorder]);
+
   useEffect(() => {
     apiFetch<{
       stripeConfigured: boolean;
@@ -160,13 +190,45 @@ export function ProfileModal({
     apiFetch<{ pendingRequests: ThemeRequestRecord[] }>('/api/themes/status')
       .then((res) => setPendingThemeReqs(res.pendingRequests || []))
       .catch(() => {});
+
+    apiFetch<{ pendingRequests: BorderRequestRecord[] }>('/api/borders/status')
+      .then((res) => setPendingBorderReqs(res.pendingRequests || []))
+      .catch(() => {});
+
+    if (!initialPricing || Object.keys(initialPricing).length === 0) {
+      apiFetch<{ pricing: PricingMap }>('/api/pricing')
+        .then((res) => {
+          if (res.pricing) setPricingMap(res.pricing);
+        })
+        .catch(() => {});
+    }
   }, [
     me.isPlus,
     me.plusTier,
     me.plusInfo?.monthsPurchased,
     me.plusInfo?.ultraMonthsPurchased,
     me.unlockedThemes.length,
+    me.unlockedBorders?.length,
+    initialPricing,
   ]);
+
+  function getLivePrice(itemKey: string, fallbackPrice: number) {
+    const entry = pricingMap[itemKey];
+    if (!entry) {
+      return {
+        priceAzn: fallbackPrice,
+        regularPriceAzn: fallbackPrice,
+        isPromoActive: false,
+        promoExpiresAt: null as number | null,
+      };
+    }
+    return {
+      priceAzn: entry.priceAzn,
+      regularPriceAzn: entry.regularPriceAzn ?? entry.permanentPriceAzn ?? fallbackPrice,
+      isPromoActive: Boolean(entry.isPromoActive),
+      promoExpiresAt: entry.promoExpiresAt ?? null,
+    };
+  }
 
   async function handleEnablePhonePush() {
     setEnablingPush(true);
@@ -214,9 +276,11 @@ export function ProfileModal({
     try {
       const payload: Record<string, unknown> = {
         username,
+        bio: bio.trim(),
         avatarUrl,
         themeMode,
         activeMsgTheme,
+        activeAvatarBorder,
       };
       if (password) {
         payload.password = password;
@@ -399,6 +463,61 @@ export function ProfileModal({
     }
   }
 
+  function handleStartBorderPurchase(borderId: LockedBorderId) {
+    setError('');
+    setSuccess('');
+    setCheckoutBorderId(borderId);
+    setBorderPayMethod(null);
+    setBorderLast4('');
+    window.setTimeout(() => {
+      borderCheckoutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }
+
+  async function handleSubmitBorderRequest() {
+    if (!checkoutBorderId) return;
+    if (!borderPayMethod) {
+      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      return;
+    }
+    if (!/^\d{4}$/.test(borderLast4)) {
+      setError(
+        borderPayMethod === 'm10'
+          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
+          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+      );
+      return;
+    }
+    setBorderPayBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const res = await apiFetch<{ ok: boolean; request: BorderRequestRecord }>(
+        '/api/borders/request',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            borderId: checkoutBorderId,
+            paymentMethod: borderPayMethod,
+            last4: borderLast4,
+          }),
+        },
+      );
+      setPendingBorderReqs((prev) => [res.request, ...prev]);
+      const borderMeta = BORDER_CATALOG.find((b) => b.id === checkoutBorderId);
+      setCheckoutBorderId(null);
+      setBorderPayMethod(null);
+      setBorderLast4('');
+      setSuccess(
+        `Sifarişiniz qeydə alındı! Yoxlamadan sonra ${borderMeta?.label || 'profil kənarlığı'} aktivləşdiriləcək.`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+    } finally {
+      setBorderPayBusy(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
       <motion.div
@@ -427,7 +546,12 @@ export function ProfileModal({
         <form onSubmit={handleSave} className="mt-5 space-y-5">
           {/* Avatar Section */}
           <div className="flex flex-wrap items-center gap-4">
-            <Avatar src={avatarUrl} name={username} size="xl" />
+            <Avatar
+              src={avatarUrl}
+              name={username}
+              size="xl"
+              borderId={activeAvatarBorder}
+            />
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold">
                 <span>{username}</span>
@@ -526,6 +650,30 @@ export function ProfileModal({
                 icon={<Lock className="h-4 w-4" />}
               />
             </div>
+          </div>
+
+          {/* Bio Field */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="prof-bio"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Biyografi (özünüz haqqında)
+              </label>
+              <span className="font-mono-num text-[10px] text-slate-400">
+                {bio.length}/220
+              </span>
+            </div>
+            <textarea
+              id="prof-bio"
+              rows={2}
+              maxLength={220}
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder="Özünüz haqqında qısa məlumat yazın..."
+              className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-white"
+            />
           </div>
 
           {/* Phone Field with MR ROBLOX CHAT permission lock */}
@@ -712,23 +860,31 @@ export function ProfileModal({
           {/* HiChat Plus & UltraPlus Subscription Storefront */}
           {(() => {
             const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
-            const plusNextPrice =
-              plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? 0.99;
             const plusIsIntro =
               plusStatus?.isIntroPrice ?? me.plusInfo?.isIntroPrice ?? true;
             const plusIntroLeft =
               plusStatus?.introMonthsRemaining ??
               me.plusInfo?.introMonthsRemaining ??
               3;
+            const plusLive = getLivePrice(
+              plusIsIntro ? 'plus:plus_intro' : 'plus:plus_regular',
+              plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? (plusIsIntro ? 0.99 : 2.99),
+            );
+            const plusNextPrice = plusLive.priceAzn;
 
-            const ultraNextPrice =
-              plusStatus?.ultraNextPriceAzn ?? me.plusInfo?.ultraNextPriceAzn ?? 4.99;
             const ultraIsIntro =
               plusStatus?.ultraIsIntroPrice ?? me.plusInfo?.ultraIsIntroPrice ?? true;
             const ultraIntroLeft =
               plusStatus?.ultraIntroMonthsRemaining ??
               me.plusInfo?.ultraIntroMonthsRemaining ??
               3;
+            const ultraLive = getLivePrice(
+              ultraIsIntro ? 'plus:ultra_intro' : 'plus:ultra_regular',
+              plusStatus?.ultraNextPriceAzn ??
+                me.plusInfo?.ultraNextPriceAzn ??
+                (ultraIsIntro ? 4.99 : 9.99),
+            );
+            const ultraNextPrice = ultraLive.priceAzn;
 
             const selectedPrice =
               checkoutPlan === 'ultraplus' ? ultraNextPrice : plusNextPrice;
@@ -774,14 +930,26 @@ export function ProfileModal({
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {plusIsIntro
-                                ? `İlk 3 ay 0.99 ₼ (${plusIntroLeft} ay qalıb)`
-                                : 'Sonrakı aylar: 2.99 ₼ / ay'}
+                                ? `İlk 3 ay ${plusNextPrice.toFixed(2)} ₼ (${plusIntroLeft} ay qalıb)`
+                                : `Sonrakı aylar: ${plusNextPrice.toFixed(2)} ₼ / ay`}
                             </div>
                           </div>
                         </div>
                         <div className="text-right font-mono-num text-sm font-extrabold text-amber-600 dark:text-amber-300">
-                          {plusNextPrice.toFixed(2)} ₼
-                          <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                          {plusLive.isPromoActive && (
+                            <div className="text-[10px] line-through opacity-60">
+                              {plusLive.regularPriceAzn.toFixed(2)} ₼
+                            </div>
+                          )}
+                          <div>
+                            {plusNextPrice.toFixed(2)} ₼
+                            <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                          </div>
+                          {plusLive.isPromoActive && (
+                            <span className="mt-0.5 inline-block rounded bg-rose-500/20 px-1.5 py-0.2 text-[9px] font-extrabold text-rose-500">
+                              Kampaniya
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -829,14 +997,26 @@ export function ProfileModal({
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {ultraIsIntro
-                                ? `İlk 3 ay 4.99 ₼ (${ultraIntroLeft} ay qalıb)`
-                                : 'Sonrakı aylar: 9.99 ₼ / ay'}
+                                ? `İlk 3 ay ${ultraNextPrice.toFixed(2)} ₼ (${ultraIntroLeft} ay qalıb)`
+                                : `Sonrakı aylar: ${ultraNextPrice.toFixed(2)} ₼ / ay`}
                             </div>
                           </div>
                         </div>
                         <div className="text-right font-mono-num text-sm font-extrabold text-cyan-600 dark:text-cyan-300">
-                          {ultraNextPrice.toFixed(2)} ₼
-                          <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                          {ultraLive.isPromoActive && (
+                            <div className="text-[10px] line-through opacity-60">
+                              {ultraLive.regularPriceAzn.toFixed(2)} ₼
+                            </div>
+                          )}
+                          <div>
+                            {ultraNextPrice.toFixed(2)} ₼
+                            <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                          </div>
+                          {ultraLive.isPromoActive && (
+                            <span className="mt-0.5 inline-block rounded bg-rose-500/20 px-1.5 py-0.2 text-[9px] font-extrabold text-rose-500">
+                              Kampaniya
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1176,6 +1356,7 @@ export function ProfileModal({
                 const unlocked = me.unlockedThemes.includes(gTheme.id);
                 const pendingReq = pendingThemeReqs.find((r) => r.themeId === gTheme.id);
                 const selected = activeMsgTheme === gTheme.id;
+                const live = getLivePrice(`theme:${gTheme.id}`, gTheme.priceAzn);
                 return (
                   <button
                     key={gTheme.id}
@@ -1226,7 +1407,12 @@ export function ProfileModal({
                       ) : (
                         <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white dark:bg-indigo-600">
                           <Lock className="h-2.5 w-2.5" />
-                          {gTheme.priceAzn.toFixed(2)} ₼
+                          {live.isPromoActive && (
+                            <span className="line-through opacity-60 text-[9px]">
+                              {live.regularPriceAzn.toFixed(2)}
+                            </span>
+                          )}
+                          <span>{live.priceAzn.toFixed(2)} ₼</span>
                         </span>
                       )}
                     </div>
@@ -1241,7 +1427,7 @@ export function ProfileModal({
                       <span>{gTheme.preview}</span>
                       {!unlocked && !pendingReq && (
                         <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                          Almaq üçün toxun
+                          {live.isPromoActive ? 'Kampaniya · Al' : 'Almaq üçün toxun'}
                         </span>
                       )}
                     </div>
@@ -1273,6 +1459,10 @@ export function ProfileModal({
                 (t) => t.id === checkoutThemeId,
               );
               if (!selectedThemeMeta) return null;
+              const liveTheme = getLivePrice(
+                `theme:${selectedThemeMeta.id}`,
+                selectedThemeMeta.priceAzn,
+              );
               return (
                 <div
                   ref={themeCheckoutRef}
@@ -1281,7 +1471,7 @@ export function ProfileModal({
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-900 dark:text-white">
                       {selectedThemeMeta.label} teması — ödəniş üsulunu seçin (
-                      {selectedThemeMeta.priceAzn.toFixed(2)} ₼)
+                      {liveTheme.priceAzn.toFixed(2)} ₼)
                     </span>
                     <button
                       type="button"
@@ -1336,7 +1526,7 @@ export function ProfileModal({
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
                       <div>
                         <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          Ödənişi bu karta göndərin ({selectedThemeMeta.priceAzn.toFixed(2)} ₼):
+                          Ödənişi bu karta göndərin ({getLivePrice(`theme:${selectedThemeMeta.id}`, selectedThemeMeta.priceAzn).priceAzn.toFixed(2)} ₼):
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                           <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
@@ -1422,6 +1612,302 @@ export function ProfileModal({
                         >
                           <Check className="h-3.5 w-3.5" />
                           {themePayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Section 3: Profil Kənarlıqları (6 Animated Avatar Borders) */}
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                Profil Kənarlıqları
+              </span>
+              <div className="flex items-center gap-2">
+                {activeAvatarBorder !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveAvatarBorder('none')}
+                    className="rounded-lg border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Kənarlığı çıxart
+                  </button>
+                )}
+                <span className="text-[11px] text-slate-400">
+                  Canlı avatar çərçivələri (5.99 ₼ · 8.99 ₼)
+                </span>
+              </div>
+            </div>
+
+            <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
+              {BORDER_CATALOG.map((bItem) => {
+                const unlocked = (me.unlockedBorders || []).includes(bItem.id);
+                const pendingReq = pendingBorderReqs.find((r) => r.borderId === bItem.id);
+                const selected = activeAvatarBorder === bItem.id;
+                const live = getLivePrice(`border:${bItem.id}`, bItem.priceAzn);
+                return (
+                  <button
+                    key={bItem.id}
+                    type="button"
+                    onClick={() => {
+                      if (unlocked) {
+                        setActiveAvatarBorder(selected ? 'none' : bItem.id);
+                        return;
+                      }
+                      if (pendingReq) {
+                        setError('');
+                        setSuccess(
+                          `"${bItem.label}" sifarişiniz yoxlamadadır. Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.`,
+                        );
+                        return;
+                      }
+                      handleStartBorderPurchase(bItem.id);
+                    }}
+                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3 text-left transition-all ${
+                      selected
+                        ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-500/30 dark:border-blue-500 dark:bg-blue-950/30'
+                        : pendingReq
+                          ? 'border-amber-400/60 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
+                          : unlocked
+                            ? 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
+                            : 'border-slate-200/90 bg-slate-50/80 hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-indigo-500/50'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Avatar
+                        src={avatarUrl}
+                        name={username}
+                        size="md"
+                        borderId={bItem.id}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                          {bItem.label}
+                        </div>
+                        <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                          {bItem.preview}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0">
+                      {unlocked ? (
+                        selected ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            <Check className="h-3 w-3" />
+                            Aktiv
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                            Tax
+                          </span>
+                        )
+                      ) : pendingReq ? (
+                        <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                          Yoxlanılır
+                        </span>
+                      ) : (
+                        <div className="flex flex-col items-end">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white dark:bg-indigo-600">
+                            <Lock className="h-2.5 w-2.5" />
+                            {live.isPromoActive && (
+                              <span className="line-through opacity-60 text-[9px]">
+                                {live.regularPriceAzn.toFixed(2)}
+                              </span>
+                            )}
+                            <span>{live.priceAzn.toFixed(2)} ₼</span>
+                          </span>
+                          {live.isPromoActive && (
+                            <span className="mt-0.5 text-[9px] font-extrabold text-rose-500">
+                              Kampaniya
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {pendingBorderReqs.length > 0 && (
+              <div className="space-y-1.5">
+                {pendingBorderReqs.map((br) => (
+                  <div
+                    key={br.id}
+                    className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    <strong>{br.borderLabel}</strong> profil kənarlığı üçün ödəniş sorğunuz (
+                    {br.priceAzn.toFixed(2)} ₼ ·{' '}
+                    {br.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · son 4: {br.last4}) qeydə
+                    alınıb. Yoxlamadan sonra kənarlıq aktivləşdiriləcək.
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {checkoutBorderId && (() => {
+              const selectedBorderMeta = BORDER_CATALOG.find(
+                (b) => b.id === checkoutBorderId,
+              );
+              if (!selectedBorderMeta) return null;
+              const liveBorder = getLivePrice(
+                `border:${selectedBorderMeta.id}`,
+                selectedBorderMeta.priceAzn,
+              );
+              return (
+                <div
+                  ref={borderCheckoutRef}
+                  className="space-y-3 rounded-2xl border border-indigo-300/70 bg-slate-50/95 p-3.5 text-xs dark:border-indigo-500/40 dark:bg-slate-900/95"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {selectedBorderMeta.label} kənarlığı — ödəniş üsulunu seçin (
+                      {liveBorder.priceAzn.toFixed(2)} ₼)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutBorderId(null);
+                        setBorderPayMethod(null);
+                        setBorderLast4('');
+                      }}
+                      className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                    >
+                      Bağla
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBorderPayMethod('m10');
+                        setBorderLast4('');
+                        setError('');
+                      }}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                        borderPayMethod === 'm10'
+                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <Wallet className="h-4 w-4 text-emerald-500" />
+                      <span>m10</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBorderPayMethod('card');
+                        setBorderLast4('');
+                        setError('');
+                      }}
+                      className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                        borderPayMethod === 'card'
+                          ? 'border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-blue-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <CreditCard className="h-4 w-4 text-blue-500" />
+                      <span>Bank kartı</span>
+                    </button>
+                  </div>
+
+                  {borderPayMethod && (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
+                      <div>
+                        <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Ödənişi bu karta göndərin ({liveBorder.priceAzn.toFixed(2)} ₼):
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                          <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
+                            {borderPayMethod === 'm10'
+                              ? M10_TARGET_NUMBER
+                              : BANK_CARD_TARGET_NUMBER}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyRequisite(
+                                borderPayMethod,
+                                borderPayMethod === 'm10'
+                                  ? M10_TARGET_NUMBER
+                                  : BANK_CARD_TARGET_NUMBER,
+                              )
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            {copiedRequisite === borderPayMethod ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                <span>Kopyalandı</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                <span>Kopyala</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="border-sender-last4"
+                          className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                        >
+                          {borderPayMethod === 'm10'
+                            ? 'Nömrənizin son 4 rəqəmini qeyd edin'
+                            : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                        </label>
+                        <input
+                          id="border-sender-last4"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={4}
+                          value={borderLast4}
+                          onKeyDown={(e) => {
+                            if (e.key === ' ') e.preventDefault();
+                          }}
+                          onChange={(e) =>
+                            setBorderLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
+                          }
+                          placeholder="Yalnız 4 rəqəm (məs: 1234)"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                      </div>
+
+                      <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCheckoutBorderId(null);
+                            setBorderPayMethod(null);
+                            setBorderLast4('');
+                          }}
+                          className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          Ləğv et
+                        </button>
+                        <button
+                          type="button"
+                          disabled={borderPayBusy || borderLast4.length !== 4}
+                          onClick={handleSubmitBorderRequest}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {borderPayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
                         </button>
                       </div>
                     </div>

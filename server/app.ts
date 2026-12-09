@@ -10,19 +10,26 @@ import {
   verifyPassword,
 } from './crypto.ts';
 import {
+  ALL_BORDER_IDS,
   ALL_MSG_THEME_IDS,
   AllowedMsgTheme,
+  BORDER_CATALOG,
+  BorderId,
+  BorderRequestRecord,
   ChatStore,
   COLOR_MSG_THEME_IDS,
   DbUser,
   GAMING_MSG_THEME_IDS,
   GAMING_THEME_CATALOG,
   GamingMsgTheme,
+  getEffectivePrice,
   getNextPlanPriceInfo,
   getPublicUser,
   getUserPlusTier,
   isUserPlusActive,
+  LOCKED_BORDER_IDS,
   LOCKED_MSG_THEME_IDS,
+  LockedBorderId,
   makeDmRoomKey,
   PLUS_DURATION_MS,
   PLUS_INTRO_MONTHS,
@@ -31,8 +38,11 @@ import {
   PLUS_REGULAR_PRICE_AZN,
   PlusPaymentMethod,
   PlusPlan,
+  PriceOverrideRecord,
   RealtimeEmitter,
+  RegistrationRequestRecord,
   resolveUserBadges,
+  resolveUserBorders,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
@@ -184,7 +194,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   function isUserActiveOnSite(userId: string, now = Date.now()): boolean {
     const hiddenAt = foregroundHiddenAtMap.get(userId) || 0;
     const fgAt = foregroundActiveAtMap.get(userId) || 0;
-    if (hiddenAt > fgAt && now - hiddenAt < 180_000) {
+    if (hiddenAt > fgAt) {
       return false;
     }
     if (fgAt > 0 && now - fgAt < 75_000) {
@@ -196,14 +206,161 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     return false;
   }
 
+  function computeOnlineUserIds(now = Date.now()): string[] {
+    const candidates = new Set<string>([
+      ...foregroundActiveAtMap.keys(),
+      ...realtime.getOnlineUserIds(),
+    ]);
+    const online: string[] = [];
+    for (const uid of candidates) {
+      if (isUserActiveOnSite(uid, now)) {
+        online.push(uid);
+      }
+    }
+    return online;
+  }
+
+  function bgBroadcast(p: unknown) {
+    Promise.resolve(p).catch(() => {});
+  }
+
+  async function getUserEnrichmentMaps() {
+    const [badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides] =
+      await Promise.all([
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
+        store.getUserBiosMap(),
+        store.getUserBordersMap(),
+        store.getPriceOverrides(),
+      ]);
+    return { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides };
+  }
+
+  function buildPricingSnapshot(
+    overrides: Record<string, PriceOverrideRecord>,
+    now = Date.now(),
+  ) {
+    const out: Record<
+      string,
+      {
+        itemKey: string;
+        label: string;
+        category: 'plus' | 'theme' | 'border';
+        defaultPriceAzn: number;
+        permanentPriceAzn: number;
+        regularPriceAzn: number;
+        priceAzn: number;
+        promoPriceAzn: number | null;
+        promoExpiresAt: number | null;
+        isPromoActive: boolean;
+      }
+    > = {};
+    const defs: Array<{
+      itemKey: string;
+      label: string;
+      category: 'plus' | 'theme' | 'border';
+      defaultPriceAzn: number;
+    }> = [
+      {
+        itemKey: 'plus:plus_intro',
+        label: 'HiChat Plus (İlk 3 ay)',
+        category: 'plus',
+        defaultPriceAzn: PLUS_INTRO_PRICE_AZN,
+      },
+      {
+        itemKey: 'plus:plus_regular',
+        label: 'HiChat Plus (Sonrakı aylar)',
+        category: 'plus',
+        defaultPriceAzn: PLUS_REGULAR_PRICE_AZN,
+      },
+      {
+        itemKey: 'plus:ultra_intro',
+        label: 'UltraPlus (İlk 3 ay)',
+        category: 'plus',
+        defaultPriceAzn: ULTRAPLUS_INTRO_PRICE_AZN,
+      },
+      {
+        itemKey: 'plus:ultra_regular',
+        label: 'UltraPlus (Sonrakı aylar)',
+        category: 'plus',
+        defaultPriceAzn: ULTRAPLUS_REGULAR_PRICE_AZN,
+      },
+    ];
+    for (const tid of GAMING_MSG_THEME_IDS) {
+      defs.push({
+        itemKey: `theme:${tid}`,
+        label: `Mesaj Teması: ${GAMING_THEME_CATALOG[tid].label}`,
+        category: 'theme',
+        defaultPriceAzn: GAMING_THEME_CATALOG[tid].priceAzn,
+      });
+    }
+    for (const bid of LOCKED_BORDER_IDS) {
+      defs.push({
+        itemKey: `border:${bid}`,
+        label: `Profil Kənarlığı: ${BORDER_CATALOG[bid].label}`,
+        category: 'border',
+        defaultPriceAzn: BORDER_CATALOG[bid].priceAzn,
+      });
+    }
+    for (const d of defs) {
+      const eff = getEffectivePrice(d.itemKey, d.defaultPriceAzn, overrides, now);
+      out[d.itemKey] = {
+        itemKey: d.itemKey,
+        label: d.label,
+        category: d.category,
+        defaultPriceAzn: d.defaultPriceAzn,
+        permanentPriceAzn: eff.regularPriceAzn,
+        regularPriceAzn: eff.regularPriceAzn,
+        priceAzn: eff.priceAzn,
+        promoPriceAzn: eff.isPromoActive ? eff.priceAzn : null,
+        promoExpiresAt: eff.promoExpiresAt,
+        isPromoActive: eff.isPromoActive,
+      };
+    }
+    return out;
+  }
+
+  function buildRoomReceipts(
+    roomKey: string,
+    participants: string[],
+    allReadsMap: Record<string, Record<string, number>>,
+    deliveredMap: Record<string, Record<string, number>>,
+  ) {
+    const deliveredByUser: Record<string, number> = { ...(deliveredMap[roomKey] || {}) };
+    const readByUser: Record<string, number> = {};
+    for (const pid of participants) {
+      const readTs = allReadsMap?.[pid]?.[roomKey] || 0;
+      if (readTs > 0) {
+        readByUser[pid] = readTs;
+        if ((deliveredByUser[pid] || 0) < readTs) {
+          deliveredByUser[pid] = readTs;
+        }
+      }
+    }
+    return { deliveredByUser, readByUser };
+  }
+
+  function generateRandomDigits(len: number): string {
+    let out = '';
+    for (let i = 0; i < len; i++) {
+      out += String(crypto.randomInt(0, 10));
+    }
+    return out;
+  }
+
   async function broadcastDirectoryUpdate() {
-    const [rawUsers, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+    const [rawUsers, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap] = await Promise.all([
       store.getAllUsers(),
       store.getUserBadgesMap(),
       store.getUserPlusMap(),
       store.getUserLastSeenMap(),
+      store.getUserBiosMap(),
+      store.getUserBordersMap(),
     ]);
-    const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap, lastSeenMap));
+    const allUsers = rawUsers.map((u) =>
+      getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap),
+    );
     await realtime.broadcastAll({ type: 'directory:users', users: allUsers });
   }
 
@@ -333,13 +490,21 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
         await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
       }
-      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.updateUserLastSeen(matchedUser.id, loginNow),
-      ]);
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides }, lastSeenMap] =
+        await Promise.all([
+          getUserEnrichmentMaps(),
+          store.updateUserLastSeen(matchedUser.id, loginNow),
+        ]);
       res.json({
-        user: sanitizeUser(matchedUser, badgesMap, plusMap, lastSeenMap),
+        user: sanitizeUser(
+          matchedUser,
+          badgesMap,
+          plusMap,
+          lastSeenMap,
+          biosMap,
+          bordersMap,
+          priceOverrides,
+        ),
         sessionPersistent: persistent,
       });
     }),
@@ -353,7 +518,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (token) {
         const sess = await store.getSessionByToken(token).catch(() => null);
         if (sess) {
-          markUserForeground(sess.user.id, false, Date.now());
+          const now = Date.now();
+          markUserForeground(sess.user.id, false, now);
+          const lastSeenMap = await store.updateUserLastSeen(sess.user.id, now).catch(() => ({}));
+          bgBroadcast(
+            realtime.broadcastAll({
+              type: 'presence:sync',
+              onlineUserIds: computeOnlineUserIds(now),
+              lastSeenByUser: lastSeenMap,
+            }),
+          );
         }
         await store.deleteSession(token);
       }
@@ -371,14 +545,198 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
-      ]);
+      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides } =
+        await getUserEnrichmentMaps();
       res.json({
-        user: sanitizeUser(session.user, badgesMap, plusMap, lastSeenMap),
+        user: sanitizeUser(
+          session.user,
+          badgesMap,
+          plusMap,
+          lastSeenMap,
+          biosMap,
+          bordersMap,
+          priceOverrides,
+        ),
         sessionPersistent: session.isPersistent,
+      });
+    }),
+  );
+
+  // --- REGISTRATION REQUESTS (LOGIN SCREEN) ---
+  app.post(
+    '/api/auth/registration-request',
+    asyncRoute(async (req, res) => {
+      const requestedNameRaw =
+        typeof req.body?.requestedName === 'string' ? req.body.requestedName.trim() : '';
+      if (requestedNameRaw.length < 2 || requestedNameRaw.length > 40) {
+        res.status(400).json({ error: 'Zəhmət olmasa adınızı daxil edin (2-40 simvol)' });
+        return;
+      }
+      const reqId = `regreq-${crypto.randomUUID()}`;
+      const claimToken = crypto.randomBytes(24).toString('hex');
+      const claimTokenHash = crypto.createHash('sha256').update(claimToken).digest('hex');
+      const now = Date.now();
+      const rec: RegistrationRequestRecord = {
+        id: reqId,
+        requestedName: requestedNameRaw,
+        claimTokenHash,
+        status: 'pending',
+        claimed: false,
+        createdAt: now,
+        resolvedAt: null,
+      };
+      await store.createRegistrationRequest(rec);
+
+      const admins = await store.getAdmins();
+      for (const adm of admins) {
+        const notifId = `notif-${crypto.randomUUID()}`;
+        const title = 'Yeni qeydiyyat müraciəti';
+        const body = `"${requestedNameRaw}" saytda qeydiyyatdan keçmək üçün müraciət etdi.`;
+        await store.createNotification({
+          id: notifId,
+          user_id: adm.id,
+          title,
+          body,
+          type: 'registration_request',
+          is_read: 0,
+          created_at: now,
+        });
+        bgBroadcast(
+          realtime.sendToUser(adm.id, {
+            type: 'admin:registration-request',
+            request: {
+              id: rec.id,
+              requestedName: rec.requestedName,
+              status: rec.status,
+              createdAt: rec.createdAt,
+              resolvedAt: rec.resolvedAt,
+            },
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: 'registration_request',
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
+      }
+
+      res.json({
+        requestId: rec.id,
+        claimToken,
+        status: rec.status,
+        requestedName: rec.requestedName,
+      });
+    }),
+  );
+
+  function verifyClaimToken(claimToken: string, storedHash: string): boolean {
+    if (!claimToken || !storedHash) return false;
+    const providedHash = crypto.createHash('sha256').update(claimToken).digest('hex');
+    const a = Buffer.from(providedHash, 'hex');
+    const b = Buffer.from(storedHash, 'hex');
+    if (a.length !== b.length || a.length === 0) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  app.get(
+    '/api/auth/registration-status',
+    asyncRoute(async (req, res) => {
+      const requestId = typeof req.query.requestId === 'string' ? req.query.requestId : '';
+      const claimToken = typeof req.query.claimToken === 'string' ? req.query.claimToken : '';
+      if (!requestId || !claimToken) {
+        res.status(400).json({ error: 'Sorğu məlumatları natamamdır' });
+        return;
+      }
+      const rec = await store.getRegistrationRequestById(requestId);
+      if (!rec || !verifyClaimToken(claimToken, rec.claimTokenHash)) {
+        res.status(404).json({ error: 'Qeydiyyat müraciəti tapılmadı' });
+        return;
+      }
+
+      let username: string | null = rec.createdUsername || null;
+      let password: string | null = null;
+      if (
+        (rec.status === 'approved_manual' || rec.status === 'approved_auto') &&
+        rec.createdUserId &&
+        !rec.claimed
+      ) {
+        const target = await store.getUserById(rec.createdUserId);
+        if (target) {
+          username = target.username;
+          if (!target.first_login_completed && rec.createdPasswordEnc) {
+            try {
+              const vKey = await store.getVaultKey();
+              password = decryptVaultPassword(rec.createdPasswordEnc, vKey);
+            } catch {
+              password = null;
+            }
+          }
+        }
+      }
+
+      res.json({
+        requestId: rec.id,
+        status: rec.status,
+        requestedName: rec.requestedName,
+        username,
+        password,
+        claimed: Boolean(rec.claimed),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/auth/registration-claim',
+    asyncRoute(async (req, res) => {
+      const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId : '';
+      const claimToken = typeof req.body?.claimToken === 'string' ? req.body.claimToken : '';
+      const rec = await store.getRegistrationRequestById(requestId);
+      if (!rec || !verifyClaimToken(claimToken, rec.claimTokenHash)) {
+        res.status(403).json({ error: 'Qeydiyyat müraciəti təsdiqlənmədi' });
+        return;
+      }
+      if (
+        (rec.status !== 'approved_manual' && rec.status !== 'approved_auto') ||
+        !rec.createdUserId
+      ) {
+        res.status(400).json({ error: 'Hesabınız hələ təsdiqlənməyib' });
+        return;
+      }
+      const user = await store.getUserById(rec.createdUserId);
+      if (!user) {
+        res.status(404).json({ error: 'Yaradılan hesab tapılmadı' });
+        return;
+      }
+
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+      await store.createSession(token, user.id, expiresAt, true);
+      setSessionCookie(req, res, token, true);
+
+      const now = Date.now();
+      markUserForeground(user.id, true, now);
+      await store.updateRegistrationRequest(rec.id, { claimed: true });
+      await store.markRoomRead(user.id, '__baseline__', user.created_at || now).catch(() => {});
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides }, lastSeenMap] =
+        await Promise.all([
+          getUserEnrichmentMaps(),
+          store.updateUserLastSeen(user.id, now),
+        ]);
+
+      res.json({
+        user: sanitizeUser(
+          user,
+          badgesMap,
+          plusMap,
+          lastSeenMap,
+          biosMap,
+          bordersMap,
+          priceOverrides,
+        ),
+        sessionPersistent: true,
       });
     }),
   );
@@ -391,13 +749,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const now = Date.now();
       const isForeground = req.body?.foreground !== false;
       markUserForeground(authUser.id, isForeground, now);
-      await store.updateUserLastSeen(authUser.id, now);
-      await realtime.broadcastAll({
-        type: 'presence:last-seen',
-        userId: authUser.id,
-        lastSeenAt: now,
-      });
-      res.json({ ok: true, lastSeenAt: now, foreground: isForeground });
+      const lastSeenMap = await store.updateUserLastSeen(authUser.id, now);
+      const onlineUserIds = computeOnlineUserIds(now);
+      bgBroadcast(
+        realtime.broadcastAll({
+          type: 'presence:sync',
+          onlineUserIds,
+          lastSeenByUser: lastSeenMap,
+        }),
+      );
+      bgBroadcast(
+        realtime.broadcastAll({
+          type: 'presence:last-seen',
+          userId: authUser.id,
+          lastSeenAt: now,
+        }),
+      );
+      res.json({ ok: true, lastSeenAt: now, foreground: isForeground, onlineUserIds });
     }),
   );
 
@@ -412,8 +780,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         password,
         phone,
         avatarUrl,
+        bio,
         themeMode,
         activeMsgTheme,
+        activeAvatarBorder,
         firstLoginCompleted,
       } = req.body ?? {};
 
@@ -532,6 +902,27 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             : 0
           : authUser.first_login_completed;
 
+      if (typeof bio === 'string') {
+        await store.setUserBio(authUser.id, bio);
+      }
+
+      if (typeof activeAvatarBorder === 'string' && ALL_BORDER_IDS.includes(activeAvatarBorder as BorderId)) {
+        const bordersMapBefore = await store.getUserBordersMap();
+        const curBorders = resolveUserBorders(authUser.id, bordersMapBefore);
+        const requestedBorder = activeAvatarBorder as BorderId;
+        if (requestedBorder === 'none') {
+          await store.setUserBorders(authUser.id, { unlocked: curBorders.unlocked, active: 'none' });
+        } else if (curBorders.unlocked.includes(requestedBorder as LockedBorderId)) {
+          await store.setUserBorders(authUser.id, {
+            unlocked: curBorders.unlocked,
+            active: requestedBorder,
+          });
+        } else {
+          res.status(403).json({ error: 'Bu profil kənarlığı sizin üçün kilidlidir' });
+          return;
+        }
+      }
+
       const updated = await store.updateUser(authUser.id, {
         username: nextUsername,
         password_hash: nextPassHash,
@@ -545,14 +936,19 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         first_login_completed: nextOnboarding,
       });
 
-      await broadcastDirectoryUpdate();
-      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
-      ]);
-      const sanitizedMe = sanitizeUser(updated, badgesMap, plusMap, lastSeenMap);
-      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe });
+      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides } =
+        await getUserEnrichmentMaps();
+      const sanitizedMe = sanitizeUser(
+        updated,
+        badgesMap,
+        plusMap,
+        lastSeenMap,
+        biosMap,
+        bordersMap,
+        priceOverrides,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe }));
       res.json({ user: sanitizedMe });
     }),
   );
@@ -675,6 +1071,168 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }),
   );
 
+  // --- FRIENDS, USER SEARCH & USER GROUPS ---
+  app.get(
+    '/api/users/search',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const q = typeof req.query.q === 'string' ? req.query.q.trim().toLocaleLowerCase('az') : '';
+      if (!q) {
+        res.json({ users: [] });
+        return;
+      }
+      const [rawUsers, { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap }, friendIds] =
+        await Promise.all([
+          store.getAllUsers(),
+          getUserEnrichmentMaps(),
+          store.getFriendsForUser(authUser.id),
+        ]);
+      const friendSet = new Set(friendIds);
+      const matched = rawUsers
+        .filter(
+          (u) =>
+            u.id !== authUser.id &&
+            u.username.toLocaleLowerCase('az').includes(q),
+        )
+        .slice(0, 25)
+        .map((u) => ({
+          ...getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap),
+          isFriend: friendSet.has(u.id),
+        }));
+      res.json({ users: matched });
+    }),
+  );
+
+  app.post(
+    '/api/friends',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId : '';
+      if (!targetUserId || targetUserId === authUser.id) {
+        res.status(400).json({ error: 'Keçərli istifadəçi seçilməyib' });
+        return;
+      }
+      const target = await store.getUserById(targetUserId);
+      if (!target) {
+        res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+      const friendIds = await store.addFriend(authUser.id, targetUserId);
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'friends:updated', friendIds }));
+      res.json({ friendIds });
+    }),
+  );
+
+  app.delete(
+    '/api/friends/:targetUserId',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const targetUserId = req.params.targetUserId;
+      const friendIds = await store.removeFriend(authUser.id, targetUserId);
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'friends:updated', friendIds }));
+      res.json({ friendIds });
+    }),
+  );
+
+  app.post(
+    '/api/groups',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { name, avatarUrl, memberIds } = req.body ?? {};
+      if (typeof name !== 'string' || !name.trim()) {
+        res.status(400).json({ error: 'Qrup adı tələb olunur' });
+        return;
+      }
+      const groupId = `grp-${crypto.randomUUID()}`;
+      const safeAvatar = isValidMediaUrl(avatarUrl)
+        ? avatarUrl
+        : '/src/assets/images/default_group_avatar_1796471596205.jpg';
+      const membersSet = new Set<string>(
+        Array.isArray(memberIds) ? memberIds.filter((x) => typeof x === 'string') : [],
+      );
+      membersSet.add(authUser.id);
+
+      const groupObj = await store.createGroup({
+        id: groupId,
+        name: name.trim().slice(0, 60),
+        avatarUrl: safeAvatar,
+        createdBy: authUser.id,
+        createdAt: Date.now(),
+        memberIds: Array.from(membersSet),
+      });
+
+      bgBroadcast(realtime.sendToUsers(groupObj.memberIds, { type: 'group:upsert', group: groupObj }));
+      res.json({ group: groupObj });
+    }),
+  );
+
+  app.patch(
+    '/api/groups/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const groupId = req.params.id;
+      const existing = await store.getGroupById(groupId);
+      if (!existing) {
+        res.status(404).json({ error: 'Qrup tapılmadı' });
+        return;
+      }
+      if (existing.createdBy !== authUser.id) {
+        res.status(403).json({ error: 'Yalnız qrupu yaradan şəxs redaktə edə bilər' });
+        return;
+      }
+      const { name, avatarUrl, memberIds } = req.body ?? {};
+      const nextName =
+        typeof name === 'string' && name.trim() ? name.trim().slice(0, 60) : existing.name;
+      const nextAvatar = isValidMediaUrl(avatarUrl) ? avatarUrl : existing.avatarUrl;
+      let nextMembers = existing.memberIds;
+      if (Array.isArray(memberIds)) {
+        const s = new Set<string>(memberIds.filter((x) => typeof x === 'string'));
+        s.add(existing.createdBy);
+        nextMembers = Array.from(s);
+      }
+
+      const groupObj = await store.updateGroup(groupId, {
+        name: nextName,
+        avatarUrl: nextAvatar,
+        memberIds: Array.isArray(memberIds) ? nextMembers : undefined,
+      });
+
+      const removedMembers = existing.memberIds.filter((id) => !nextMembers.includes(id));
+      bgBroadcast(realtime.sendToUsers(nextMembers, { type: 'group:upsert', group: groupObj }));
+      if (removedMembers.length > 0) {
+        bgBroadcast(realtime.sendToUsers(removedMembers, { type: 'group:removed', groupId }));
+      }
+      res.json({ group: groupObj });
+    }),
+  );
+
+  app.delete(
+    '/api/groups/:id',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const groupId = req.params.id;
+      const existing = await store.getGroupById(groupId);
+      if (!existing) {
+        res.status(404).json({ error: 'Qrup tapılmadı' });
+        return;
+      }
+      if (existing.createdBy !== authUser.id) {
+        res.status(403).json({ error: 'Yalnız qrupu yaradan şəxs qrupu silə bilər' });
+        return;
+      }
+      const members = existing.memberIds || [];
+      await store.deleteGroup(groupId);
+      bgBroadcast(realtime.sendToUsers(members, { type: 'group:removed', groupId }));
+      res.json({ ok: true });
+    }),
+  );
+
   // --- CHAT BOOTSTRAP & MESSAGES ---
   app.get(
     '/api/chat/bootstrap',
@@ -686,23 +1244,48 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const prevLastSeenMap = await store.getUserLastSeenMap();
       const prevLastSeen = prevLastSeenMap[authUser.id] || 0;
       const lastSeenMap = await store.updateUserLastSeen(authUser.id, now);
-      const [rawUsers, badgesMap, repliesMap, plusMap, plusReqs, themeReqs, readMap] =
-        await Promise.all([
-          store.getAllUsers(),
-          store.getUserBadgesMap(),
-          store.getMessageRepliesMap(),
-          store.getUserPlusMap(),
-          store.getPlusRequests(),
-          store.getThemeRequests(),
-          store.getRoomReadMap(authUser.id),
-        ]);
+      const [
+        rawUsers,
+        badgesMap,
+        repliesMap,
+        plusMap,
+        plusReqs,
+        themeReqs,
+        borderReqs,
+        regReqs,
+        allReadsMap,
+        deliveredMapRaw,
+        friendIds,
+        biosMap,
+        bordersMap,
+        priceOverrides,
+      ] = await Promise.all([
+        store.getAllUsers(),
+        store.getUserBadgesMap(),
+        store.getMessageRepliesMap(),
+        store.getUserPlusMap(),
+        store.getPlusRequests(),
+        store.getThemeRequests(),
+        store.getBorderRequests(),
+        store.getRegistrationRequests(),
+        store.getAllRoomReadsMap(),
+        store.getRoomDeliveredMap(),
+        store.getFriendsForUser(authUser.id),
+        store.getUserBiosMap(),
+        store.getUserBordersMap(),
+        store.getPriceOverrides(),
+      ]);
+      const readMap = allReadsMap[authUser.id] || {};
       let fallbackBaseline = readMap.__baseline__;
       if (typeof fallbackBaseline !== 'number') {
         fallbackBaseline = prevLastSeen > 0 ? prevLastSeen : authUser.created_at || 0;
         await store.markRoomRead(authUser.id, '__baseline__', fallbackBaseline);
       }
-      const allUsers = rawUsers.map((u) => getPublicUser(u, badgesMap, plusMap, lastSeenMap));
+      const allUsers = rawUsers.map((u) =>
+        getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap),
+      );
       const groups = await store.getGroupsForUser(authUser.id);
+      const groupByIdMap = new Map(groups.map((g) => [g.id, g]));
 
       const accessibleRooms: string[] = [];
       for (const u of allUsers) {
@@ -718,6 +1301,48 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getLastMessagesForRooms(accessibleRooms),
         store.countUnreadForRooms(authUser.id, accessibleRooms, readMap, fallbackBaseline),
       ]);
+
+      const roomsToMarkDelivered: string[] = [];
+      for (const [rk, last] of Object.entries(lastRows)) {
+        if (last.sender_id !== authUser.id) {
+          const prevDel = deliveredMapRaw[rk]?.[authUser.id] || 0;
+          if (last.created_at > prevDel) {
+            roomsToMarkDelivered.push(rk);
+          }
+        }
+      }
+      const deliveredMap =
+        roomsToMarkDelivered.length > 0
+          ? await store.markRoomsDeliveredBatch(authUser.id, roomsToMarkDelivered, now)
+          : deliveredMapRaw;
+
+      const receiptsByRoom: Record<
+        string,
+        { deliveredByUser: Record<string, number>; readByUser: Record<string, number> }
+      > = {};
+      for (const rk of accessibleRooms) {
+        let participants: string[] = [];
+        if (rk.startsWith('dm:')) {
+          const parts = rk.split(':');
+          if (parts.length === 3) participants = [parts[1], parts[2]];
+        } else if (rk.startsWith('group:')) {
+          const gid = rk.slice('group:'.length);
+          participants = groupByIdMap.get(gid)?.memberIds || [];
+        }
+        const receipts = buildRoomReceipts(rk, participants, allReadsMap, deliveredMap);
+        receiptsByRoom[rk] = receipts;
+        if (roomsToMarkDelivered.includes(rk) && participants.length > 0) {
+          bgBroadcast(
+            realtime.sendToUsers(participants, {
+              type: 'chat:receipt',
+              roomKey: rk,
+              deliveredByUser: receipts.deliveredByUser,
+              readByUser: receipts.readByUser,
+            }),
+          );
+        }
+      }
+
       const lastMessages: Record<string, unknown> = {};
       for (const [rKey, last] of Object.entries(lastRows)) {
         lastMessages[rKey] = {
@@ -737,18 +1362,35 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const pendingPhoneRequest = await store.hasPendingPhoneRequest(authUser.id);
       const pendingPlusReqsCount = plusReqs.filter((r) => r.status === 'pending').length;
       const pendingThemeReqsCount = themeReqs.filter((r) => r.status === 'pending').length;
+      const pendingBorderReqsCount = borderReqs.filter((r) => r.status === 'pending').length;
+      const pendingRegReqsCount = regReqs.filter((r) => r.status === 'pending').length;
       const adminPendingRequestsCount =
         authUser.role === 'admin'
-          ? (await store.countPendingPhoneRequests()) + pendingPlusReqsCount + pendingThemeReqsCount
+          ? (await store.countPendingPhoneRequests()) +
+            pendingPlusReqsCount +
+            pendingThemeReqsCount +
+            pendingBorderReqsCount +
+            pendingRegReqsCount
           : 0;
 
       res.json({
-        me: sanitizeUser(authUser, badgesMap, plusMap, lastSeenMap),
+        me: sanitizeUser(
+          authUser,
+          badgesMap,
+          plusMap,
+          lastSeenMap,
+          biosMap,
+          bordersMap,
+          priceOverrides,
+        ),
         users: allUsers,
+        friendIds,
         groups,
         lastMessages,
         unreadByRoom,
-        onlineUserIds: realtime.getOnlineUserIds(),
+        receiptsByRoom,
+        pricing: buildPricingSnapshot(priceOverrides, now),
+        onlineUserIds: computeOnlineUserIds(now),
         lastSeenByUser: lastSeenMap,
         notifications: notifications.map((n) => ({
           id: n.id,
@@ -761,6 +1403,40 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         pendingPhoneRequest,
         adminPendingRequestsCount,
       });
+    }),
+  );
+
+  app.post(
+    '/api/chat/delivered',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const roomKey = typeof req.body?.roomKey === 'string' ? req.body.roomKey : '';
+      if (!roomKey || !(await store.canAccessRoom(authUser.id, roomKey))) {
+        res.status(403).json({ error: 'Bu söhbət otağına giriş icazəniz yoxdur' });
+        return;
+      }
+      const deliveredAt =
+        typeof req.body?.deliveredAt === 'number' && Number.isFinite(req.body.deliveredAt)
+          ? req.body.deliveredAt
+          : Date.now();
+      const [roomDelivered, allReadsMap, participants] = await Promise.all([
+        store.markRoomDelivered(authUser.id, roomKey, deliveredAt),
+        store.getAllRoomReadsMap(),
+        store.getRoomParticipantIds(roomKey),
+      ]);
+      const receipts = buildRoomReceipts(roomKey, participants, allReadsMap, {
+        [roomKey]: roomDelivered,
+      });
+      bgBroadcast(
+        realtime.sendToUsers(participants, {
+          type: 'chat:receipt',
+          roomKey,
+          deliveredByUser: receipts.deliveredByUser,
+          readByUser: receipts.readByUser,
+        }),
+      );
+      res.json({ ok: true, ...receipts });
     }),
   );
 
@@ -778,8 +1454,25 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         typeof req.body?.readAt === 'number' && Number.isFinite(req.body.readAt)
           ? req.body.readAt
           : Date.now();
-      await store.markRoomRead(authUser.id, roomKey, readAt);
-      res.json({ ok: true, readAt });
+      await Promise.all([
+        store.markRoomRead(authUser.id, roomKey, readAt),
+        store.markRoomDelivered(authUser.id, roomKey, readAt),
+      ]);
+      const [allReadsMap, deliveredMap, participants] = await Promise.all([
+        store.getAllRoomReadsMap(),
+        store.getRoomDeliveredMap(),
+        store.getRoomParticipantIds(roomKey),
+      ]);
+      const receipts = buildRoomReceipts(roomKey, participants, allReadsMap, deliveredMap);
+      bgBroadcast(
+        realtime.sendToUsers(participants, {
+          type: 'chat:receipt',
+          roomKey,
+          deliveredByUser: receipts.deliveredByUser,
+          readByUser: receipts.readByUser,
+        }),
+      );
+      res.json({ ok: true, readAt, ...receipts });
     }),
   );
 
@@ -793,10 +1486,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(403).json({ error: 'Bu söhbət otağına giriş icazəniz yoxdur' });
         return;
       }
-      const [rows, repliesMap] = await Promise.all([
+      const now = Date.now();
+      await store.markRoomDelivered(authUser.id, roomKey, now).catch(() => {});
+      const [rows, repliesMap, allReadsMap, deliveredMap, participants] = await Promise.all([
         store.getMessages(roomKey, 500),
         store.getMessageRepliesMap(),
+        store.getAllRoomReadsMap(),
+        store.getRoomDeliveredMap(),
+        store.getRoomParticipantIds(roomKey),
       ]);
+      const receipts = buildRoomReceipts(roomKey, participants, allReadsMap, deliveredMap);
+      bgBroadcast(
+        realtime.sendToUsers(participants, {
+          type: 'chat:receipt',
+          roomKey,
+          deliveredByUser: receipts.deliveredByUser,
+          readByUser: receipts.readByUser,
+        }),
+      );
       res.json({
         messages: rows.map((m) => ({
           id: m.id,
@@ -809,6 +1516,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           createdAt: m.created_at,
           replyTo: repliesMap[m.id] || null,
         })),
+        receipts,
       });
     }),
   );
@@ -893,7 +1601,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (cleanReplyTo) {
         await store.saveMessageReply(msgId, cleanReplyTo);
       }
-      await store.markRoomRead(authUser.id, roomKey, createdAt).catch(() => {});
+      await Promise.all([
+        store.markRoomRead(authUser.id, roomKey, createdAt).catch(() => {}),
+        store.markRoomDelivered(authUser.id, roomKey, createdAt).catch(() => {}),
+      ]);
+
+      const participants = await store.getRoomParticipantIds(roomKey);
+      for (const pid of participants) {
+        if (pid !== authUser.id && isUserActiveOnSite(pid, createdAt)) {
+          await store.markRoomDelivered(pid, roomKey, createdAt).catch(() => {});
+        }
+      }
+
+      const [allReadsMap, deliveredMap] = await Promise.all([
+        store.getAllRoomReadsMap(),
+        store.getRoomDeliveredMap(),
+      ]);
+      const receipts = buildRoomReceipts(roomKey, participants, allReadsMap, deliveredMap);
 
       const payload = {
         id: msgId,
@@ -907,8 +1631,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         replyTo: cleanReplyTo,
       };
 
-      const participants = await store.getRoomParticipantIds(roomKey);
-      await realtime.sendToUsers(participants, { type: 'chat:message', message: payload });
+      await realtime.sendToUsers(participants, {
+        type: 'chat:message',
+        message: payload,
+        receipts,
+      });
 
       // Do not send Web Push notifications to recipients who are currently active on the site
       const offlinePushRecipients = participants.filter(
@@ -922,21 +1649,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           const grp = await store.getGroupById(groupId);
           groupName = grp?.name || undefined;
         }
-        await sendPushToUsers(store, offlinePushRecipients, {
-          kind: 'message',
-          roomKey,
-          senderId: authUser.id,
-          senderName: authUser.username,
-          senderAvatarUrl: authUser.avatar_url,
-          groupId,
-          groupName,
-          msgType: msgType as 'text' | 'image' | 'video' | 'audio',
-          preview: textContent.slice(0, 120),
-          mediaUrl: safeMediaUrl,
-        }).catch(() => {});
+        bgBroadcast(
+          sendPushToUsers(store, offlinePushRecipients, {
+            kind: 'message',
+            roomKey,
+            senderId: authUser.id,
+            senderName: authUser.username,
+            senderAvatarUrl: authUser.avatar_url,
+            groupId,
+            groupName,
+            msgType: msgType as 'text' | 'image' | 'video' | 'audio',
+            preview: textContent.slice(0, 120),
+            mediaUrl: safeMediaUrl,
+          }),
+        );
       }
 
-      res.json({ message: payload });
+      res.json({ message: payload, receipts });
     }),
   );
 
@@ -1016,22 +1745,42 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     requireAdmin,
     asyncRoute(async (_req, res) => {
-      const vKey = await store.getVaultKey();
-      const [usersRaw, badgesMap, plusMap, lastSeenMap, plusRequests, themeRequests] =
-        await Promise.all([
-          store.getAllUsers(),
-          store.getUserBadgesMap(),
-          store.getUserPlusMap(),
-          store.getUserLastSeenMap(),
-          store.getPlusRequests(),
-          store.getThemeRequests(),
-        ]);
+      const now = Date.now();
+      const [
+        vKey,
+        usersRaw,
+        enrich,
+        plusRequests,
+        themeRequests,
+        borderRequests,
+        registrationRequests,
+        groups,
+        phoneRequests,
+        roscroll,
+      ] = await Promise.all([
+        store.getVaultKey(),
+        store.getAllUsers(),
+        getUserEnrichmentMaps(),
+        store.getPlusRequests(),
+        store.getThemeRequests(),
+        store.getBorderRequests(),
+        store.getRegistrationRequests(),
+        store.getAllGroups(),
+        store.getAllPhoneRequestsWithUsers(),
+        buildAdminRoScrollOverview(),
+      ]);
       const users = usersRaw.map((u) => ({
-        ...sanitizeUser(u, badgesMap, plusMap, lastSeenMap),
+        ...sanitizeUser(
+          u,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+        ),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
-      const groups = await store.getAllGroups();
-      const phoneRequests = await store.getAllPhoneRequestsWithUsers();
       const activeCalls = realtime.getActiveCallsSnapshot
         ? realtime.getActiveCallsSnapshot(usersRaw, groups)
         : [];
@@ -1043,6 +1792,22 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         phoneRequests,
         plusRequests,
         themeRequests,
+        borderRequests,
+        registrationRequests: registrationRequests.map((r) => ({
+          id: r.id,
+          requestedName: r.requestedName,
+          status: r.status,
+          mode: r.mode,
+          createdUserId: r.createdUserId,
+          createdUsername: r.createdUsername,
+          createdPasswordPlain: r.createdPasswordEnc
+            ? decryptVaultPassword(r.createdPasswordEnc, vKey)
+            : null,
+          createdAt: r.createdAt,
+          resolvedAt: r.resolvedAt,
+        })),
+        pricing: buildPricingSnapshot(enrich.priceOverrides, now),
+        roscroll,
       });
     }),
   );
@@ -1372,7 +2137,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     requireAdmin,
     asyncRoute(async (req, res) => {
-      const { username, password, phone, avatarUrl, role, unlockedThemes, badges } = req.body ?? {};
+      const {
+        username,
+        password,
+        phone,
+        avatarUrl,
+        role,
+        unlockedThemes,
+        badges,
+        registrationRequestId,
+      } = req.body ?? {};
       if (typeof username !== 'string' || typeof password !== 'string') {
         res.status(400).json({ error: 'İstifadəçi adı və şifrə tələb olunur' });
         return;
@@ -1407,12 +2181,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const safeRole = role === 'admin' ? 'admin' : 'user';
       const userId = `user-${crypto.randomUUID()}`;
       const vKey = await store.getVaultKey();
+      const passwordEnc = encryptVaultPassword(password, vKey);
 
       const created = await store.createUser({
         id: userId,
         username,
         password_hash: hashPassword(password),
-        password_enc: encryptVaultPassword(password, vKey),
+        password_enc: passwordEnc,
         phone: safePhone,
         role: safeRole,
         avatar_url: isValidMediaUrl(avatarUrl) ? avatarUrl : null,
@@ -1429,18 +2204,178 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.setUserBadges(userId, cleanBadges);
       }
 
-      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
-      ]);
-      await broadcastDirectoryUpdate();
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      if (typeof registrationRequestId === 'string' && registrationRequestId.trim()) {
+        await store
+          .updateRegistrationRequest(registrationRequestId.trim(), {
+            status: 'approved_manual',
+            mode: 'manual',
+            createdUserId: userId,
+            createdUsername: username,
+            createdPasswordEnc: passwordEnc,
+            resolvedAt: Date.now(),
+          })
+          .catch(() => {});
+      }
+
+      const enrich = await getUserEnrichmentMaps();
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         user: {
-          ...sanitizeUser(created, badgesMap, plusMap, lastSeenMap),
+          ...sanitizeUser(
+            created,
+            enrich.badgesMap,
+            enrich.plusMap,
+            enrich.lastSeenMap,
+            enrich.biosMap,
+            enrich.bordersMap,
+            enrich.priceOverrides,
+          ),
           passwordPlain: password,
         },
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/registration-requests/:id/auto',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const regReq = await store.getRegistrationRequestById(req.params.id);
+      if (!regReq) {
+        res.status(404).json({ error: 'Qeydiyyat müraciəti tapılmadı' });
+        return;
+      }
+      if (regReq.status !== 'pending') {
+        res.status(409).json({ error: 'Bu müraciət artıq cavablandırılıb' });
+        return;
+      }
+
+      const allUsers = await store.getAllUsers();
+      const existingLower = new Set(allUsers.map((u) => normalizeUsernameForLookup(u.username)));
+      const vKey = await store.getVaultKey();
+      const existingPassLower = new Set(
+        allUsers.map((u) => decryptVaultPassword(u.password_enc, vKey).toLowerCase()),
+      );
+
+      let username = '';
+      for (let i = 0; i < 64; i++) {
+        const cand = `user${generateRandomDigits(4)}`;
+        if (!existingLower.has(cand.toLowerCase()) && !(await store.isUsernameTaken(cand))) {
+          username = cand;
+          break;
+        }
+      }
+      if (!username) {
+        username = `user${crypto.randomInt(100000, 999999)}`;
+      }
+
+      let password = '';
+      for (let i = 0; i < 64; i++) {
+        const cand = `user${generateRandomDigits(10)}`;
+        if (!existingPassLower.has(cand.toLowerCase())) {
+          password = cand;
+          break;
+        }
+      }
+      if (!password) {
+        password = `user${Date.now().toString().slice(-10)}`;
+      }
+
+      const userId = `user-${crypto.randomUUID()}`;
+      const passwordEnc = encryptVaultPassword(password, vKey);
+      const now = Date.now();
+
+      const created = await store.createUser({
+        id: userId,
+        username,
+        password_hash: hashPassword(password),
+        password_enc: passwordEnc,
+        phone: '',
+        role: 'user',
+        avatar_url: null,
+        theme_mode: 'dark',
+        unlocked_themes: '[]',
+        active_msg_theme: 'none',
+        first_login_completed: 0,
+        can_change_phone: 0,
+        created_at: now,
+      });
+
+      const updatedReq = await store.updateRegistrationRequest(regReq.id, {
+        status: 'approved_auto',
+        mode: 'auto',
+        createdUserId: userId,
+        createdUsername: username,
+        createdPasswordEnc: passwordEnc,
+        resolvedAt: now,
+      });
+
+      const enrich = await getUserEnrichmentMaps();
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+
+      res.json({
+        ok: true,
+        user: {
+          ...sanitizeUser(
+            created,
+            enrich.badgesMap,
+            enrich.plusMap,
+            enrich.lastSeenMap,
+            enrich.biosMap,
+            enrich.bordersMap,
+            enrich.priceOverrides,
+          ),
+          passwordPlain: password,
+        },
+        request: updatedReq
+          ? {
+              id: updatedReq.id,
+              requestedName: updatedReq.requestedName,
+              status: updatedReq.status,
+              mode: updatedReq.mode,
+              createdUserId: updatedReq.createdUserId,
+              createdUsername: updatedReq.createdUsername,
+              createdPasswordPlain: password,
+              createdAt: updatedReq.createdAt,
+              resolvedAt: updatedReq.resolvedAt,
+            }
+          : null,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/admin/registration-requests/:id/reject',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const regReq = await store.getRegistrationRequestById(req.params.id);
+      if (!regReq) {
+        res.status(404).json({ error: 'Qeydiyyat müraciəti tapılmadı' });
+        return;
+      }
+      const updatedReq = await store.updateRegistrationRequest(regReq.id, {
+        status: 'rejected',
+        resolvedAt: Date.now(),
+      });
+      res.json({
+        ok: true,
+        request: updatedReq
+          ? {
+              id: updatedReq.id,
+              requestedName: updatedReq.requestedName,
+              status: updatedReq.status,
+              mode: updatedReq.mode,
+              createdUserId: updatedReq.createdUserId,
+              createdUsername: updatedReq.createdUsername,
+              createdPasswordPlain: null,
+              createdAt: updatedReq.createdAt,
+              resolvedAt: updatedReq.resolvedAt,
+            }
+          : null,
       });
     }),
   );
@@ -1465,6 +2400,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         activeMsgTheme,
         canChangePhone,
         badges,
+        bio,
       } = req.body ?? {};
       let nextUsername = target.username;
       if (typeof username === 'string' && username.length > 0 && username !== target.username) {
@@ -1545,16 +2481,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (Array.isArray(badges)) {
         await store.setUserBadges(targetId, sanitizeBadgeList(badges));
       }
+      if (typeof bio === 'string') {
+        await store.setUserBio(targetId, bio.trim().slice(0, 220));
+      }
 
-      const [badgesMap, plusMap, lastSeenMap] = await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
-      ]);
-      const sanitizedUpdated = sanitizeUser(updated, badgesMap, plusMap, lastSeenMap);
-      await broadcastDirectoryUpdate();
-      await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated });
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      const enrich = await getUserEnrichmentMaps();
+      const sanitizedUpdated = sanitizeUser(
+        updated,
+        enrich.badgesMap,
+        enrich.plusMap,
+        enrich.lastSeenMap,
+        enrich.biosMap,
+        enrich.bordersMap,
+        enrich.priceOverrides,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated }));
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
 
       res.json({
         user: {
@@ -1577,8 +2520,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       await store.deleteUser(targetId);
-      await broadcastDirectoryUpdate();
-      await realtime.sendToUser(targetId, { type: 'auth:kicked' });
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(targetId, { type: 'auth:kicked' }));
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ ok: true });
     }),
   );
@@ -1613,7 +2557,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         memberIds: Array.from(membersSet),
       });
 
-      await realtime.sendToUsers(groupObj.memberIds, { type: 'group:upsert', group: groupObj });
+      bgBroadcast(realtime.sendToUsers(groupObj.memberIds, { type: 'group:upsert', group: groupObj }));
       res.json({ group: groupObj });
     }),
   );
@@ -1623,10 +2567,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     requireAdmin,
     asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const groupId = req.params.id;
       const existing = await store.getGroupById(groupId);
       if (!existing) {
         res.status(404).json({ error: 'Qrup tapılmadı' });
+        return;
+      }
+      if (existing.createdBy !== authUser.id) {
+        res.status(403).json({ error: 'Qrupu yalnız onu yaradan şəxs redaktə edə bilər' });
         return;
       }
 
@@ -1648,9 +2597,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       });
 
       const removedMembers = existing.memberIds.filter((id) => !nextMembers.includes(id));
-      await realtime.sendToUsers(nextMembers, { type: 'group:upsert', group: groupObj });
+      bgBroadcast(realtime.sendToUsers(nextMembers, { type: 'group:upsert', group: groupObj }));
       if (removedMembers.length > 0) {
-        await realtime.sendToUsers(removedMembers, { type: 'group:removed', groupId });
+        bgBroadcast(realtime.sendToUsers(removedMembers, { type: 'group:removed', groupId }));
       }
       res.json({ group: groupObj });
     }),
@@ -1661,11 +2610,20 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     requireAdmin,
     asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const groupId = req.params.id;
       const existing = await store.getGroupById(groupId);
-      const members = existing?.memberIds || [];
+      if (!existing) {
+        res.status(404).json({ error: 'Qrup tapılmadı' });
+        return;
+      }
+      if (existing.createdBy !== authUser.id) {
+        res.status(403).json({ error: 'Qrupu yalnız onu yaradan şəxs silə bilər' });
+        return;
+      }
+      const members = existing.memberIds || [];
       await store.deleteGroup(groupId);
-      await realtime.sendToUsers(members, { type: 'group:removed', groupId });
+      bgBroadcast(realtime.sendToUsers(members, { type: 'group:removed', groupId }));
       res.json({ ok: true });
     }),
   );
@@ -1708,26 +2666,34 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const [updatedUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+      const [updatedUser, enrich] = await Promise.all([
         store.getUserById(pr.user_id),
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
+        getUserEnrichmentMaps(),
       ]);
       if (updatedUser) {
-        await realtime.sendToUser(pr.user_id, {
-          type: 'phone:resolved',
-          decision,
-          user: sanitizeUser(updatedUser, badgesMap, plusMap, lastSeenMap),
-          notification: {
-            id: notifId,
-            title,
-            body,
-            type: `phone_${decision}`,
-            isRead: false,
-            createdAt: now,
-          },
-        });
+        bgBroadcast(
+          realtime.sendToUser(pr.user_id, {
+            type: 'phone:resolved',
+            decision,
+            user: sanitizeUser(
+              updatedUser,
+              enrich.badgesMap,
+              enrich.plusMap,
+              enrich.lastSeenMap,
+              enrich.biosMap,
+              enrich.bordersMap,
+              enrich.priceOverrides,
+            ),
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: `phone_${decision}`,
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
       }
 
       res.json({ ok: true, decision });
@@ -1740,7 +2706,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function buildRoScrollSnapshot(viewerChatUserId: string) {
-    const [accountsRaw, postsRaw, follows, likes, commentCounts, chatUsers, badgesMap, plusMap] =
+    const [accountsRaw, postsRaw, follows, likes, commentCounts, chatUsers, badgesMap, plusMap, bordersMap] =
       await Promise.all([
         store.getAllRoScrollAccounts(),
         store.getAllRoScrollPosts(),
@@ -1750,6 +2716,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getAllUsers(),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserBordersMap(),
       ]);
 
     const chatUserMap = new Map(chatUsers.map((u) => [u.id, u]));
@@ -1764,6 +2731,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       return getUserPlusTier(plusMap[chatUserId]);
     };
     const getRoIsPlus = (chatUserId: string | null) => getRoPlusTier(chatUserId) !== 'none';
+    const getRoBorder = (chatUserId: string | null): BorderId => {
+      if (!chatUserId) return 'none';
+      return resolveUserBorders(chatUserId, bordersMap).active;
+    };
 
     const myRaw = accountsRaw.find((a) => a.chat_user_id === viewerChatUserId) || null;
     const myAccountId = myRaw?.id || null;
@@ -1805,6 +2776,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       handle: a.handle,
       displayName: a.display_name,
       avatarUrl: a.avatar_url,
+      avatarBorder: getRoBorder(a.chat_user_id),
       bio: a.bio || '',
       followersCount: Math.max(0, (realFollowersMap.get(a.id) || 0) + (a.follower_boost || 0)),
       followingCount: followingCountMap.get(a.id) || 0,
@@ -1825,6 +2797,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         authorHandle: author?.handle || 'istifadeci',
         authorDisplayName: author?.display_name || 'HiScroll İstifadəçisi',
         authorAvatarUrl: author?.avatar_url || null,
+        authorAvatarBorder: getRoBorder(author?.chat_user_id || null),
         authorChatUserId: author?.chat_user_id || null,
         authorBadges: getRoBadges(author?.chat_user_id || null),
         authorIsPlus: getRoIsPlus(author?.chat_user_id || null),
@@ -1956,7 +2929,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       });
 
       const snap = await buildRoScrollSnapshot(authUser.id);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         myAccount: snap.myAccount,
         accounts: snap.accounts,
@@ -1996,7 +2969,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       });
 
       const snap = await buildRoScrollSnapshot(authUser.id);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         myAccount: snap.myAccount,
         accounts: snap.accounts,
@@ -2087,7 +3060,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       await store.updateRoScrollAccount(myAcc.id, patch);
       const snap = await buildRoScrollSnapshot(authUser.id);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         myAccount: snap.myAccount,
         accounts: snap.accounts,
@@ -2144,7 +3117,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       });
 
       const snap = await buildRoScrollSnapshot(authUser.id);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         createdPostId: postId,
         myAccount: snap.myAccount,
@@ -2178,7 +3151,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       await store.deleteRoScrollPost(post.id);
 
       const snap = await buildRoScrollSnapshot(authUser.id);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         ok: true,
         myAccount: snap.myAccount,
@@ -2208,7 +3181,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const liked = await store.toggleRoScrollLike(post.id, myAcc.id);
       const likes = (await store.getAllRoScrollLikes()).filter((l) => l.post_id === post.id);
       const likesCount = Math.max(0, likes.length + (post.likes_boost || 0));
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ ok: true, postId: post.id, liked, likesCount });
     }),
   );
@@ -2242,7 +3215,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const { counted, realViewsCount } = await store.recordRoScrollView(post.id, viewerKey);
       const viewsCount = Math.max(0, realViewsCount + (post.views_boost || 0));
       if (counted) {
-        await realtime.broadcastAll({ type: 'roscroll:updated' });
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       }
       res.json({ counted, viewsCount });
     }),
@@ -2252,12 +3225,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     '/api/roscroll/posts/:id/comments',
     requireAuth,
     asyncRoute(async (req, res) => {
-      const [commentsRaw, accountsRaw, chatUsers, badgesMap, plusMap] = await Promise.all([
+      const [commentsRaw, accountsRaw, chatUsers, badgesMap, plusMap, bordersMap] = await Promise.all([
         store.getRoScrollComments(req.params.id),
         store.getAllRoScrollAccounts(),
         store.getAllUsers(),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserBordersMap(),
       ]);
       const accMap = new Map(accountsRaw.map((a) => [a.id, a]));
       const chatUserMap = new Map(chatUsers.map((u) => [u.id, u]));
@@ -2271,6 +3245,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorHandle: a?.handle || 'istifadeci',
           authorDisplayName: a?.display_name || 'HiScroll İstifadəçisi',
           authorAvatarUrl: a?.avatar_url || null,
+          authorAvatarBorder: cu ? resolveUserBorders(cu.id, bordersMap).active : 'none',
           authorBadges: cu ? resolveUserBadges(cu, badgesMap) : [],
           authorIsPlus: cu ? isUserPlusActive(plusMap[cu.id]) : false,
           authorPlusTier: cu ? getUserPlusTier(plusMap[cu.id]) : 'none',
@@ -2302,7 +3277,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(400).json({ error: 'Yorum boş ola bilməz' });
         return;
       }
-      const [created, badgesMap, plusMap] = await Promise.all([
+      const [created, badgesMap, plusMap, bordersMap] = await Promise.all([
         store.createRoScrollComment({
           id: `rscmt-${crypto.randomUUID()}`,
           post_id: post.id,
@@ -2312,8 +3287,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         }),
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
+        store.getUserBordersMap(),
       ]);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({
         comment: {
           id: created.id,
@@ -2322,6 +3298,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorHandle: myAcc.handle,
           authorDisplayName: myAcc.display_name,
           authorAvatarUrl: myAcc.avatar_url,
+          authorAvatarBorder: resolveUserBorders(authUser.id, bordersMap).active,
           authorBadges: resolveUserBadges(authUser, badgesMap),
           authorIsPlus: isUserPlusActive(plusMap[authUser.id]),
           authorPlusTier: getUserPlusTier(plusMap[authUser.id]),
@@ -2352,7 +3329,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       await store.deleteRoScrollComment(c.id);
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ ok: true });
     }),
   );
@@ -2381,7 +3358,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const follows = await store.getAllRoScrollFollows();
       const realFollowers = follows.filter((f) => f.following_id === targetAcc.id).length;
       const followersCount = Math.max(0, realFollowers + (targetAcc.follower_boost || 0));
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ ok: true, targetAccountId: targetAcc.id, following, followersCount });
     }),
   );
@@ -2419,7 +3396,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const nextBoost = Math.max(-realFollowers, (acc.follower_boost || 0) + delta);
       await store.updateRoScrollAccount(acc.id, { follower_boost: nextBoost });
 
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       const overview = await buildAdminRoScrollOverview();
       res.json(overview);
     }),
@@ -2459,7 +3436,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.updateRoScrollPost(post.id, { likes_boost: nextLikesBoost });
       }
 
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       const overview = await buildAdminRoScrollOverview();
       res.json(overview);
     }),
@@ -2520,14 +3497,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const [plusMap, plusRequests] = await Promise.all([
+      const [plusMap, plusRequests, priceOverrides] = await Promise.all([
         store.getUserPlusMap(),
         store.getPlusRequests(),
+        store.getPriceOverrides(),
       ]);
       const rec = plusMap[authUser.id] || null;
       const tier = getUserPlusTier(rec);
-      const pricing = getNextPlanPriceInfo(rec, 'plus');
-      const ultraPricing = getNextPlanPriceInfo(rec, 'ultraplus');
+      const pricing = getNextPlanPriceInfo(rec, 'plus', priceOverrides);
+      const ultraPricing = getNextPlanPriceInfo(rec, 'ultraplus', priceOverrides);
       const pendingReq = plusRequests.find(
         (r) => r.userId === authUser.id && r.status === 'pending',
       );
@@ -2538,10 +3516,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         expiresAt: tier !== 'none' && rec ? rec.expiresAt : null,
         monthsPurchased: rec?.monthsPurchased || 0,
         ultraMonthsPurchased: rec?.ultraMonthsPurchased || 0,
-        introPriceAzn: PLUS_INTRO_PRICE_AZN,
-        regularPriceAzn: PLUS_REGULAR_PRICE_AZN,
-        ultraIntroPriceAzn: ULTRAPLUS_INTRO_PRICE_AZN,
-        ultraRegularPriceAzn: ULTRAPLUS_REGULAR_PRICE_AZN,
+        introPriceAzn: getEffectivePrice('plus:plus_intro', PLUS_INTRO_PRICE_AZN, priceOverrides).priceAzn,
+        regularPriceAzn: getEffectivePrice('plus:plus_regular', PLUS_REGULAR_PRICE_AZN, priceOverrides).priceAzn,
+        ultraIntroPriceAzn: getEffectivePrice('plus:ultra_intro', ULTRAPLUS_INTRO_PRICE_AZN, priceOverrides).priceAzn,
+        ultraRegularPriceAzn: getEffectivePrice('plus:ultra_regular', ULTRAPLUS_REGULAR_PRICE_AZN, priceOverrides).priceAzn,
         introMonthsTotal: PLUS_INTRO_MONTHS,
         introMonthsRemaining: pricing.introMonthsRemaining,
         nextPriceAzn: pricing.priceAzn,
@@ -2589,13 +3567,18 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         unlocked_themes: JSON.stringify(nextUnlocked),
         active_msg_theme: themeId as AllowedMsgTheme,
       });
-      const [badgesMap, lastSeenMap] = await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserLastSeenMap(),
-      ]);
-      const sanitized = sanitizeUser(updated, badgesMap, plusMap, lastSeenMap);
-      await broadcastDirectoryUpdate();
-      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized });
+      const enrich = await getUserEnrichmentMaps();
+      const sanitized = sanitizeUser(
+        updated,
+        enrich.badgesMap,
+        enrich.plusMap,
+        enrich.lastSeenMap,
+        enrich.biosMap,
+        enrich.bordersMap,
+        enrich.priceOverrides,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
       res.json({ user: sanitized });
     }),
   );
@@ -2606,8 +3589,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const plan: PlusPlan = req.body?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
-      const plusMap = await store.getUserPlusMap();
-      const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan);
+      const [plusMap, priceOverrides] = await Promise.all([
+        store.getUserPlusMap(),
+        store.getPriceOverrides(),
+      ]);
+      const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan, priceOverrides);
       const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
 
       if (!stripeKey) {
@@ -2726,16 +3712,22 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const plan: PlusPlan = sessionObj.metadata?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
       await grantPlusMonthsForUser(authUser.id, 1, 'stripe', paidAzn, plan);
 
-      const [freshUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+      const [freshUser, enrich] = await Promise.all([
         store.getUserById(authUser.id),
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
+        getUserEnrichmentMaps(),
       ]);
-      const sanitized = sanitizeUser(freshUser || authUser, badgesMap, plusMap, lastSeenMap);
-      await broadcastDirectoryUpdate();
-      await realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized });
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      const sanitized = sanitizeUser(
+        freshUser || authUser,
+        enrich.badgesMap,
+        enrich.plusMap,
+        enrich.lastSeenMap,
+        enrich.biosMap,
+        enrich.bordersMap,
+        enrich.priceOverrides,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ ok: true, user: sanitized });
     }),
   );
@@ -2773,8 +3765,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
-      const plusMap = await store.getUserPlusMap();
-      const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan);
+      const [plusMap, priceOverrides] = await Promise.all([
+        store.getUserPlusMap(),
+        store.getPriceOverrides(),
+      ]);
+      const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan, priceOverrides);
       const note =
         typeof req.body?.note === 'string' && req.body.note.trim()
           ? req.body.note.trim().slice(0, 140)
@@ -2812,17 +3807,19 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           is_read: 0,
           created_at: now,
         });
-        await realtime.sendToUser(adm.id, {
-          type: 'admin:phone-request',
-          notification: {
-            id: notifId,
-            title,
-            body,
-            type: 'plus_request',
-            isRead: false,
-            createdAt: now,
-          },
-        });
+        bgBroadcast(
+          realtime.sendToUser(adm.id, {
+            type: 'admin:phone-request',
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: 'plus_request',
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
       }
 
       res.json({ ok: true, request: reqRecord });
@@ -2873,28 +3870,36 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const [updatedUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+      const [updatedUser, enrich] = await Promise.all([
         store.getUserById(pr.userId),
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
+        getUserEnrichmentMaps(),
       ]);
       if (updatedUser) {
-        const sanitized = sanitizeUser(updatedUser, badgesMap, plusMap, lastSeenMap);
-        await broadcastDirectoryUpdate();
-        await realtime.sendToUser(pr.userId, {
-          type: 'me:updated',
-          user: sanitized,
-          notification: {
-            id: notifId,
-            title,
-            body,
-            type: `plus_${decision}`,
-            isRead: false,
-            createdAt: now,
-          },
-        });
-        await realtime.broadcastAll({ type: 'roscroll:updated' });
+        const sanitized = sanitizeUser(
+          updatedUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(
+          realtime.sendToUser(pr.userId, {
+            type: 'me:updated',
+            user: sanitized,
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: `plus_${decision}`,
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       }
       res.json({ ok: true, decision });
     }),
@@ -2914,11 +3919,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const active = Boolean(req.body?.active);
       const tier: PlusPlan = req.body?.tier === 'ultraplus' ? 'ultraplus' : 'plus';
       const months = Math.max(1, Math.min(12, Math.floor(Number(req.body?.months || 1))));
-      const plusMapBefore = await store.getUserPlusMap();
+      const [plusMapBefore, priceOverrides] = await Promise.all([
+        store.getUserPlusMap(),
+        store.getPriceOverrides(),
+      ]);
       const prev = plusMapBefore[targetId];
 
       if (active) {
-        const pricing = getNextPlanPriceInfo(prev, tier);
+        const pricing = getNextPlanPriceInfo(prev, tier, priceOverrides);
         await grantPlusMonthsForUser(targetId, months, 'admin', pricing.priceAzn, tier);
       } else {
         const now = Date.now();
@@ -2933,22 +3941,27 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           lastPaidAzn: prev?.lastPaidAzn || 0,
           updatedAt: now,
         });
-        // If user currently equipped a Plus-only theme, reset to none
         if (PLUS_ONLY_MSG_THEME_IDS.includes(target.active_msg_theme)) {
           await store.updateUser(targetId, { active_msg_theme: 'none' });
         }
       }
 
-      const [freshUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+      const [freshUser, enrich] = await Promise.all([
         store.getUserById(targetId),
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
+        getUserEnrichmentMaps(),
       ]);
-      const sanitized = sanitizeUser(freshUser || target, badgesMap, plusMap, lastSeenMap);
-      await broadcastDirectoryUpdate();
-      await realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized });
-      await realtime.broadcastAll({ type: 'roscroll:updated' });
+      const sanitized = sanitizeUser(
+        freshUser || target,
+        enrich.badgesMap,
+        enrich.plusMap,
+        enrich.lastSeenMap,
+        enrich.biosMap,
+        enrich.bordersMap,
+        enrich.priceOverrides,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ user: sanitized });
     }),
   );
@@ -2991,7 +4004,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
-      const existing = (await store.getThemeRequests()).find(
+      const [themeReqs, priceOverrides] = await Promise.all([
+        store.getThemeRequests(),
+        store.getPriceOverrides(),
+      ]);
+      const existing = themeReqs.find(
         (r) => r.userId === authUser.id && r.themeId === themeId && r.status === 'pending',
       );
       if (existing) {
@@ -3019,13 +4036,19 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       const now = Date.now();
+      const effectivePrice = getEffectivePrice(
+        `theme:${themeId}`,
+        themeMeta.priceAzn,
+        priceOverrides,
+        now,
+      ).priceAzn;
       const reqRecord: ThemeRequestRecord = {
         id: `treq-${crypto.randomUUID()}`,
         userId: authUser.id,
         username: authUser.username,
         themeId,
         themeLabel: themeMeta.label,
-        priceAzn: themeMeta.priceAzn,
+        priceAzn: effectivePrice,
         paymentMethod,
         last4: last4Raw,
         status: 'pending',
@@ -3039,7 +4062,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       for (const adm of admins) {
         const notifId = `notif-${crypto.randomUUID()}`;
         const title = `Mesaj Teması Sifarişi: ${themeMeta.label}`;
-        const body = `${authUser.username} "${themeMeta.label}" (${themeMeta.priceAzn.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) teması üçün sorğu göndərdi.`;
+        const body = `${authUser.username} "${themeMeta.label}" (${effectivePrice.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) teması üçün sorğu göndərdi.`;
         await store.createNotification({
           id: notifId,
           user_id: adm.id,
@@ -3049,17 +4072,19 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           is_read: 0,
           created_at: now,
         });
-        await realtime.sendToUser(adm.id, {
-          type: 'admin:phone-request',
-          notification: {
-            id: notifId,
-            title,
-            body,
-            type: 'theme_request',
-            isRead: false,
-            createdAt: now,
-          },
-        });
+        bgBroadcast(
+          realtime.sendToUser(adm.id, {
+            type: 'admin:phone-request',
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: 'theme_request',
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
       }
 
       res.json({ ok: true, request: reqRecord });
@@ -3119,29 +4144,385 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         created_at: now,
       });
 
-      const [updatedUser, badgesMap, plusMap, lastSeenMap] = await Promise.all([
+      const [updatedUser, enrich] = await Promise.all([
         store.getUserById(tr.userId),
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
+        getUserEnrichmentMaps(),
       ]);
       if (updatedUser) {
-        const sanitized = sanitizeUser(updatedUser, badgesMap, plusMap, lastSeenMap);
-        await broadcastDirectoryUpdate();
-        await realtime.sendToUser(tr.userId, {
-          type: 'me:updated',
-          user: sanitized,
-          notification: {
-            id: notifId,
-            title,
-            body,
-            type: `theme_${decision}`,
-            isRead: false,
-            createdAt: now,
-          },
-        });
+        const sanitized = sanitizeUser(
+          updatedUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(
+          realtime.sendToUser(tr.userId, {
+            type: 'me:updated',
+            user: sanitized,
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: `theme_${decision}`,
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
       }
       res.json({ ok: true, decision });
+    }),
+  );
+
+  // --- DYNAMIC PRICING (TIMED PROMO & PERMANENT PRICES) ---
+  app.get(
+    '/api/pricing',
+    requireAuth,
+    asyncRoute(async (_req, res) => {
+      const overrides = await store.getPriceOverrides();
+      res.json({ pricing: buildPricingSnapshot(overrides, Date.now()) });
+    }),
+  );
+
+  app.post(
+    '/api/admin/pricing',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const { itemKey, permanentPriceAzn, promoPriceAzn, durationValue, durationUnit, clearPromo } =
+        req.body ?? {};
+      if (typeof itemKey !== 'string' || !itemKey) {
+        res.status(400).json({ error: 'Məhsul açarı göstərilməyib' });
+        return;
+      }
+
+      const validKeys = new Set<string>([
+        'plus:plus_intro',
+        'plus:plus_regular',
+        'plus:ultra_intro',
+        'plus:ultra_regular',
+        ...GAMING_MSG_THEME_IDS.map((t) => `theme:${t}`),
+        ...LOCKED_BORDER_IDS.map((b) => `border:${b}`),
+      ]);
+      if (!validKeys.has(itemKey)) {
+        res.status(400).json({ error: 'Naməlum qiymət kateqoriyası' });
+        return;
+      }
+
+      const overrides = await store.getPriceOverrides();
+      const prev = overrides[itemKey];
+      const defaultPrice = (() => {
+        if (itemKey === 'plus:plus_intro') return PLUS_INTRO_PRICE_AZN;
+        if (itemKey === 'plus:plus_regular') return PLUS_REGULAR_PRICE_AZN;
+        if (itemKey === 'plus:ultra_intro') return ULTRAPLUS_INTRO_PRICE_AZN;
+        if (itemKey === 'plus:ultra_regular') return ULTRAPLUS_REGULAR_PRICE_AZN;
+        if (itemKey.startsWith('theme:')) {
+          const tid = itemKey.slice('theme:'.length) as GamingMsgTheme;
+          return GAMING_THEME_CATALOG[tid]?.priceAzn ?? 1.99;
+        }
+        const bid = itemKey.slice('border:'.length) as LockedBorderId;
+        return BORDER_CATALOG[bid]?.priceAzn ?? 5.99;
+      })();
+
+      const permNum =
+        permanentPriceAzn !== undefined && permanentPriceAzn !== null && permanentPriceAzn !== ''
+          ? Number(permanentPriceAzn)
+          : prev?.permanentPriceAzn ?? defaultPrice;
+      if (!Number.isFinite(permNum) || permNum < 0) {
+        res.status(400).json({ error: 'Daimi qiymət 0 və ya müsbət ədəd olmalıdır' });
+        return;
+      }
+
+      const now = Date.now();
+      let nextPromoPrice: number | null = clearPromo ? null : prev?.promoPriceAzn ?? null;
+      let nextPromoExpiresAt: number | null = clearPromo ? null : prev?.promoExpiresAt ?? null;
+
+      if (promoPriceAzn !== undefined && promoPriceAzn !== null && promoPriceAzn !== '') {
+        const pNum = Number(promoPriceAzn);
+        const durVal = Number(durationValue);
+        if (!Number.isFinite(pNum) || pNum < 0) {
+          res.status(400).json({ error: 'Müvəqqəti qiymət düzgün deyil' });
+          return;
+        }
+        if (!Number.isFinite(durVal) || durVal <= 0) {
+          res.status(400).json({ error: 'Müddət minimum 1 olmalıdır' });
+          return;
+        }
+        const unitMs = durationUnit === 'day' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000;
+        nextPromoPrice = Number(pNum.toFixed(2));
+        nextPromoExpiresAt = now + Math.round(durVal * unitMs);
+      }
+
+      const nextRecord: PriceOverrideRecord = {
+        itemKey,
+        permanentPriceAzn: Number(permNum.toFixed(2)),
+        promoPriceAzn: nextPromoPrice,
+        promoExpiresAt: nextPromoExpiresAt,
+        updatedAt: now,
+      };
+      const allOverrides = await store.setPriceOverride(itemKey, nextRecord);
+      const pricing = buildPricingSnapshot(allOverrides, now);
+      bgBroadcast(realtime.broadcastAll({ type: 'pricing:updated', pricing }));
+      res.json({ ok: true, pricing, override: nextRecord });
+    }),
+  );
+
+  // --- PROFILE BORDERS (PROFİL KƏNARLIQLARI) STORE & ADMIN CONTROLS ---
+  app.get(
+    '/api/borders/status',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const list = await store.getBorderRequests();
+      const pendingRequests = list.filter(
+        (r) => r.userId === authUser.id && r.status === 'pending',
+      );
+      res.json({ pendingRequests });
+    }),
+  );
+
+  app.post(
+    '/api/borders/request',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const borderIdRaw = typeof req.body?.borderId === 'string' ? req.body.borderId : '';
+      if (!LOCKED_BORDER_IDS.includes(borderIdRaw as LockedBorderId)) {
+        res.status(400).json({ error: 'Keçərli profil kənarlığı seçilməyib' });
+        return;
+      }
+      const borderId = borderIdRaw as LockedBorderId;
+      const borderMeta = BORDER_CATALOG[borderId];
+
+      const [bordersMap, borderRequests, priceOverrides] = await Promise.all([
+        store.getUserBordersMap(),
+        store.getBorderRequests(),
+        store.getPriceOverrides(),
+      ]);
+      const userBorders = resolveUserBorders(authUser.id, bordersMap);
+      if (userBorders.unlocked.includes(borderId)) {
+        res.status(409).json({ error: 'Bu profil kənarlığı artıq sizdə açıqdır' });
+        return;
+      }
+      if (
+        borderRequests.some(
+          (r) => r.userId === authUser.id && r.borderId === borderId && r.status === 'pending',
+        )
+      ) {
+        res.status(409).json({
+          error: 'Bu kənarlıq üçün artıq yoxlamada olan sifarişiniz var. Yoxlamadan sonra aktivləşdiriləcək.',
+        });
+        return;
+      }
+
+      const paymentMethodRaw = req.body?.paymentMethod;
+      if (paymentMethodRaw !== 'm10' && paymentMethodRaw !== 'card') {
+        res.status(400).json({ error: 'Ödəniş üsulunu seçin (m10 və ya Bank kartı)' });
+        return;
+      }
+      const paymentMethod: PlusPaymentMethod = paymentMethodRaw;
+      const last4Raw = typeof req.body?.last4 === 'string' ? req.body.last4 : '';
+      if (!/^\d{4}$/.test(last4Raw)) {
+        res.status(400).json({
+          error:
+            paymentMethod === 'm10'
+              ? 'Nömrənizin son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)'
+              : 'Göndərən kartın son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const effectivePrice = getEffectivePrice(
+        `border:${borderId}`,
+        borderMeta.priceAzn,
+        priceOverrides,
+        now,
+      ).priceAzn;
+      const reqRecord: BorderRequestRecord = {
+        id: `breq-${crypto.randomUUID()}`,
+        userId: authUser.id,
+        username: authUser.username,
+        borderId,
+        borderLabel: borderMeta.label,
+        priceAzn: effectivePrice,
+        paymentMethod,
+        last4: last4Raw,
+        status: 'pending',
+        createdAt: now,
+        resolvedAt: null,
+      };
+      await store.createBorderRequest(reqRecord);
+
+      const admins = await store.getAdmins();
+      const methodLabel = paymentMethod === 'm10' ? 'm10' : 'Bank kartı';
+      for (const adm of admins) {
+        const notifId = `notif-${crypto.randomUUID()}`;
+        const title = `Profil Kənarlığı Sifarişi: ${borderMeta.label}`;
+        const body = `${authUser.username} "${borderMeta.label}" (${effectivePrice.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) kənarlığı üçün sorğu göndərdi.`;
+        await store.createNotification({
+          id: notifId,
+          user_id: adm.id,
+          title,
+          body,
+          type: 'border_request',
+          is_read: 0,
+          created_at: now,
+        });
+        bgBroadcast(
+          realtime.sendToUser(adm.id, {
+            type: 'admin:phone-request',
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: 'border_request',
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
+      }
+
+      res.json({ ok: true, request: reqRecord });
+    }),
+  );
+
+  app.post(
+    '/api/admin/border-requests/:id/resolve',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const decision = req.body?.decision;
+      if (decision !== 'approved' && decision !== 'rejected') {
+        res.status(400).json({ error: 'Qərar yanlışdır' });
+        return;
+      }
+      const now = Date.now();
+      const br = await store.resolveBorderRequest(req.params.id, decision, now);
+      if (!br) {
+        res.status(404).json({ error: 'Kənarlıq sorğusu tapılmadı' });
+        return;
+      }
+
+      if (decision === 'approved') {
+        const bordersMap = await store.getUserBordersMap();
+        const current = resolveUserBorders(br.userId, bordersMap);
+        const nextUnlocked = Array.from(new Set([...current.unlocked, br.borderId]));
+        await store.setUserBorders(br.userId, {
+          active: br.borderId,
+          unlocked: nextUnlocked,
+        });
+      }
+
+      const notifId = `notif-${crypto.randomUUID()}`;
+      const title =
+        decision === 'approved'
+          ? `${br.borderLabel} Kənarlığı Aktiv Edildi!`
+          : `${br.borderLabel} Sifarişi Təsdiqlənmədi`;
+      const body =
+        decision === 'approved'
+          ? `Təbriklər! Yoxlama tamamlandı — "${br.borderLabel}" profil kənarlığı aktivləşdirildi.`
+          : 'Ödəniş yoxlaması təsdiqlənmədi.';
+      await store.createNotification({
+        id: notifId,
+        user_id: br.userId,
+        title,
+        body,
+        type: `border_${decision}`,
+        is_read: 0,
+        created_at: now,
+      });
+
+      const [updatedUser, enrich] = await Promise.all([
+        store.getUserById(br.userId),
+        getUserEnrichmentMaps(),
+      ]);
+      if (updatedUser) {
+        const sanitized = sanitizeUser(
+          updatedUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(
+          realtime.sendToUser(br.userId, {
+            type: 'me:updated',
+            user: sanitized,
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: `border_${decision}`,
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+      }
+      res.json({ ok: true, decision, request: br });
+    }),
+  );
+
+  app.post(
+    '/api/admin/users/:id/borders',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = req.params.id;
+      const target = await store.getUserById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+
+      const { unlockedBorders, activeAvatarBorder } = req.body ?? {};
+      const bordersMap = await store.getUserBordersMap();
+      const prev = resolveUserBorders(targetId, bordersMap);
+      const nextUnlocked = Array.isArray(unlockedBorders)
+        ? Array.from(
+            new Set(unlockedBorders.filter((b) => LOCKED_BORDER_IDS.includes(b as LockedBorderId))),
+          )
+        : prev.unlocked;
+
+      let nextActive: BorderId = prev.active;
+      if (typeof activeAvatarBorder === 'string' && ALL_BORDER_IDS.includes(activeAvatarBorder as BorderId)) {
+        nextActive =
+          activeAvatarBorder === 'none' || nextUnlocked.includes(activeAvatarBorder as LockedBorderId)
+            ? (activeAvatarBorder as BorderId)
+            : 'none';
+      } else if (nextActive !== 'none' && !nextUnlocked.includes(nextActive)) {
+        nextActive = 'none';
+      }
+
+      await store.setUserBorders(targetId, {
+        active: nextActive,
+        unlocked: nextUnlocked,
+      });
+
+      const enrich = await getUserEnrichmentMaps();
+      const sanitized = sanitizeUser(
+        target,
+        enrich.badgesMap,
+        enrich.plusMap,
+        enrich.lastSeenMap,
+        enrich.biosMap,
+        enrich.bordersMap,
+        enrich.priceOverrides,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+      res.json({ user: sanitized });
     }),
   );
 

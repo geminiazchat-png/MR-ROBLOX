@@ -193,7 +193,12 @@ export function CallOverlay({
                       transition={{ repeat: Infinity, duration: 1.6, ease: 'easeOut' }}
                       className="absolute inset-0 rounded-2xl bg-emerald-500/35"
                     />
-                    <Avatar src={call.peer.avatarUrl} name={call.peer.username} size="xl" />
+                    <Avatar
+                      src={call.peer.avatarUrl}
+                      name={call.peer.username}
+                      size="xl"
+                      borderId={call.peer.activeAvatarBorder}
+                    />
                   </div>
                   <div className="text-sm font-medium text-slate-300">
                     Qarşı tərəfin kamerası gözlənilir...
@@ -249,7 +254,12 @@ export function CallOverlay({
                     </>
                   )}
                   <div className="scale-125 sm:scale-150 transform">
-                    <Avatar src={call.peer.avatarUrl} name={call.peer.username} size="xl" />
+                    <Avatar
+                      src={call.peer.avatarUrl}
+                      name={call.peer.username}
+                      size="xl"
+                      borderId={call.peer.activeAvatarBorder}
+                    />
                   </div>
                 </div>
 
@@ -506,7 +516,12 @@ export function CallOverlay({
               >
                 <div className="relative shrink-0">
                   <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#131A26]" />
-                  <Avatar src={call.peer.avatarUrl} name={call.peer.username} size="md" />
+                  <Avatar
+                    src={call.peer.avatarUrl}
+                    name={call.peer.username}
+                    size="md"
+                    borderId={call.peer.activeAvatarBorder}
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1 truncate font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white">

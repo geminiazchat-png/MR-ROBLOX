@@ -4,9 +4,12 @@ import {
   Bell,
   BellRing,
   Camera,
+  Check,
   Clapperboard,
   Download,
+  Edit3,
   Image as ImageIcon,
+  Info,
   LogOut,
   Maximize2,
   Menu,
@@ -17,6 +20,7 @@ import {
   Moon,
   Phone,
   PhoneOff,
+  Plus,
   Search,
   Send,
   Settings,
@@ -24,7 +28,10 @@ import {
   Shield,
   Square,
   Sun,
+  Trash2,
   User,
+  UserMinus,
+  UserPlus,
   Users,
   Video,
   VideoOff,
@@ -71,9 +78,12 @@ import {
   AppNotification,
   ChatMessage,
   GroupChat,
+  MessageDeliveryState,
   MessageReplyMeta,
   MSG_THEME_CATALOG,
+  PricingMap,
   PublicUser,
+  RoomReceipts,
   UserMe,
 } from '../types';
 import { AdminModal } from './AdminModal';
@@ -117,6 +127,7 @@ export function ChatWorkspace({
 }: ChatWorkspaceProps) {
   const [me, setMe] = useState<UserMe>(initialMe);
   const [users, setUsers] = useState<PublicUser[]>([]);
+  const [friendIds, setFriendIds] = useState<string[]>([]);
   const [groups, setGroups] = useState<GroupChat[]>([]);
   const [onlineIds, setOnlineIds] = useState<string[]>([]);
   const onlineIdsRef = useRef<string[]>(onlineIds);
@@ -124,6 +135,8 @@ export function ChatWorkspace({
   const [lastSeenByUser, setLastSeenByUser] = useState<Record<string, number>>({});
   const [lastMessages, setLastMessages] = useState<Record<string, ChatMessage>>({});
   const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
+  const [receiptsByRoom, setReceiptsByRoom] = useState<Record<string, RoomReceipts>>({});
+  const [pricing, setPricing] = useState<PricingMap>({});
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [pendingPhoneRequest, setPendingPhoneRequest] = useState(false);
   const [adminPendingCount, setAdminPendingCount] = useState(0);
@@ -140,6 +153,29 @@ export function ChatWorkspace({
   const [roscrollRefreshTrigger, setRoscrollRefreshTrigger] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  // Sidebar + menu, Group Create/Edit, Add Friend, Group Info & User Inspect modals
+  const [showPlusMenu, setShowPlusMenu] = useState(false);
+  const [showAddFriendModal, setShowAddFriendModal] = useState(false);
+  const [friendSearchQuery, setFriendSearchQuery] = useState('');
+  const [friendSearchResults, setFriendSearchResults] = useState<
+    Array<PublicUser & { isFriend: boolean }>
+  >([]);
+  const [friendSearchLoading, setFriendSearchLoading] = useState(false);
+  const [groupEditorModal, setGroupEditorModal] = useState<{
+    mode: 'create' | 'edit';
+    groupId?: string;
+  } | null>(null);
+  const [groupEditorName, setGroupEditorName] = useState('');
+  const [groupEditorAvatar, setGroupEditorAvatar] = useState<string>(ASSETS.defaultGroup);
+  const [groupEditorMembers, setGroupEditorMembers] = useState<string[]>([]);
+  const [groupEditorMemberSearch, setGroupEditorMemberSearch] = useState('');
+  const [groupEditorSaving, setGroupEditorSaving] = useState(false);
+  const [groupEditorError, setGroupEditorError] = useState('');
+  const groupEditorFileRef = useRef<HTMLInputElement>(null);
+  const [showGroupMembersModal, setShowGroupMembersModal] = useState(false);
+  const [inspectedUser, setInspectedUser] = useState<PublicUser | null>(null);
+  const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
 
   // Modals & Popovers & First-login Spotlight Tour
   const [showProfile, setShowProfile] = useState(false);
@@ -328,10 +364,26 @@ export function ChatWorkspace({
       delete next[roomKey];
       return next;
     });
-    apiFetch<{ ok: boolean }>('/api/chat/read', {
+    apiFetch<{
+      ok: boolean;
+      deliveredByUser?: Record<string, number>;
+      readByUser?: Record<string, number>;
+    }>('/api/chat/read', {
       method: 'POST',
       body: JSON.stringify({ roomKey, readAt: Date.now() }),
-    }).catch(() => {});
+    })
+      .then((res) => {
+        if (res.deliveredByUser && res.readByUser) {
+          setReceiptsByRoom((prev) => ({
+            ...prev,
+            [roomKey]: {
+              deliveredByUser: res.deliveredByUser!,
+              readByUser: res.readByUser!,
+            },
+          }));
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const showToast = useCallback((title: string, body: string) => {
@@ -479,9 +531,12 @@ export function ChatWorkspace({
       const data = await apiFetch<{
         me: UserMe;
         users: PublicUser[];
+        friendIds?: string[];
         groups: GroupChat[];
         lastMessages: Record<string, ChatMessage>;
         unreadByRoom?: Record<string, number>;
+        receiptsByRoom?: Record<string, RoomReceipts>;
+        pricing?: PricingMap;
         onlineUserIds: string[];
         lastSeenByUser?: Record<string, number>;
         notifications: AppNotification[];
@@ -492,9 +547,17 @@ export function ChatWorkspace({
       meRef.current = data.me;
       onMeChangeRef.current(data.me);
       setUsers(data.users);
+      const nextFriendIds = data.friendIds || [];
+      setFriendIds(nextFriendIds);
       setGroups(data.groups);
       setLastMessages(data.lastMessages);
       setUnreadByRoom(data.unreadByRoom || {});
+      if (data.receiptsByRoom) {
+        setReceiptsByRoom((prev) => ({ ...prev, ...data.receiptsByRoom }));
+      }
+      if (data.pricing) {
+        setPricing(data.pricing);
+      }
       setOnlineIds(data.onlineUserIds);
       setLastSeenByUser((prev) => {
         const next: Record<string, number> = { ...prev, ...(data.lastSeenByUser || {}) };
@@ -516,8 +579,9 @@ export function ChatWorkspace({
         setActiveTarget((cur) => {
           if (cur) return cur;
           if (data.groups.length > 0) return { kind: 'group', groupId: data.groups[0].id };
-          const firstOther = data.users.find((u) => u.id !== data.me.id);
-          if (firstOther) return { kind: 'dm', userId: firstOther.id };
+          const friendSet = new Set(nextFriendIds);
+          const firstFriend = data.users.find((u) => u.id !== data.me.id && friendSet.has(u.id));
+          if (firstFriend) return { kind: 'dm', userId: firstFriend.id };
           return null;
         });
         syncPendingIncomingCallsRef.current().catch(() => {});
@@ -590,26 +654,47 @@ export function ChatWorkspace({
       }).catch(() => {});
     };
 
+    const setGoneOffline = () => {
+      pingHeartbeat(false, true);
+      setOnlineIds((prev) => prev.filter((id) => id !== meRef.current.id));
+      if (
+        realtimeModeRef.current === 'supabase' &&
+        supaChannelRef.current &&
+        !callStateRef.current &&
+        !joinedVoiceGroupRef.current
+      ) {
+        supaChannelRef.current.untrack().catch(() => {});
+      }
+    };
+
+    const setComeOnline = () => {
+      setOnlineIds((prev) =>
+        prev.includes(meRef.current.id) ? prev : [...prev, meRef.current.id],
+      );
+      pingHeartbeat(true, false);
+      trackSupabasePresenceRef.current();
+    };
+
     pingHeartbeat(document.visibilityState === 'visible', false);
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         pingHeartbeat(true, false);
       }
-    }, 50000);
+    }, 30000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        pingHeartbeat(true, false);
+        setComeOnline();
         if (workspaceModeRef.current === 'chat' && activeRoomKeyRef.current) {
           clearRoomNotifications(activeRoomKeyRef.current);
           markRoomAsRead(activeRoomKeyRef.current);
         }
       } else {
-        pingHeartbeat(false, true);
+        setGoneOffline();
       }
     };
-    const onPageHide = () => pingHeartbeat(false, true);
+    const onPageHide = () => setGoneOffline();
 
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
@@ -680,12 +765,15 @@ export function ChatWorkspace({
       markRoomAsRead(activeRoomKey);
     }
     let active = true;
-    apiFetch<{ messages: ChatMessage[] }>(
+    apiFetch<{ messages: ChatMessage[]; receipts?: RoomReceipts }>(
       `/api/chat/messages?roomKey=${encodeURIComponent(activeRoomKey)}`,
     )
       .then((res) => {
         if (active) {
           setMessagesByRoom((prev) => ({ ...prev, [activeRoomKey]: res.messages }));
+          if (res.receipts) {
+            setReceiptsByRoom((prev) => ({ ...prev, [activeRoomKey]: res.receipts! }));
+          }
         }
       })
       .catch(() => {});
@@ -1060,6 +1148,12 @@ export function ChatWorkspace({
           if (existing.some((m) => m.id === msg.id)) return prev;
           return { ...prev, [msg.roomKey]: [...existing, msg] };
         });
+        if (data.receipts && typeof data.receipts === 'object') {
+          setReceiptsByRoom((prev) => ({
+            ...prev,
+            [msg.roomKey]: data.receipts as RoomReceipts,
+          }));
+        }
         if (isFirstDelivery && msg.senderId !== meRef.current.id) {
           const isViewingRoom =
             workspaceModeRef.current === 'chat' &&
@@ -1072,7 +1166,45 @@ export function ChatWorkspace({
               ...prev,
               [msg.roomKey]: (prev[msg.roomKey] || 0) + 1,
             }));
+            apiFetch<{
+              ok: boolean;
+              deliveredByUser?: Record<string, number>;
+              readByUser?: Record<string, number>;
+            }>('/api/chat/delivered', {
+              method: 'POST',
+              body: JSON.stringify({ roomKey: msg.roomKey, deliveredAt: Date.now() }),
+            })
+              .then((res) => {
+                if (res.deliveredByUser && res.readByUser) {
+                  setReceiptsByRoom((prev) => ({
+                    ...prev,
+                    [msg.roomKey]: {
+                      deliveredByUser: res.deliveredByUser!,
+                      readByUser: res.readByUser!,
+                    },
+                  }));
+                }
+              })
+              .catch(() => {});
           }
+        }
+      } else if (data.type === 'chat:receipt') {
+        if (typeof data.roomKey === 'string' && data.deliveredByUser && data.readByUser) {
+          setReceiptsByRoom((prev) => ({
+            ...prev,
+            [data.roomKey]: {
+              deliveredByUser: data.deliveredByUser,
+              readByUser: data.readByUser,
+            },
+          }));
+        }
+      } else if (data.type === 'friends:updated') {
+        if (Array.isArray(data.friendIds)) {
+          setFriendIds(data.friendIds);
+        }
+      } else if (data.type === 'pricing:updated') {
+        if (data.pricing && typeof data.pricing === 'object') {
+          setPricing(data.pricing as PricingMap);
         }
       } else if (data.type === 'chat:message-deleted') {
         const { roomKey, messageId, nextLastMessage } = data as {
@@ -1115,7 +1247,7 @@ export function ChatWorkspace({
           setNotifications((prev) => [data.notification, ...prev]);
           showToast(data.notification.title, data.notification.body);
         }
-      } else if (data.type === 'admin:phone-request') {
+      } else if (data.type === 'admin:phone-request' || data.type === 'admin:registration-request') {
         setAdminPendingCount((c) => c + 1);
         if (data.notification) {
           setNotifications((prev) => [data.notification, ...prev]);
@@ -2370,22 +2502,174 @@ export function ChatWorkspace({
     if (!activeRoomKey) return;
     const activeReply = replyingTo;
     setReplyingTo(null);
-    const res = await apiFetch<{ message: ChatMessage }>('/api/chat/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        roomKey: activeRoomKey,
-        type,
-        content,
-        mediaUrl,
-        replyTo: activeReply || undefined,
-      }),
-    });
+    const res = await apiFetch<{ message: ChatMessage; receipts?: RoomReceipts }>(
+      '/api/chat/messages',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          roomKey: activeRoomKey,
+          type,
+          content,
+          mediaUrl,
+          replyTo: activeReply || undefined,
+        }),
+      },
+    );
     setLastMessages((prev) => ({ ...prev, [activeRoomKey]: res.message }));
     setMessagesByRoom((prev) => {
       const list = prev[activeRoomKey] || [];
       if (list.some((m) => m.id === res.message.id)) return prev;
       return { ...prev, [activeRoomKey]: [...list, res.message] };
     });
+    if (res.receipts) {
+      setReceiptsByRoom((prev) => ({ ...prev, [activeRoomKey]: res.receipts! }));
+    }
+  }
+
+  // --- FRIENDS & USER GROUPS ---
+  async function handleAddFriend(targetUser: PublicUser) {
+    setFriendBusyId(targetUser.id);
+    try {
+      const res = await apiFetch<{ friendIds: string[] }>('/api/friends', {
+        method: 'POST',
+        body: JSON.stringify({ targetUserId: targetUser.id }),
+      });
+      setFriendIds(res.friendIds);
+      setUsers((prev) =>
+        prev.some((u) => u.id === targetUser.id) ? prev : [...prev, targetUser],
+      );
+      setFriendSearchResults((prev) =>
+        prev.map((u) => (u.id === targetUser.id ? { ...u, isFriend: true } : u)),
+      );
+      showToast('Dostluğa əlavə edildi', `${targetUser.username} dost siyahınıza əlavə olundu.`);
+    } catch (err: unknown) {
+      showToast('Xəta', err instanceof Error ? err.message : 'Əlavə etmək mümkün olmadı');
+    } finally {
+      setFriendBusyId(null);
+    }
+  }
+
+  async function handleRemoveFriend(targetUser: PublicUser) {
+    setFriendBusyId(targetUser.id);
+    try {
+      const res = await apiFetch<{ friendIds: string[] }>(
+        `/api/friends/${encodeURIComponent(targetUser.id)}`,
+        { method: 'DELETE' },
+      );
+      setFriendIds(res.friendIds);
+      setFriendSearchResults((prev) =>
+        prev.map((u) => (u.id === targetUser.id ? { ...u, isFriend: false } : u)),
+      );
+      showToast('Dostluqdan çıxarıldı', `${targetUser.username} dost siyahınızdan silindi.`);
+    } catch (err: unknown) {
+      showToast('Xəta', err instanceof Error ? err.message : 'Silmək mümkün olmadı');
+    } finally {
+      setFriendBusyId(null);
+    }
+  }
+
+  function openAddFriendModal() {
+    setShowPlusMenu(false);
+    setFriendSearchQuery('');
+    setFriendSearchResults([]);
+    setShowAddFriendModal(true);
+  }
+
+  function openCreateGroupModal() {
+    setShowPlusMenu(false);
+    setGroupEditorError('');
+    setGroupEditorName('');
+    setGroupEditorAvatar(ASSETS.defaultGroup);
+    setGroupEditorMemberSearch('');
+    const adminIds = users
+      .filter((u) => u.role === 'admin' || u.id === me.id)
+      .map((u) => u.id);
+    setGroupEditorMembers(Array.from(new Set([me.id, ...adminIds])));
+    setGroupEditorModal({ mode: 'create' });
+  }
+
+  function openEditGroupModal(grp: GroupChat) {
+    if (grp.createdBy !== me.id) return;
+    setGroupEditorError('');
+    setGroupEditorName(grp.name);
+    setGroupEditorAvatar(grp.avatarUrl || ASSETS.defaultGroup);
+    setGroupEditorMemberSearch('');
+    setGroupEditorMembers(
+      grp.memberIds.includes(me.id) ? grp.memberIds : [me.id, ...grp.memberIds],
+    );
+    setGroupEditorModal({ mode: 'edit', groupId: grp.id });
+  }
+
+  async function handleSaveUserGroup(e: React.FormEvent) {
+    e.preventDefault();
+    if (!groupEditorModal) return;
+    const cleanName = groupEditorName.trim();
+    if (!cleanName) {
+      setGroupEditorError('Qrup adı yazın.');
+      return;
+    }
+    setGroupEditorSaving(true);
+    setGroupEditorError('');
+    try {
+      const members = Array.from(new Set([me.id, ...groupEditorMembers]));
+      if (groupEditorModal.mode === 'create') {
+        const res = await apiFetch<{ group: GroupChat }>('/api/groups', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: cleanName,
+            avatarUrl: groupEditorAvatar,
+            memberIds: members,
+          }),
+        });
+        setGroups((prev) =>
+          prev.some((g) => g.id === res.group.id) ? prev : [res.group, ...prev],
+        );
+        setActiveTarget({ kind: 'group', groupId: res.group.id });
+        setMobileSidebarOpen(false);
+        setGroupEditorModal(null);
+        showToast('Qrup yaradıldı', `${res.group.name} qrupu açıldı.`);
+      } else if (groupEditorModal.groupId) {
+        const res = await apiFetch<{ group: GroupChat }>(
+          `/api/groups/${encodeURIComponent(groupEditorModal.groupId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              name: cleanName,
+              avatarUrl: groupEditorAvatar,
+              memberIds: members,
+            }),
+          },
+        );
+        setGroups((prev) => prev.map((g) => (g.id === res.group.id ? res.group : g)));
+        setGroupEditorModal(null);
+        showToast('Qrup yeniləndi', `${res.group.name} dəyişiklikləri saxlanıldı.`);
+      }
+    } catch (err: unknown) {
+      setGroupEditorError(err instanceof Error ? err.message : 'Qrup yadda saxlanılmadı');
+    } finally {
+      setGroupEditorSaving(false);
+    }
+  }
+
+  async function handleDeleteUserGroup(groupId: string) {
+    setGroupEditorSaving(true);
+    setGroupEditorError('');
+    try {
+      await apiFetch(`/api/groups/${encodeURIComponent(groupId)}`, {
+        method: 'DELETE',
+      });
+      setGroups((prev) => prev.filter((g) => g.id !== groupId));
+      setActiveTarget((cur) =>
+        cur?.kind === 'group' && cur.groupId === groupId ? null : cur,
+      );
+      setGroupEditorModal(null);
+      setShowGroupMembersModal(false);
+      showToast('Qrup silindi', 'Qrup uğurla silindi.');
+    } catch (err: unknown) {
+      setGroupEditorError(err instanceof Error ? err.message : 'Qrup silinmədi');
+    } finally {
+      setGroupEditorSaving(false);
+    }
   }
 
   async function handleDeleteMessage(messageId: string) {
@@ -2603,12 +2887,53 @@ export function ChatWorkspace({
     onLoggedOut();
   }
 
+  // Debounced search for "İstifadəçi əlavə et" modal
+  useEffect(() => {
+    if (!showAddFriendModal) return;
+    const q = friendSearchQuery.trim();
+    if (!q) {
+      setFriendSearchResults([]);
+      setFriendSearchLoading(false);
+      return;
+    }
+    let active = true;
+    setFriendSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      apiFetch<{ users: Array<PublicUser & { isFriend: boolean }> }>(
+        `/api/users/search?q=${encodeURIComponent(q)}`,
+      )
+        .then((res) => {
+          if (active) setFriendSearchResults(res.users || []);
+        })
+        .catch(() => {
+          if (active) setFriendSearchResults([]);
+        })
+        .finally(() => {
+          if (active) setFriendSearchLoading(false);
+        });
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [showAddFriendModal, friendSearchQuery]);
+
+  const friendSet = useMemo(() => new Set(friendIds), [friendIds]);
+
   const otherUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return users.filter(
-      (u) => u.id !== me.id && (!q || u.username.toLowerCase().includes(q)),
-    );
-  }, [users, me.id, searchQuery]);
+    return users.filter((u) => {
+      if (u.id === me.id) return false;
+      const rKey = makeDmRoomKey(me.id, u.id);
+      const hasChatHistory =
+        Boolean(lastMessages[rKey]) ||
+        (unreadByRoom[rKey] || 0) > 0 ||
+        (activeTarget?.kind === 'dm' && activeTarget.userId === u.id);
+      const visibleInList = friendSet.has(u.id) || hasChatHistory;
+      if (!visibleInList) return false;
+      return !q || u.username.toLowerCase().includes(q);
+    });
+  }, [users, me.id, searchQuery, friendSet, lastMessages, unreadByRoom, activeTarget]);
 
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2657,11 +2982,9 @@ export function ChatWorkspace({
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-7 w-7 sm:h-9 sm:w-9 rounded-xl object-cover shrink-0"
+              className="h-7 sm:h-9 w-auto rounded-xl bg-white px-2 py-0.5 object-contain shrink-0 border border-slate-200/80 dark:border-slate-700/80"
             />
-            <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight whitespace-nowrap truncate">
-              HiChat
-            </span>
+            <span className="sr-only">HiChat</span>
 
             {/* Desktop Söhbət / HiScroll Mode Toggle */}
             <div className="hidden sm:flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900">
@@ -2961,18 +3284,61 @@ export function ChatWorkspace({
             mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           } absolute inset-y-0 left-0 z-20 flex w-[min(19rem,84vw)] lg:w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
         >
-          {/* Search */}
-          <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="İstifadəçi və ya qrup axtar..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-base sm:text-xs outline-none focus:border-blue-600 dark:border-slate-700/80 dark:bg-slate-900"
-              />
+          {/* Search & + Action Menu (Qrup yarat / İstifadəçi əlavə et) */}
+          <div className="relative p-3.5 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Dost və ya qrup axtar..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-base sm:text-xs outline-none focus:border-blue-600 dark:border-slate-700/80 dark:bg-slate-900"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPlusMenu((v) => !v)}
+                title="Yeni qrup yarat və ya istifadəçi əlavə et"
+                aria-label="Əlavə et"
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                  showPlusMenu
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-blue-50 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Plus className="h-4 w-4" />
+              </button>
             </div>
+
+            <AnimatePresence>
+              {showPlusMenu && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.96 }}
+                  className="absolute right-3.5 top-14 z-30 w-52 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#131A26]"
+                >
+                  <button
+                    type="button"
+                    onClick={openCreateGroupModal}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Users className="h-4 w-4 text-blue-500" />
+                    <span>Qrup yarat</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openAddFriendModal}
+                    className="mt-0.5 flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-emerald-50 hover:text-emerald-700 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <UserPlus className="h-4 w-4 text-emerald-500" />
+                    <span>İstifadəçi əlavə et</span>
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-5">
@@ -3047,16 +3413,21 @@ export function ChatWorkspace({
               )}
             </div>
 
-            {/* Direct Message Users */}
+            {/* Direct Message Users (Friends & Active Conversations) */}
             <div>
-              <div className="mb-1.5 px-2 text-[11px] font-semibold text-slate-400">
-                İstifadəçilər ({otherUsers.length})
+              <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] font-semibold text-slate-400">
+                <span>Dostlar ({otherUsers.length})</span>
+                <button
+                  type="button"
+                  onClick={openAddFriendModal}
+                  className="text-[11px] font-bold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  + Əlavə et
+                </button>
               </div>
               {otherUsers.length === 0 ? (
                 <div className="px-2 py-2 text-[11px] text-slate-400">
-                  {me.role === 'admin'
-                    ? 'Hələ başqa hesab yoxdur. İDARƏ düyməsindən yeni hesablar yaradın.'
-                    : 'Başqa istifadəçi tapılmadı.'}
+                  Hələ dostluqda istifadəçi yoxdur. Yuxarıdakı + düyməsindən istifadəçi adı ilə əlavə edin.
                 </div>
               ) : (
                 <div className="space-y-1">
@@ -3064,19 +3435,28 @@ export function ChatWorkspace({
                     const isSelected =
                       activeTarget?.kind === 'dm' && activeTarget.userId === u.id;
                     const isOnline = onlineIds.includes(u.id);
+                    const isFriend = friendSet.has(u.id);
                     const rKey = makeDmRoomKey(me.id, u.id);
                     const last = lastMessages[rKey];
                     const unreadCount = unreadByRoom[rKey] || 0;
                     const lastSeenTs = lastSeenByUser[u.id] ?? u.lastSeenAt ?? null;
                     return (
-                      <button
+                      <div
                         key={u.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => {
                           setActiveTarget({ kind: 'dm', userId: u.id });
                           setMobileSidebarOpen(false);
                         }}
-                        className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-all ${
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setActiveTarget({ kind: 'dm', userId: u.id });
+                            setMobileSidebarOpen(false);
+                          }
+                        }}
+                        className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-all ${
                           isSelected
                             ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
                             : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -3087,9 +3467,10 @@ export function ChatWorkspace({
                           name={u.username}
                           size="md"
                           online={isOnline}
+                          borderId={u.activeAvatarBorder}
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span className="flex min-w-0 items-center gap-1 truncate text-xs font-bold">
                               <span className="truncate">{u.username}</span>
                               <VerifiedBadges
@@ -3099,6 +3480,19 @@ export function ChatWorkspace({
                                 isPlus={u.isPlus}
                                 plusTier={u.plusTier}
                               />
+                              {!isFriend && (
+                                <button
+                                  type="button"
+                                  disabled={friendBusyId === u.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAddFriend(u);
+                                  }}
+                                  className="ml-1 shrink-0 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  Əlavə et
+                                </button>
+                              )}
                             </span>
                             <div className="flex shrink-0 items-center gap-1.5">
                               {last && (
@@ -3138,7 +3532,7 @@ export function ChatWorkspace({
                             </div>
                           )}
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -3153,7 +3547,13 @@ export function ChatWorkspace({
               onClick={() => setShowProfile(true)}
               className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800/70"
             >
-              <Avatar src={me.avatarUrl} name={me.username} size="sm" online={true} />
+              <Avatar
+                src={me.avatarUrl}
+                name={me.username}
+                size="sm"
+                online={true}
+                borderId={me.activeAvatarBorder}
+              />
               <div className="min-w-0">
                 <div className="flex items-center gap-1 truncate text-xs font-bold">
                   <span className="truncate">{me.username}</span>
@@ -3216,34 +3616,54 @@ export function ChatWorkspace({
               <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5 sm:py-3.5 dark:border-slate-800 dark:bg-[#131A26]">
                 {activeTarget.kind === 'dm' && activeDmUser && (
                   <>
-                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                      <Avatar
-                        src={activeDmUser.avatarUrl}
-                        name={activeDmUser.username}
-                        size="md"
-                        online={onlineIds.includes(activeDmUser.id)}
-                      />
-                      <div className="min-w-0">
-                        <h2 className="flex items-center gap-1 truncate font-display text-sm font-bold">
-                          <span className="truncate">{activeDmUser.username}</span>
-                          <VerifiedBadges
-                            badges={activeDmUser.badges}
-                            username={activeDmUser.username}
-                            userId={activeDmUser.id}
-                            isPlus={activeDmUser.isPlus}
-                            plusTier={activeDmUser.plusTier}
-                          />
-                        </h2>
-                        <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                          {activeRoomKey && typingByRoom[activeRoomKey]
-                            ? `${typingByRoom[activeRoomKey]} yazır...`
-                            : onlineIds.includes(activeDmUser.id)
-                              ? 'Onlayn · Canlı söhbət'
-                              : formatLastSeen(
-                                  lastSeenByUser[activeDmUser.id] ?? activeDmUser.lastSeenAt,
-                                )}
-                        </p>
-                      </div>
+                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setInspectedUser(activeDmUser)}
+                        title="Profil məlumatlarına bax"
+                        className="flex items-center gap-2.5 sm:gap-3 min-w-0 rounded-xl p-1 -m-1 text-left transition hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                      >
+                        <Avatar
+                          src={activeDmUser.avatarUrl}
+                          name={activeDmUser.username}
+                          size="md"
+                          online={onlineIds.includes(activeDmUser.id)}
+                          borderId={activeDmUser.activeAvatarBorder}
+                        />
+                        <div className="min-w-0">
+                          <h2 className="flex items-center gap-1 truncate font-display text-sm font-bold">
+                            <span className="truncate">{activeDmUser.username}</span>
+                            <VerifiedBadges
+                              badges={activeDmUser.badges}
+                              username={activeDmUser.username}
+                              userId={activeDmUser.id}
+                              isPlus={activeDmUser.isPlus}
+                              plusTier={activeDmUser.plusTier}
+                            />
+                          </h2>
+                          <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                            {activeRoomKey && typingByRoom[activeRoomKey]
+                              ? `${typingByRoom[activeRoomKey]} yazır...`
+                              : onlineIds.includes(activeDmUser.id)
+                                ? 'Onlayn · Canlı söhbət'
+                                : formatLastSeen(
+                                    lastSeenByUser[activeDmUser.id] ?? activeDmUser.lastSeenAt,
+                                  )}
+                          </p>
+                        </div>
+                      </button>
+
+                      {!friendSet.has(activeDmUser.id) && (
+                        <button
+                          type="button"
+                          disabled={friendBusyId === activeDmUser.id}
+                          onClick={() => handleAddFriend(activeDmUser)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          <span>Əlavə et</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3279,22 +3699,42 @@ export function ChatWorkspace({
 
                 {activeTarget.kind === 'group' && activeGroup && (
                   <>
-                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                      <Avatar
-                        src={activeGroup.avatarUrl}
-                        name={activeGroup.name}
-                        size="md"
-                      />
-                      <div className="min-w-0">
-                        <h2 className="truncate font-display text-sm font-bold">
-                          {activeGroup.name}
-                        </h2>
-                        <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                          {activeRoomKey && typingByRoom[activeRoomKey]
-                            ? `${typingByRoom[activeRoomKey]} yazır...`
-                            : `${activeGroup.memberIds.length} üzv`}
-                        </p>
-                      </div>
+                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowGroupMembersModal(true)}
+                        title="Qrup üzvləri və məlumat"
+                        className="flex items-center gap-2.5 sm:gap-3 min-w-0 rounded-xl p-1 -m-1 text-left transition hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                      >
+                        <Avatar
+                          src={activeGroup.avatarUrl}
+                          name={activeGroup.name}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <h2 className="flex items-center gap-1 truncate font-display text-sm font-bold">
+                            <span className="truncate">{activeGroup.name}</span>
+                            <Info className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          </h2>
+                          <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                            {activeRoomKey && typingByRoom[activeRoomKey]
+                              ? `${typingByRoom[activeRoomKey]} yazır...`
+                              : `${activeGroup.memberIds.length} üzv`}
+                          </p>
+                        </div>
+                      </button>
+
+                      {activeGroup.createdBy === me.id && (
+                        <button
+                          type="button"
+                          onClick={() => openEditGroupModal(activeGroup)}
+                          title="Qrupu redaktə et"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Redaktə et</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3525,15 +3965,38 @@ export function ChatWorkspace({
                     const prev = idx > 0 ? activeMessages[idx - 1] : null;
                     const showHeader = !prev || prev.senderId !== m.senderId;
                     const isMine = m.senderId === me.id;
+                    let deliveryState: MessageDeliveryState = 'sent';
+                    if (isMine && activeRoomKey) {
+                      const roomReceipts = receiptsByRoom[activeRoomKey];
+                      const peerIds =
+                        activeTarget.kind === 'dm'
+                          ? [activeTarget.userId]
+                          : (activeGroup?.memberIds || []).filter((id) => id !== me.id);
+                      if (
+                        peerIds.some(
+                          (pid) => (roomReceipts?.readByUser?.[pid] || 0) >= m.createdAt,
+                        )
+                      ) {
+                        deliveryState = 'read';
+                      } else if (
+                        peerIds.some(
+                          (pid) => (roomReceipts?.deliveredByUser?.[pid] || 0) >= m.createdAt,
+                        )
+                      ) {
+                        deliveryState = 'delivered';
+                      }
+                    }
                     return (
                       <ChatMessageBubble
                         key={m.id}
                         message={m}
-                        sender={usersMap.get(m.senderId)}
+                        sender={isMine ? me : usersMap.get(m.senderId)}
                         isMine={isMine}
                         canDelete={isMine || me.role === 'admin'}
                         showSenderHeader={showHeader}
+                        deliveryState={deliveryState}
                         onImageClick={(url) => setLightboxUrl(url)}
+                        onSenderClick={(u) => setInspectedUser(u)}
                         onReply={handleSelectReplyMessage}
                         onDeleteForEveryone={handleDeleteMessage}
                       />
@@ -3707,6 +4170,7 @@ export function ChatWorkspace({
         {showProfile && (
           <ProfileModal
             me={me}
+            pricing={pricing}
             pendingPhoneRequest={pendingPhoneRequest}
             isTourActive={!me.firstLoginCompleted}
             onPasswordLengthChange={(len) => {
@@ -3880,7 +4344,12 @@ export function ChatWorkspace({
                         {!showLocalVid && !showRemoteVid && (
                           <div className="flex flex-col items-center justify-center gap-3 p-4">
                             <div className="scale-110">
-                              <Avatar src={pu?.avatarUrl} name={pu?.username || uname} size="xl" />
+                              <Avatar
+                                src={pu?.avatarUrl}
+                                name={pu?.username || uname}
+                                size="xl"
+                                borderId={pu?.activeAvatarBorder}
+                              />
                             </div>
                             <span className="text-xs font-medium text-slate-400">
                               Kamera bağlıdır
@@ -4082,6 +4551,569 @@ export function ChatWorkspace({
               referrerPolicy="no-referrer"
               className="max-h-[90vh] max-w-[92vw] rounded-2xl object-contain"
             />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Add Friend Modal ("İstifadəçi əlavə et") */}
+      <AnimatePresence>
+        {showAddFriendModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowAddFriendModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131A26]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                <div className="flex items-center gap-2 font-display text-sm font-bold">
+                  <UserPlus className="h-4 w-4 text-emerald-500" />
+                  <span>İstifadəçi əlavə et</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddFriendModal(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-4">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={friendSearchQuery}
+                    onChange={(e) => setFriendSearchQuery(e.target.value)}
+                    placeholder="İstifadəçi adını yazın..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+
+                <div className="mt-3 max-h-72 space-y-2 overflow-y-auto overscroll-contain">
+                  {!friendSearchQuery.trim() ? (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      Axtarmaq üçün istifadəçi adı daxil edin.
+                    </div>
+                  ) : friendSearchLoading ? (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      Axtarılır...
+                    </div>
+                  ) : friendSearchResults.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400">
+                      Bu adda istifadəçi tapılmadı.
+                    </div>
+                  ) : (
+                    friendSearchResults.map((u) => {
+                      const isFriend = u.isFriend || friendSet.has(u.id);
+                      return (
+                        <div
+                          key={u.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-900/60"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <Avatar
+                              src={u.avatarUrl}
+                              name={u.username}
+                              size="md"
+                              online={onlineIds.includes(u.id)}
+                              borderId={u.activeAvatarBorder}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1 truncate text-xs font-bold">
+                                <span className="truncate">{u.username}</span>
+                                <VerifiedBadges
+                                  badges={u.badges}
+                                  username={u.username}
+                                  userId={u.id}
+                                  isPlus={u.isPlus}
+                                  plusTier={u.plusTier}
+                                />
+                              </div>
+                              <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                {u.bio || (onlineIds.includes(u.id) ? 'Onlayn' : formatLastSeen(u.lastSeenAt))}
+                              </div>
+                            </div>
+                          </div>
+                          {isFriend ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAddFriendModal(false);
+                                setActiveTarget({ kind: 'dm', userId: u.id });
+                                setMobileSidebarOpen(false);
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
+                            >
+                              <Check className="h-3 w-3" />
+                              Mesaj yaz
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={friendBusyId === u.id}
+                              onClick={() => handleAddFriend(u)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Əlavə et
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Create / Edit Group Modal (for All Users, Creator-only Editing) */}
+      <AnimatePresence>
+        {groupEditorModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setGroupEditorModal(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131A26]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                <div className="flex items-center gap-2 font-display text-sm font-bold">
+                  <Users className="h-4 w-4 text-blue-500" />
+                  <span>
+                    {groupEditorModal.mode === 'create'
+                      ? 'Yeni qrup yarat'
+                      : 'Qrupu redaktə et'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGroupEditorModal(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveUserGroup} className="flex flex-1 flex-col overflow-y-auto p-5 space-y-4">
+                <div className="flex items-center gap-3">
+                  <Avatar src={groupEditorAvatar} name={groupEditorName || 'Qrup'} size="lg" />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <input
+                      type="text"
+                      required
+                      maxLength={60}
+                      value={groupEditorName}
+                      onChange={(e) => setGroupEditorName(e.target.value)}
+                      placeholder="Qrupun adını yazın..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                    <input
+                      ref={groupEditorFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          const up = await uploadMediaFile(file);
+                          setGroupEditorAvatar(up.url);
+                        } catch {
+                          setGroupEditorError('Şəkil yüklənmədi');
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => groupEditorFileRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Qrup şəkli seç
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold">
+                    Üzvləri seçin ({groupEditorMembers.length})
+                  </label>
+                  <div className="relative mb-2">
+                    <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={groupEditorMemberSearch}
+                      onChange={(e) => setGroupEditorMemberSearch(e.target.value)}
+                      placeholder="İstifadəçi axtar..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                  <div className="max-h-52 space-y-1.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-200 p-2 dark:border-slate-800">
+                    {users
+                      .filter(
+                        (u) =>
+                          !groupEditorMemberSearch.trim() ||
+                          u.username
+                            .toLowerCase()
+                            .includes(groupEditorMemberSearch.trim().toLowerCase()),
+                      )
+                      .map((u) => {
+                        const isMe = u.id === me.id;
+                        const checked = isMe || groupEditorMembers.includes(u.id);
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            disabled={isMe}
+                            onClick={() => {
+                              if (isMe) return;
+                              setGroupEditorMembers((prev) =>
+                                prev.includes(u.id)
+                                  ? prev.filter((id) => id !== u.id)
+                                  : [...prev, u.id],
+                              );
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                              checked
+                                ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                                : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <Avatar
+                                src={u.avatarUrl}
+                                name={u.username}
+                                size="xs"
+                                borderId={u.activeAvatarBorder}
+                              />
+                              <span className="truncate font-semibold">{u.username}</span>
+                              <VerifiedBadges
+                                badges={u.badges}
+                                username={u.username}
+                                userId={u.id}
+                                isPlus={u.isPlus}
+                                plusTier={u.plusTier}
+                              />
+                              {u.role === 'admin' && (
+                                <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[9px] font-bold text-blue-600 dark:text-blue-400">
+                                  Admin
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold ${
+                                checked
+                                  ? 'border-blue-600 bg-blue-600 text-white'
+                                  : 'border-slate-300 dark:border-slate-600'
+                              }`}
+                            >
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                {groupEditorError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                    {groupEditorError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  {groupEditorModal.mode === 'edit' && groupEditorModal.groupId ? (
+                    <button
+                      type="button"
+                      disabled={groupEditorSaving}
+                      onClick={() => handleDeleteUserGroup(groupEditorModal.groupId!)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Sil
+                    </button>
+                  ) : (
+                    <div />
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGroupEditorModal(null)}
+                      className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      Ləğv et
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={groupEditorSaving}
+                      className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {groupEditorSaving
+                        ? 'Saxlanılır...'
+                        : groupEditorModal.mode === 'create'
+                          ? 'Qrupu yarat'
+                          : 'Saxla'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Group Members & Info Modal */}
+      <AnimatePresence>
+        {showGroupMembersModal && activeGroup && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowGroupMembersModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131A26]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Avatar src={activeGroup.avatarUrl} name={activeGroup.name} size="sm" />
+                  <div className="min-w-0">
+                    <div className="truncate font-display text-sm font-bold">{activeGroup.name}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {activeGroup.memberIds.length} üzv · Yaradıcı:{' '}
+                      {usersMap.get(activeGroup.createdBy)?.username ||
+                        (activeGroup.createdBy === me.id ? me.username : 'Admin')}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGroupMembersModal(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                {activeGroup.memberIds.map((uid) => {
+                  const member = uid === me.id ? me : usersMap.get(uid);
+                  if (!member) return null;
+                  const isOnline = uid === me.id || onlineIds.includes(uid);
+                  return (
+                    <button
+                      key={uid}
+                      type="button"
+                      onClick={() => {
+                        setShowGroupMembersModal(false);
+                        setInspectedUser(member);
+                      }}
+                      className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-left transition hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-800"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Avatar
+                          src={member.avatarUrl}
+                          name={member.username}
+                          size="sm"
+                          online={isOnline}
+                          borderId={member.activeAvatarBorder}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1 truncate text-xs font-bold">
+                            <span className="truncate">{member.username}</span>
+                            <VerifiedBadges
+                              badges={member.badges}
+                              username={member.username}
+                              userId={member.id}
+                              isPlus={member.isPlus}
+                              plusTier={member.plusTier}
+                            />
+                            {uid === activeGroup.createdBy && (
+                              <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[9px] font-bold text-blue-600 dark:text-blue-400">
+                                Yaradıcı
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-500">
+                            {isOnline
+                              ? 'Onlayn'
+                              : formatLastSeen(lastSeenByUser[uid] ?? member.lastSeenAt)}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                        Profil
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeGroup.createdBy === me.id && (
+                <div className="border-t border-slate-200 p-4 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGroupMembersModal(false);
+                      openEditGroupModal(activeGroup);
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    Qrupu redaktə et
+                  </button>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* User Profile Inspection Modal (Bio, Badges, Add/Remove Friend) */}
+      <AnimatePresence>
+        {inspectedUser && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setInspectedUser(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131A26]"
+            >
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <Avatar
+                    src={inspectedUser.avatarUrl}
+                    name={inspectedUser.username}
+                    size="xl"
+                    online={
+                      inspectedUser.id === me.id || onlineIds.includes(inspectedUser.id)
+                    }
+                    borderId={inspectedUser.activeAvatarBorder}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1 font-display text-base font-bold">
+                      <span className="truncate">{inspectedUser.username}</span>
+                      <VerifiedBadges
+                        badges={inspectedUser.badges}
+                        username={inspectedUser.username}
+                        userId={inspectedUser.id}
+                        isPlus={inspectedUser.isPlus}
+                        plusTier={inspectedUser.plusTier}
+                      />
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                      {inspectedUser.id === me.id || onlineIds.includes(inspectedUser.id)
+                        ? 'Onlayn'
+                        : formatLastSeen(
+                            lastSeenByUser[inspectedUser.id] ?? inspectedUser.lastSeenAt,
+                          )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectedUser(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Biyografi
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                  {inspectedUser.bio?.trim()
+                    ? inspectedUser.bio
+                    : 'Biyografi əlavə edilməyib.'}
+                </p>
+              </div>
+
+              {inspectedUser.id !== me.id ? (
+                <div className="mt-4 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTarget({ kind: 'dm', userId: inspectedUser.id });
+                      setMobileSidebarOpen(false);
+                      setInspectedUser(null);
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Mesaj yaz
+                  </button>
+                  {friendSet.has(inspectedUser.id) ? (
+                    <button
+                      type="button"
+                      disabled={friendBusyId === inspectedUser.id}
+                      onClick={() => handleRemoveFriend(inspectedUser)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <UserMinus className="h-3.5 w-3.5" />
+                      Dostluqdan çıxart
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={friendBusyId === inspectedUser.id}
+                      onClick={() => handleAddFriend(inspectedUser)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      Əlavə et
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectedUser(null);
+                    setShowProfile(true);
+                  }}
+                  className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 py-2.5 text-xs font-bold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Profil ayarlarına keç
+                </button>
+              )}
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -7,20 +7,26 @@ const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default
 import {
   ALL_MSG_THEME_IDS,
   AllowedMsgTheme,
+  BorderRequestRecord,
   ChatStore,
   DbUser,
   GroupRecord,
+  LOCKED_BORDER_IDS,
+  LockedBorderId,
   MessageRow,
   NotificationRow,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
+  PriceOverrideRecord,
   PushSubscriptionRow,
   RealtimeEmitter,
+  RegistrationRequestRecord,
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
   ThemeRequestRecord,
+  UserBordersRecord,
   UserPlusRecord,
 } from './store.ts';
 
@@ -194,7 +200,42 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   let cachedVaultKey: Buffer | null = null;
   let cachedVapidKeys: { publicKey: string; privateKey: string } | null = null;
   let roscrollTablesOk: boolean | null = null;
+  let roscrollCheckedAt = 0;
   let pushTableOk: boolean | null = null;
+  let pushCheckedAt = 0;
+
+  const APP_SETTING_TTL_MS = 10_000;
+  const appSettingsCache = new Map<string, { value: string | null; expiresAt: number }>();
+  const SESSION_TTL_MS = 5_000;
+  const sessionCache = new Map<
+    string,
+    { user: DbUser; isPersistent: boolean; sessionExpiresAt: number; cacheUntil: number }
+  >();
+
+  async function getAppSettingRaw(key: string): Promise<string | null> {
+    const now = Date.now();
+    const cached = appSettingsCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', key)
+      .maybeSingle();
+    assertOk({ data, error });
+    const val = data?.value ? String(data.value) : null;
+    appSettingsCache.set(key, { value: val, expiresAt: now + APP_SETTING_TTL_MS });
+    return val;
+  }
+
+  async function setAppSettingRaw(key: string, value: string): Promise<void> {
+    appSettingsCache.set(key, { value, expiresAt: Date.now() + APP_SETTING_TTL_MS });
+    const { error } = await supabase
+      .from('app_settings')
+      .upsert({ key, value }, { onConflict: 'key' });
+    assertOk({ data: null, error });
+  }
 
   function isMissingTableError(error: { message: string; code?: string } | null): boolean {
     if (!error) return false;
@@ -208,6 +249,8 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
 
   async function hasPushTable(): Promise<boolean> {
     if (pushTableOk === true) return true;
+    if (pushTableOk === false && Date.now() - pushCheckedAt < 30_000) return false;
+    pushCheckedAt = Date.now();
     const { error } = await supabase
       .from('push_subscriptions')
       .select('id', { count: 'exact', head: true });
@@ -223,15 +266,10 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   }
 
   async function readPushFallback(): Promise<PushSubscriptionRow[]> {
-    const { data, error } = await supabase
-      .from('app_settings')
-      .select('value')
-      .eq('key', 'push_subs_v1')
-      .maybeSingle();
-    assertOk({ data, error });
-    if (data?.value) {
+    const raw = await getAppSettingRaw('push_subs_v1');
+    if (raw) {
       try {
-        const parsed = JSON.parse(data.value);
+        const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed as PushSubscriptionRow[];
       } catch {
         // Fallback to empty
@@ -241,14 +279,13 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   }
 
   async function writePushFallback(list: PushSubscriptionRow[]): Promise<void> {
-    const { error } = await supabase
-      .from('app_settings')
-      .upsert({ key: 'push_subs_v1', value: JSON.stringify(list) }, { onConflict: 'key' });
-    assertOk({ data: null, error });
+    await setAppSettingRaw('push_subs_v1', JSON.stringify(list));
   }
 
   async function hasRoScrollTables(): Promise<boolean> {
     if (roscrollTablesOk === true) return true;
+    if (roscrollTablesOk === false && Date.now() - roscrollCheckedAt < 30_000) return false;
+    roscrollCheckedAt = Date.now();
     const requiredTables = [
       'roscroll_accounts',
       'roscroll_posts',
@@ -274,15 +311,10 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   }
 
   async function readFallbackState(): Promise<RoScrollFallbackState> {
-    const { data, error } = await supabase
-      .from('app_settings')
-      .select('value')
-      .eq('key', 'roscroll_state_v1')
-      .maybeSingle();
-    assertOk({ data, error });
-    if (data?.value) {
+    const raw = await getAppSettingRaw('roscroll_state_v1');
+    if (raw) {
       try {
-        const parsed = JSON.parse(data.value) as Partial<RoScrollFallbackState>;
+        const parsed = JSON.parse(raw) as Partial<RoScrollFallbackState>;
         return {
           accounts: parsed.accounts || [],
           posts: parsed.posts || [],
@@ -299,10 +331,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
   }
 
   async function writeFallbackState(state: RoScrollFallbackState): Promise<void> {
-    const { error } = await supabase
-      .from('app_settings')
-      .upsert({ key: 'roscroll_state_v1', value: JSON.stringify(state) }, { onConflict: 'key' });
-    assertOk({ data: null, error });
+    await setAppSettingRaw('roscroll_state_v1', JSON.stringify(state));
   }
 
   async function ensureBucket() {
@@ -384,14 +413,23 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
 
     async getSessionByToken(token) {
       if (!token) return null;
+      const now = Date.now();
+      const cached = sessionCache.get(token);
+      if (cached && cached.cacheUntil > now && cached.sessionExpiresAt > now) {
+        return { user: cached.user, isPersistent: cached.isPersistent };
+      }
+
       const { data: sess, error } = await supabase
         .from('sessions')
         .select('user_id, expires_at, is_persistent')
         .eq('token', token)
-        .gt('expires_at', Date.now())
+        .gt('expires_at', now)
         .maybeSingle();
       assertOk({ data: sess, error });
-      if (!sess) return null;
+      if (!sess) {
+        sessionCache.delete(token);
+        return null;
+      }
 
       const { data: userRow, error: uErr } = await supabase
         .from('users')
@@ -399,12 +437,20 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         .eq('id', sess.user_id)
         .maybeSingle();
       assertOk({ data: userRow, error: uErr });
-      if (!userRow) return null;
+      if (!userRow) {
+        sessionCache.delete(token);
+        return null;
+      }
 
-      return {
-        user: normalizeUserRow(userRow),
-        isPersistent: sess.is_persistent !== 0,
-      };
+      const user = normalizeUserRow(userRow);
+      const isPersistent = sess.is_persistent !== 0;
+      sessionCache.set(token, {
+        user,
+        isPersistent,
+        sessionExpiresAt: Number(sess.expires_at),
+        cacheUntil: now + SESSION_TTL_MS,
+      });
+      return { user, isPersistent };
     },
 
     async createSession(token, userId, expiresAt, isPersistent) {
@@ -418,6 +464,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     },
 
     async deleteSession(token) {
+      sessionCache.delete(token);
       const { error } = await supabase.from('sessions').delete().eq('token', token);
       assertOk({ data: null, error });
     },
@@ -463,10 +510,19 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         .eq('id', id)
         .select('*')
         .single();
-      return normalizeUserRow(assertOk({ data, error }));
+      const updated = normalizeUserRow(assertOk({ data, error }));
+      for (const [tok, entry] of sessionCache.entries()) {
+        if (entry.user.id === id) {
+          sessionCache.set(tok, { ...entry, user: updated });
+        }
+      }
+      return updated;
     },
 
     async deleteUser(id) {
+      for (const [tok, entry] of sessionCache.entries()) {
+        if (entry.user.id === id) sessionCache.delete(tok);
+      }
       const { error } = await supabase.from('users').delete().eq('id', id);
       assertOk({ data: null, error });
     },
@@ -1494,15 +1550,10 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     },
     // --- BADGES & MESSAGE REPLIES ---
     async getUserBadgesMap() {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'user_badges_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return {};
+      const raw = await getAppSettingRaw('user_badges_v1');
+      if (!raw) return {};
       try {
-        const parsed = JSON.parse(data.value) as Record<string, unknown>;
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
         const out: Record<string, ('blue' | 'yellow' | 'green')[]> = {};
         for (const [k, v] of Object.entries(parsed || {})) {
           if (Array.isArray(v)) {
@@ -1530,22 +1581,14 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         }
       }
       map[userId] = unique;
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'user_badges_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('user_badges_v1', JSON.stringify(map));
     },
 
     async getMessageRepliesMap() {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'msg_replies_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return {};
+      const raw = await getAppSettingRaw('msg_replies_v1');
+      if (!raw) return {};
       try {
-        const parsed = JSON.parse(data.value);
+        const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           return parsed;
         }
@@ -1560,33 +1603,22 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       map[messageId] = reply;
       const entries = Object.entries(map);
       const trimmed = entries.length > 2000 ? Object.fromEntries(entries.slice(-2000)) : map;
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'msg_replies_v1', value: JSON.stringify(trimmed) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('msg_replies_v1', JSON.stringify(trimmed));
     },
 
     async deleteMessageReply(messageId) {
       const map = await this.getMessageRepliesMap();
       if (!(messageId in map)) return;
       delete map[messageId];
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'msg_replies_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('msg_replies_v1', JSON.stringify(map));
     },
 
     // --- HICHAT PLUS MEMBERSHIP & REQUESTS ---
     async getUserPlusMap() {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'user_plus_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return {};
+      const raw = await getAppSettingRaw('user_plus_v1');
+      if (!raw) return {};
       try {
-        const parsed = JSON.parse(data.value);
+        const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           return parsed as Record<string, UserPlusRecord>;
         }
@@ -1599,22 +1631,14 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     async setUserPlus(userId, record) {
       const map = await this.getUserPlusMap();
       map[userId] = record;
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'user_plus_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('user_plus_v1', JSON.stringify(map));
     },
 
     async getPlusRequests() {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'plus_requests_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return [];
+      const raw = await getAppSettingRaw('plus_requests_v1');
+      if (!raw) return [];
       try {
-        const parsed = JSON.parse(data.value);
+        const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? (parsed as PlusRequestRecord[]) : [];
       } catch {
         return [];
@@ -1624,13 +1648,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     async createPlusRequest(reqItem) {
       const list = await this.getPlusRequests();
       list.unshift(reqItem);
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert(
-          { key: 'plus_requests_v1', value: JSON.stringify(list.slice(0, 300)) },
-          { onConflict: 'key' },
-        );
-      assertOk({ data: null, error });
+      await setAppSettingRaw('plus_requests_v1', JSON.stringify(list.slice(0, 300)));
     },
 
     async resolvePlusRequest(requestId, decision, resolvedAt) {
@@ -1643,23 +1661,15 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         resolvedAt,
       };
       list[idx] = updated;
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'plus_requests_v1', value: JSON.stringify(list) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('plus_requests_v1', JSON.stringify(list));
       return updated;
     },
 
     async isStripeSessionUsed(sessionId) {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'plus_stripe_sessions_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return false;
+      const raw = await getAppSettingRaw('plus_stripe_sessions_v1');
+      if (!raw) return false;
       try {
-        const list = JSON.parse(data.value) as string[];
+        const list = JSON.parse(raw) as string[];
         return Array.isArray(list) && list.includes(sessionId);
       } catch {
         return false;
@@ -1667,16 +1677,11 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     },
 
     async markStripeSessionUsed(sessionId) {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'plus_stripe_sessions_v1')
-        .maybeSingle();
-      assertOk({ data, error });
+      const raw = await getAppSettingRaw('plus_stripe_sessions_v1');
       let list: string[] = [];
-      if (data?.value) {
+      if (raw) {
         try {
-          const parsed = JSON.parse(data.value);
+          const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) list = parsed;
         } catch {
           list = [];
@@ -1685,26 +1690,15 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       if (!list.includes(sessionId)) {
         list.push(sessionId);
       }
-      const { error: upErr } = await supabase
-        .from('app_settings')
-        .upsert(
-          { key: 'plus_stripe_sessions_v1', value: JSON.stringify(list.slice(-500)) },
-          { onConflict: 'key' },
-        );
-      assertOk({ data: null, error: upErr });
+      await setAppSettingRaw('plus_stripe_sessions_v1', JSON.stringify(list.slice(-500)));
     },
 
-    // --- USER LAST SEEN & GAMING MESSAGE THEMES ---
+    // --- USER LAST SEEN, UNREAD, RECEIPTS & GAMING MESSAGE THEMES ---
     async getUserLastSeenMap() {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'user_last_seen_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return {};
+      const raw = await getAppSettingRaw('user_last_seen_v1');
+      if (!raw) return {};
       try {
-        const parsed = JSON.parse(data.value) as Record<string, unknown>;
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
         const out: Record<string, number> = {};
         for (const [k, v] of Object.entries(parsed || {})) {
           if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
@@ -1721,23 +1715,15 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       const map = await this.getUserLastSeenMap();
       const ts = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
       map[userId] = ts;
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'user_last_seen_v1', value: JSON.stringify(map) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('user_last_seen_v1', JSON.stringify(map));
       return map;
     },
 
     async getThemeRequests() {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'theme_requests_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return [];
+      const raw = await getAppSettingRaw('theme_requests_v1');
+      if (!raw) return [];
       try {
-        const parsed = JSON.parse(data.value);
+        const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? (parsed as ThemeRequestRecord[]) : [];
       } catch {
         return [];
@@ -1747,13 +1733,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     async createThemeRequest(reqItem) {
       const list = await this.getThemeRequests();
       list.unshift(reqItem);
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert(
-          { key: 'theme_requests_v1', value: JSON.stringify(list.slice(0, 300)) },
-          { onConflict: 'key' },
-        );
-      assertOk({ data: null, error });
+      await setAppSettingRaw('theme_requests_v1', JSON.stringify(list.slice(0, 300)));
     },
 
     async resolveThemeRequest(requestId, decision, resolvedAt) {
@@ -1766,30 +1746,25 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         resolvedAt,
       };
       list[idx] = updated;
-      const { error } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'theme_requests_v1', value: JSON.stringify(list) }, { onConflict: 'key' });
-      assertOk({ data: null, error });
+      await setAppSettingRaw('theme_requests_v1', JSON.stringify(list));
       return updated;
     },
 
-    async getRoomReadMap(userId) {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'user_room_reads_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      if (!data?.value) return {};
+    async getAllRoomReadsMap() {
+      const raw = await getAppSettingRaw('user_room_reads_v1');
+      if (!raw) return {};
       try {
-        const all = JSON.parse(data.value) as Record<string, Record<string, unknown>>;
-        const mine = all?.[userId];
-        if (!mine || typeof mine !== 'object') return {};
-        const out: Record<string, number> = {};
-        for (const [k, v] of Object.entries(mine)) {
-          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-            out[k] = v;
+        const all = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+        const out: Record<string, Record<string, number>> = {};
+        for (const [uid, rooms] of Object.entries(all || {})) {
+          if (!rooms || typeof rooms !== 'object') continue;
+          const clean: Record<string, number> = {};
+          for (const [rk, ts] of Object.entries(rooms)) {
+            if (typeof ts === 'number' && Number.isFinite(ts) && ts >= 0) {
+              clean[rk] = ts;
+            }
           }
+          out[uid] = clean;
         }
         return out;
       } catch {
@@ -1797,31 +1772,73 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       }
     },
 
+    async getRoomReadMap(userId) {
+      const all = await this.getAllRoomReadsMap();
+      return all[userId] || {};
+    },
+
     async markRoomRead(userId, roomKey, readAt = Date.now()) {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'user_room_reads_v1')
-        .maybeSingle();
-      assertOk({ data, error });
-      let all: Record<string, Record<string, number>> = {};
-      if (data?.value) {
-        try {
-          const parsed = JSON.parse(data.value);
-          if (parsed && typeof parsed === 'object') all = parsed;
-        } catch {
-          all = {};
-        }
-      }
+      const all = await this.getAllRoomReadsMap();
       const mine = { ...(all[userId] || {}) };
       const ts = Number.isFinite(readAt) && readAt > 0 ? readAt : Date.now();
       mine[roomKey] = Math.max(mine[roomKey] || 0, ts);
       all[userId] = mine;
-      const { error: upErr } = await supabase
-        .from('app_settings')
-        .upsert({ key: 'user_room_reads_v1', value: JSON.stringify(all) }, { onConflict: 'key' });
-      assertOk({ data: null, error: upErr });
+      await setAppSettingRaw('user_room_reads_v1', JSON.stringify(all));
       return mine;
+    },
+
+    async getRoomDeliveredMap() {
+      const raw = await getAppSettingRaw('room_delivered_v1');
+      if (!raw) return {};
+      try {
+        const all = JSON.parse(raw) as Record<string, Record<string, unknown>>;
+        const out: Record<string, Record<string, number>> = {};
+        for (const [rk, users] of Object.entries(all || {})) {
+          if (!users || typeof users !== 'object') continue;
+          const clean: Record<string, number> = {};
+          for (const [uid, ts] of Object.entries(users)) {
+            if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+              clean[uid] = ts;
+            }
+          }
+          out[rk] = clean;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async markRoomDelivered(userId, roomKey, deliveredAt = Date.now()) {
+      const all = await this.getRoomDeliveredMap();
+      const room = { ...(all[roomKey] || {}) };
+      const ts = Number.isFinite(deliveredAt) && deliveredAt > 0 ? deliveredAt : Date.now();
+      if ((room[userId] || 0) >= ts) {
+        return room;
+      }
+      room[userId] = ts;
+      all[roomKey] = room;
+      await setAppSettingRaw('room_delivered_v1', JSON.stringify(all));
+      return room;
+    },
+
+    async markRoomsDeliveredBatch(userId, roomKeys, deliveredAt = Date.now()) {
+      const all = await this.getRoomDeliveredMap();
+      const ts = Number.isFinite(deliveredAt) && deliveredAt > 0 ? deliveredAt : Date.now();
+      let changed = false;
+      for (const rk of roomKeys) {
+        if (!rk) continue;
+        const room = { ...(all[rk] || {}) };
+        if ((room[userId] || 0) < ts) {
+          room[userId] = ts;
+          all[rk] = room;
+          changed = true;
+        }
+      }
+      if (changed) {
+        await setAppSettingRaw('room_delivered_v1', JSON.stringify(all));
+      }
+      return all;
     },
 
     async countUnreadForRooms(userId, roomKeys, readMap, fallbackTs) {
@@ -1848,6 +1865,190 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         }
       }
       return out;
+    },
+
+    // --- FRIENDS, BIOS, BORDERS, REGISTRATION REQUESTS & PRICING ---
+    async getUserFriendsMap() {
+      const raw = await getAppSettingRaw('user_friends_v1');
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const out: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (Array.isArray(v)) {
+            out[k] = Array.from(new Set(v.filter((x): x is string => typeof x === 'string' && x !== k)));
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async getFriendsForUser(userId) {
+      const map = await this.getUserFriendsMap();
+      return map[userId] || [];
+    },
+
+    async addFriend(userId, friendId) {
+      if (!friendId || friendId === userId) return this.getFriendsForUser(userId);
+      const map = await this.getUserFriendsMap();
+      const list = Array.from(new Set([...(map[userId] || []), friendId]));
+      map[userId] = list;
+      await setAppSettingRaw('user_friends_v1', JSON.stringify(map));
+      return list;
+    },
+
+    async removeFriend(userId, friendId) {
+      const map = await this.getUserFriendsMap();
+      const list = (map[userId] || []).filter((id) => id !== friendId);
+      map[userId] = list;
+      await setAppSettingRaw('user_friends_v1', JSON.stringify(map));
+      return list;
+    },
+
+    async getUserBiosMap() {
+      const raw = await getAppSettingRaw('user_bios_v1');
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (typeof v === 'string') out[k] = v;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserBio(userId, bio) {
+      const map = await this.getUserBiosMap();
+      const clean = String(bio || '').trim().slice(0, 240);
+      map[userId] = clean;
+      await setAppSettingRaw('user_bios_v1', JSON.stringify(map));
+      return clean;
+    },
+
+    async getUserBordersMap() {
+      const raw = await getAppSettingRaw('user_borders_v1');
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw) as Record<string, Partial<UserBordersRecord>>;
+        const out: Record<string, UserBordersRecord> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          const unlocked = Array.isArray(v?.unlocked)
+            ? v.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
+            : [];
+          const active =
+            v?.active && v.active !== 'none' && unlocked.includes(v.active as LockedBorderId)
+              ? v.active
+              : 'none';
+          out[k] = { unlocked, active };
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserBorders(userId, record) {
+      const map = await this.getUserBordersMap();
+      const unlocked = Array.from(
+        new Set(record.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))),
+      );
+      const active =
+        record.active && record.active !== 'none' && unlocked.includes(record.active as LockedBorderId)
+          ? record.active
+          : 'none';
+      const clean: UserBordersRecord = { unlocked, active };
+      map[userId] = clean;
+      await setAppSettingRaw('user_borders_v1', JSON.stringify(map));
+      return clean;
+    },
+
+    async getBorderRequests() {
+      const raw = await getAppSettingRaw('border_requests_v1');
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? (parsed as BorderRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createBorderRequest(reqItem) {
+      const list = await this.getBorderRequests();
+      list.unshift(reqItem);
+      await setAppSettingRaw('border_requests_v1', JSON.stringify(list.slice(0, 300)));
+    },
+
+    async resolveBorderRequest(requestId, decision, resolvedAt) {
+      const list = await this.getBorderRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: BorderRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      await setAppSettingRaw('border_requests_v1', JSON.stringify(list));
+      return updated;
+    },
+
+    async getRegistrationRequests() {
+      const raw = await getAppSettingRaw('reg_requests_v1');
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? (parsed as RegistrationRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async getRegistrationRequestById(id) {
+      const list = await this.getRegistrationRequests();
+      return list.find((r) => r.id === id) || null;
+    },
+
+    async createRegistrationRequest(reqItem) {
+      const list = await this.getRegistrationRequests();
+      list.unshift(reqItem);
+      await setAppSettingRaw('reg_requests_v1', JSON.stringify(list.slice(0, 300)));
+    },
+
+    async updateRegistrationRequest(id, patch) {
+      const list = await this.getRegistrationRequests();
+      const idx = list.findIndex((r) => r.id === id);
+      if (idx === -1) return null;
+      const updated: RegistrationRequestRecord = { ...list[idx], ...patch };
+      list[idx] = updated;
+      await setAppSettingRaw('reg_requests_v1', JSON.stringify(list));
+      return updated;
+    },
+
+    async getPriceOverrides() {
+      const raw = await getAppSettingRaw('price_overrides_v1');
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, PriceOverrideRecord>;
+        }
+        return {};
+      } catch {
+        return {};
+      }
+    },
+
+    async setPriceOverride(itemKey, record) {
+      const map = await this.getPriceOverrides();
+      map[itemKey] = record;
+      await setAppSettingRaw('price_overrides_v1', JSON.stringify(map));
+      return map;
     },
   };
 }

@@ -156,6 +156,120 @@ export interface RealtimeEmitter {
   ): Promise<void> | void;
 }
 
+export type LockedBorderId =
+  | 'retro_pixel'
+  | 'controller'
+  | 'rgb_neon'
+  | 'cyber_mech'
+  | 'gamer_cat'
+  | 'level_up';
+
+export type BorderId = 'none' | LockedBorderId;
+
+export const LOCKED_BORDER_IDS: LockedBorderId[] = [
+  'retro_pixel',
+  'controller',
+  'rgb_neon',
+  'cyber_mech',
+  'gamer_cat',
+  'level_up',
+];
+
+export const ALL_BORDER_IDS: BorderId[] = ['none', ...LOCKED_BORDER_IDS];
+
+export const BORDER_CATALOG: Record<
+  LockedBorderId,
+  { label: string; priceAzn: number }
+> = {
+  retro_pixel: { label: 'Retro Pixel', priceAzn: 5.99 },
+  controller: { label: 'Controller', priceAzn: 5.99 },
+  rgb_neon: { label: 'RGB Neon', priceAzn: 5.99 },
+  cyber_mech: { label: 'Cyber Mech', priceAzn: 8.99 },
+  gamer_cat: { label: 'Gamer Cat', priceAzn: 8.99 },
+  level_up: { label: 'Level Up', priceAzn: 8.99 },
+};
+
+export interface UserBordersRecord {
+  unlocked: LockedBorderId[];
+  active: BorderId;
+}
+
+export interface BorderRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  borderId: LockedBorderId;
+  borderLabel: string;
+  priceAzn: number;
+  paymentMethod: PlusPaymentMethod;
+  last4: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface RegistrationRequestRecord {
+  id: string;
+  requestedName: string;
+  claimTokenHash: string;
+  status: 'pending' | 'approved_manual' | 'approved_auto' | 'rejected';
+  mode?: 'manual' | 'auto';
+  createdUserId?: string;
+  createdUsername?: string;
+  createdPasswordEnc?: string;
+  claimed?: boolean;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface PriceOverrideRecord {
+  itemKey: string;
+  permanentPriceAzn: number;
+  promoPriceAzn?: number | null;
+  promoExpiresAt?: number | null;
+  updatedAt: number;
+}
+
+export function getEffectivePrice(
+  itemKey: string,
+  defaultPriceAzn: number,
+  overrides?: Record<string, PriceOverrideRecord>,
+  now = Date.now(),
+): {
+  priceAzn: number;
+  regularPriceAzn: number;
+  isPromoActive: boolean;
+  promoExpiresAt: number | null;
+} {
+  const rec = overrides?.[itemKey];
+  if (!rec) {
+    return {
+      priceAzn: defaultPriceAzn,
+      regularPriceAzn: defaultPriceAzn,
+      isPromoActive: false,
+      promoExpiresAt: null,
+    };
+  }
+  const regularPriceAzn =
+    typeof rec.permanentPriceAzn === 'number' &&
+    Number.isFinite(rec.permanentPriceAzn) &&
+    rec.permanentPriceAzn >= 0
+      ? Number(rec.permanentPriceAzn.toFixed(2))
+      : defaultPriceAzn;
+  const promoActive =
+    typeof rec.promoPriceAzn === 'number' &&
+    Number.isFinite(rec.promoPriceAzn) &&
+    rec.promoPriceAzn >= 0 &&
+    typeof rec.promoExpiresAt === 'number' &&
+    rec.promoExpiresAt > now;
+  return {
+    priceAzn: promoActive ? Number(Number(rec.promoPriceAzn).toFixed(2)) : regularPriceAzn,
+    regularPriceAzn,
+    isPromoActive: promoActive,
+    promoExpiresAt: promoActive ? Number(rec.promoExpiresAt) : null,
+  };
+}
+
 export interface ChatStore {
   mode: 'supabase' | 'sqlite';
   ensureSeeded(): Promise<void>;
@@ -298,11 +412,23 @@ export interface ChatStore {
   isStripeSessionUsed(sessionId: string): Promise<boolean>;
   markStripeSessionUsed(sessionId: string): Promise<void>;
 
-  // User Last Seen & Gaming Message Theme Purchases
+  // User Last Seen, Unread, Delivery Receipts & Gaming Message Theme Purchases
   getUserLastSeenMap(): Promise<Record<string, number>>;
   updateUserLastSeen(userId: string, timestamp?: number): Promise<Record<string, number>>;
+  getAllRoomReadsMap(): Promise<Record<string, Record<string, number>>>;
   getRoomReadMap(userId: string): Promise<Record<string, number>>;
   markRoomRead(userId: string, roomKey: string, readAt?: number): Promise<Record<string, number>>;
+  getRoomDeliveredMap(): Promise<Record<string, Record<string, number>>>;
+  markRoomDelivered(
+    userId: string,
+    roomKey: string,
+    deliveredAt?: number,
+  ): Promise<Record<string, number>>;
+  markRoomsDeliveredBatch(
+    userId: string,
+    roomKeys: string[],
+    deliveredAt?: number,
+  ): Promise<Record<string, Record<string, number>>>;
   countUnreadForRooms(
     userId: string,
     roomKeys: string[],
@@ -316,6 +442,39 @@ export interface ChatStore {
     decision: 'approved' | 'rejected',
     resolvedAt: number,
   ): Promise<ThemeRequestRecord | null>;
+
+  // Friends, Bios, Profile Borders, Registration Requests & Dynamic Pricing
+  getUserFriendsMap(): Promise<Record<string, string[]>>;
+  getFriendsForUser(userId: string): Promise<string[]>;
+  addFriend(userId: string, friendId: string): Promise<string[]>;
+  removeFriend(userId: string, friendId: string): Promise<string[]>;
+
+  getUserBiosMap(): Promise<Record<string, string>>;
+  setUserBio(userId: string, bio: string): Promise<string>;
+
+  getUserBordersMap(): Promise<Record<string, UserBordersRecord>>;
+  setUserBorders(userId: string, record: UserBordersRecord): Promise<UserBordersRecord>;
+  getBorderRequests(): Promise<BorderRequestRecord[]>;
+  createBorderRequest(req: BorderRequestRecord): Promise<void>;
+  resolveBorderRequest(
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    resolvedAt: number,
+  ): Promise<BorderRequestRecord | null>;
+
+  getRegistrationRequests(): Promise<RegistrationRequestRecord[]>;
+  getRegistrationRequestById(id: string): Promise<RegistrationRequestRecord | null>;
+  createRegistrationRequest(req: RegistrationRequestRecord): Promise<void>;
+  updateRegistrationRequest(
+    id: string,
+    patch: Partial<RegistrationRequestRecord>,
+  ): Promise<RegistrationRequestRecord | null>;
+
+  getPriceOverrides(): Promise<Record<string, PriceOverrideRecord>>;
+  setPriceOverride(
+    itemKey: string,
+    record: PriceOverrideRecord,
+  ): Promise<Record<string, PriceOverrideRecord>>;
 }
 
 export type PlusPlan = 'plus' | 'ultraplus';
@@ -382,6 +541,7 @@ export function getUserPlusTier(record?: UserPlusRecord | null, now = Date.now()
 export function getNextPlanPriceInfo(
   record: UserPlusRecord | null | undefined,
   plan: PlusPlan = 'plus',
+  priceOverrides?: Record<string, PriceOverrideRecord>,
 ): {
   priceAzn: number;
   isIntroPrice: boolean;
@@ -394,7 +554,7 @@ export function getNextPlanPriceInfo(
       : Math.max(0, Number(record?.monthsPurchased || 0));
   const introMonthsRemaining = Math.max(0, PLUS_INTRO_MONTHS - used);
   const isIntroPrice = introMonthsRemaining > 0;
-  const priceAzn =
+  const defaultPrice =
     plan === 'ultraplus'
       ? isIntroPrice
         ? ULTRAPLUS_INTRO_PRICE_AZN
@@ -402,16 +562,28 @@ export function getNextPlanPriceInfo(
       : isIntroPrice
         ? PLUS_INTRO_PRICE_AZN
         : PLUS_REGULAR_PRICE_AZN;
+  const itemKey =
+    plan === 'ultraplus'
+      ? isIntroPrice
+        ? 'plus:ultra_intro'
+        : 'plus:ultra_regular'
+      : isIntroPrice
+        ? 'plus:plus_intro'
+        : 'plus:plus_regular';
+  const eff = getEffectivePrice(itemKey, defaultPrice, priceOverrides);
   return {
-    priceAzn,
+    priceAzn: eff.priceAzn,
     isIntroPrice,
     introMonthsRemaining,
     nextMonthNumber: used + 1,
   };
 }
 
-export function getNextPlusPriceInfo(record?: UserPlusRecord | null) {
-  return getNextPlanPriceInfo(record, 'plus');
+export function getNextPlusPriceInfo(
+  record?: UserPlusRecord | null,
+  priceOverrides?: Record<string, PriceOverrideRecord>,
+) {
+  return getNextPlanPriceInfo(record, 'plus', priceOverrides);
 }
 
 export type BadgeType = 'blue' | 'yellow' | 'green';
@@ -517,11 +689,30 @@ export interface RoScrollCommentRow {
   created_at: number;
 }
 
+export function resolveUserBorders(
+  userId: string,
+  bordersMap?: Record<string, UserBordersRecord>,
+): UserBordersRecord {
+  const rec = bordersMap?.[userId];
+  if (!rec) return { unlocked: [], active: 'none' };
+  const unlocked = Array.isArray(rec.unlocked)
+    ? rec.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
+    : [];
+  const active: BorderId =
+    rec.active && rec.active !== 'none' && unlocked.includes(rec.active as LockedBorderId)
+      ? rec.active
+      : 'none';
+  return { unlocked, active };
+}
+
 export function sanitizeUser(
   u: DbUser,
   badgesMap?: Record<string, BadgeType[]>,
   plusMap?: Record<string, UserPlusRecord>,
   lastSeenMap?: Record<string, number>,
+  biosMap?: Record<string, string>,
+  bordersMap?: Record<string, UserBordersRecord>,
+  priceOverrides?: Record<string, PriceOverrideRecord>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -535,17 +726,21 @@ export function sanitizeUser(
   if (plusTier === 'ultraplus') {
     unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
-  const nextPricing = getNextPlanPriceInfo(plusRec, 'plus');
-  const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus');
+  const nextPricing = getNextPlanPriceInfo(plusRec, 'plus', priceOverrides);
+  const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus', priceOverrides);
+  const borderInfo = resolveUserBorders(u.id, bordersMap);
   return {
     id: u.id,
     username: u.username,
     phone: u.phone,
     role: u.role,
     avatarUrl: u.avatar_url,
+    bio: biosMap?.[u.id] || '',
     themeMode: u.theme_mode,
     unlockedThemes: unlocked,
     activeMsgTheme: u.active_msg_theme,
+    unlockedBorders: borderInfo.unlocked,
+    activeAvatarBorder: borderInfo.active,
     firstLoginCompleted: Boolean(u.first_login_completed),
     canChangePhone: Boolean(u.can_change_phone),
     createdAt: Number(u.created_at),
@@ -574,6 +769,8 @@ export function getPublicUser(
   badgesMap?: Record<string, BadgeType[]>,
   plusMap?: Record<string, UserPlusRecord>,
   lastSeenMap?: Record<string, number>,
+  biosMap?: Record<string, string>,
+  bordersMap?: Record<string, UserBordersRecord>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -586,13 +783,17 @@ export function getPublicUser(
   if (plusTier === 'ultraplus') {
     unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
+  const borderInfo = resolveUserBorders(u.id, bordersMap);
   return {
     id: u.id,
     username: u.username,
     role: u.role,
     avatarUrl: u.avatar_url,
+    bio: biosMap?.[u.id] || '',
     activeMsgTheme: u.active_msg_theme,
     unlockedThemes: unlocked,
+    unlockedBorders: borderInfo.unlocked,
+    activeAvatarBorder: borderInfo.active,
     lastSeenAt: lastSeenMap?.[u.id] ?? null,
     badges: resolveUserBadges(u, badgesMap),
     isPlus,
@@ -603,4 +804,5 @@ export function getPublicUser(
 export function makeDmRoomKey(userA: string, userB: string): string {
   return userA < userB ? `dm:${userA}:${userB}` : `dm:${userB}:${userA}`;
 }
+
 

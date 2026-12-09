@@ -19,6 +19,7 @@ import {
   Pause,
   Play,
   Plus,
+  Search,
   Send,
   Settings,
   Sparkles,
@@ -465,9 +466,14 @@ function RoScrollFeedSlide({
             type="button"
             onClick={() => onOpenAuthorProfile(post.authorId)}
             aria-label="Yaradıcı profili"
-            className="flex h-12 w-12 items-center justify-center rounded-full ring-2 ring-white/85 overflow-hidden bg-slate-800 shadow-lg"
+            className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-800 shadow-lg overflow-visible"
           >
-            <Avatar src={post.authorAvatarUrl} name={post.authorDisplayName} size="lg" />
+            <Avatar
+              src={post.authorAvatarUrl}
+              name={post.authorDisplayName}
+              size="lg"
+              borderId={post.authorAvatarBorder}
+            />
           </button>
           {!isOwnPost && myAccount && !post.followedByMe && (
             <button
@@ -567,6 +573,9 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   const [myAccount, setMyAccount] = useState<RoScrollAccount | null>(null);
   const [accounts, setAccounts] = useState<RoScrollAccount[]>([]);
   const [posts, setPosts] = useState<RoScrollPost[]>([]);
+  const [followingAccountIds, setFollowingAccountIds] = useState<string[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [userSearchQuery, setUserSearchQuery] = useState('');
   const [tab, setTab] = useState<RoScrollTab>('feed');
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -641,6 +650,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
     setMyAccount(snap.myAccount);
     setAccounts(snap.accounts);
     setPosts(snap.posts);
+    setFollowingAccountIds(snap.followingAccountIds || []);
     if (snap.myAccount) {
       setEditDisplayName(snap.myAccount.displayName);
       setEditHandle(snap.myAccount.handle);
@@ -917,6 +927,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             a.id === targetAccountId ? { ...a, followersCount: res.followersCount } : a,
           ),
         );
+        setFollowingAccountIds((prev) =>
+          res.following
+            ? prev.includes(targetAccountId)
+              ? prev
+              : [...prev, targetAccountId]
+            : prev.filter((id) => id !== targetAccountId),
+        );
         if (myAccount) {
           setMyAccount((prev) =>
             prev
@@ -1045,6 +1062,16 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
     () => (myAccount ? posts.filter((p) => p.authorId === myAccount.id) : []),
     [myAccount, posts],
   );
+
+  const searchedAccounts = useMemo(() => {
+    const q = userSearchQuery.trim().toLowerCase().replace(/^@+/, '');
+    if (!q) return accounts.slice(0, 12);
+    return accounts.filter(
+      (a) =>
+        a.handle.toLowerCase().includes(q) ||
+        a.displayName.toLowerCase().includes(q),
+    );
+  }, [accounts, userSearchQuery]);
 
   function jumpToPostInFeed(postId: string) {
     setFeedFilter('all');
@@ -1179,7 +1206,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
               <div data-rs-tour="security" className="space-y-3 rounded-2xl bg-white/[0.03] p-3.5">
                 <div className="flex items-center gap-3">
-                  <Avatar src={regAvatarUrl} name={regDisplayName || 'RS'} size="lg" />
+                  <Avatar
+                    src={regAvatarUrl}
+                    name={regDisplayName || 'RS'}
+                    size="lg"
+                    borderId={currentChatUser.activeAvatarBorder}
+                  />
                   <div className="flex flex-1 flex-wrap gap-2">
                     <button
                       type="button"
@@ -1315,37 +1347,145 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       <div className="relative flex min-h-0 w-full max-w-[480px] flex-1 flex-col overflow-hidden bg-[#07090F] md:border-x md:border-white/10">
         {tab === 'feed' && (
           <>
-            {/* Top Feed Switcher */}
-            <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex items-center justify-center gap-5 px-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setFeedFilter('following');
-                  setActiveIndex(0);
-                }}
-                className={`pointer-events-auto pb-1 text-sm font-extrabold transition-colors drop-shadow ${
-                  feedFilter === 'following'
-                    ? 'border-b-2 border-white text-white'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                İzlədiklərim
-              </button>
-              <span className="text-white/30">·</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setFeedFilter('all');
-                  setActiveIndex(0);
-                }}
-                className={`pointer-events-auto pb-1 text-sm font-extrabold transition-colors drop-shadow ${
-                  feedFilter === 'all'
-                    ? 'border-b-2 border-white text-white'
-                    : 'text-white/60 hover:text-white'
-                }`}
-              >
-                Kəşf et
-              </button>
+            {/* Top Feed Switcher + Search Trigger */}
+            <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex flex-col items-center px-3">
+              <div className="flex w-full items-center justify-between gap-2">
+                <div className="w-9 shrink-0" />
+                <div className="flex items-center justify-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedFilter('following');
+                      setActiveIndex(0);
+                    }}
+                    className={`pointer-events-auto pb-1 text-sm font-extrabold transition-colors drop-shadow ${
+                      feedFilter === 'following'
+                        ? 'border-b-2 border-white text-white'
+                        : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    İzlədiklərim
+                  </button>
+                  <span className="text-white/30">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedFilter('all');
+                      setActiveIndex(0);
+                    }}
+                    className={`pointer-events-auto pb-1 text-sm font-extrabold transition-colors drop-shadow ${
+                      feedFilter === 'all'
+                        ? 'border-b-2 border-white text-white'
+                        : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    Kəşf et
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen((v) => !v)}
+                  aria-label="İstifadəçi axtar"
+                  title="HiScroll istifadəçi axtar"
+                  className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/45 text-white backdrop-blur-md hover:bg-black/70"
+                >
+                  {searchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
+                </button>
+              </div>
+
+              <AnimatePresence>
+                {searchOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    className="pointer-events-auto mt-2.5 w-full rounded-2xl border border-white/15 bg-[#0F1522]/95 p-3 shadow-2xl backdrop-blur-xl"
+                  >
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={userSearchQuery}
+                        onChange={(e) => setUserSearchQuery(e.target.value)}
+                        placeholder="İstifadəçi və ya @handle axtar..."
+                        className="w-full rounded-xl border border-white/15 bg-black/45 py-2 pr-8 pl-8 text-xs text-white placeholder:text-slate-400 outline-none focus:border-rose-500"
+                      />
+                      {userSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setUserSearchQuery('')}
+                          className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-2 max-h-60 overflow-y-auto space-y-1">
+                      {searchedAccounts.length === 0 ? (
+                        <div className="py-4 text-center text-xs text-slate-400">
+                          İstifadəçi tapılmadı.
+                        </div>
+                      ) : (
+                        searchedAccounts.map((acc) => {
+                          const isFollowingAcc = followingAccountIds.includes(acc.id);
+                          return (
+                            <div
+                              key={acc.id}
+                              onClick={() => {
+                                setSearchOpen(false);
+                                setViewingAccountId(acc.id);
+                              }}
+                              className="flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 hover:bg-white/10"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Avatar
+                                  src={acc.avatarUrl}
+                                  name={acc.displayName}
+                                  size="sm"
+                                  borderId={acc.avatarBorder}
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1 text-xs font-bold text-white truncate">
+                                    <span className="truncate">{acc.displayName}</span>
+                                    <VerifiedBadges
+                                      badges={acc.badges}
+                                      isPlus={acc.isPlus}
+                                      plusTier={acc.plusTier}
+                                      sizeClass="h-3 w-3"
+                                    />
+                                  </div>
+                                  <div className="truncate text-[11px] text-rose-400">
+                                    @{acc.handle} · {formatCompactCount(acc.followersCount)} takibçi
+                                  </div>
+                                </div>
+                              </div>
+
+                              {acc.id !== myAccount.id && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleFollow(acc.id);
+                                  }}
+                                  className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                    isFollowingAcc
+                                      ? 'border border-white/20 bg-white/10 text-white'
+                                      : 'bg-rose-600 text-white hover:bg-rose-700'
+                                  }`}
+                                >
+                                  {isFollowingAcc ? 'İzlənilir' : 'Takib et'}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {visiblePosts.length === 0 ? (
@@ -1604,7 +1744,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             {/* Stats & Identity */}
             <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 text-center">
               <div className="flex justify-center">
-                <Avatar src={editAvatarUrl} name={myAccount.displayName} size="xl" />
+                <Avatar
+                  src={editAvatarUrl}
+                  name={myAccount.displayName}
+                  size="xl"
+                  borderId={myAccount.avatarBorder ?? currentChatUser.activeAvatarBorder}
+                />
               </div>
               <div className="mt-3 flex items-center justify-center gap-1 font-display text-lg font-extrabold">
                 <span>{myAccount.displayName}</span>
@@ -1967,7 +2112,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       commentPost.authorId === myAccount.id;
                     return (
                       <div key={c.id} className="flex items-start gap-2.5">
-                        <Avatar src={c.authorAvatarUrl} name={c.authorDisplayName} size="sm" />
+                        <Avatar
+                          src={c.authorAvatarUrl}
+                          name={c.authorDisplayName}
+                          size="sm"
+                          borderId={c.authorAvatarBorder}
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-200">
@@ -2063,7 +2213,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
                 <div className="flex flex-col items-center text-center">
-                  <Avatar src={viewingAccount.avatarUrl} name={viewingAccount.displayName} size="xl" />
+                  <Avatar
+                    src={viewingAccount.avatarUrl}
+                    name={viewingAccount.displayName}
+                    size="xl"
+                    borderId={viewingAccount.avatarBorder}
+                  />
                   <h3 className="mt-3 flex items-center justify-center gap-1 font-display text-lg font-extrabold">
                     <span>{viewingAccount.displayName}</span>
                     <VerifiedBadges
@@ -2103,12 +2258,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       type="button"
                       onClick={() => handleToggleFollow(viewingAccount.id)}
                       className={`mt-4 inline-flex items-center gap-2 rounded-2xl px-6 py-2.5 text-xs font-extrabold transition-colors ${
-                        posts.some((p) => p.authorId === viewingAccount.id && p.followedByMe)
+                        followingAccountIds.includes(viewingAccount.id)
                           ? 'border border-white/20 bg-white/10 text-white'
                           : 'bg-rose-600 text-white hover:bg-rose-700'
                       }`}
                     >
-                      {posts.some((p) => p.authorId === viewingAccount.id && p.followedByMe) ? (
+                      {followingAccountIds.includes(viewingAccount.id) ? (
                         <>
                           <UserCheck className="h-4 w-4" />
                           İzlənilir

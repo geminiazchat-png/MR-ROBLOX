@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { CornerUpLeft, Pause, Play, Trash2, Volume2, X } from 'lucide-react';
+import { Check, CheckCheck, CornerUpLeft, Pause, Play, Trash2, Volume2, X } from 'lucide-react';
 import { formatTime } from '../api';
-import { ChatMessage, GAMING_MSG_THEMES, GamingMsgTheme, PublicUser } from '../types';
+import { ChatMessage, GAMING_MSG_THEMES, GamingMsgTheme, MessageDeliveryState, PublicUser } from '../types';
 import { Avatar } from './Avatar';
 import { MessageThemeFrame } from './MessageThemeFrame';
 import { VerifiedBadges } from './VerifiedBadge';
@@ -13,8 +13,10 @@ interface ChatMessageBubbleProps {
   isMine: boolean;
   canDelete: boolean;
   showSenderHeader: boolean;
+  deliveryState?: MessageDeliveryState;
   onImageClick: (url: string) => void;
   onReply?: (message: ChatMessage) => void;
+  onSenderClick?: (sender: PublicUser) => void;
   onDeleteForEveryone: (messageId: string) => Promise<void>;
 }
 
@@ -117,8 +119,10 @@ export function ChatMessageBubble({
   isMine,
   canDelete,
   showSenderHeader,
+  deliveryState,
   onImageClick,
   onReply,
+  onSenderClick,
   onDeleteForEveryone,
 }: ChatMessageBubbleProps) {
   const theme = message.msgTheme || 'none';
@@ -348,7 +352,7 @@ export function ChatMessageBubble({
       )}
 
       <div
-        className={`mt-1 text-right text-[10px] font-mono-num ${
+        className={`mt-1 flex items-center justify-end gap-1 text-[10px] font-mono-num ${
           isGold
             ? 'text-amber-950/75'
             : isGamingLightScreen
@@ -360,7 +364,27 @@ export function ChatMessageBubble({
                   : 'text-slate-400 dark:text-slate-500'
         }`}
       >
-        {formatTime(message.createdAt)}
+        <span>{formatTime(message.createdAt)}</span>
+        {isMine && deliveryState && (
+          <span
+            title={
+              deliveryState === 'read'
+                ? 'Oxundu'
+                : deliveryState === 'delivered'
+                  ? 'Çatdırıldı'
+                  : 'Göndərildi'
+            }
+            className="inline-flex items-center"
+          >
+            {deliveryState === 'read' ? (
+              <CheckCheck className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+            ) : deliveryState === 'delivered' ? (
+              <CheckCheck className="h-3.5 w-3.5 opacity-80 shrink-0" />
+            ) : (
+              <Check className="h-3.5 w-3.5 opacity-70 shrink-0" />
+            )}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -405,7 +429,13 @@ export function ChatMessageBubble({
       {!isMine && (
         <div className="w-8 shrink-0">
           {showSenderHeader && (
-            <Avatar src={sender?.avatarUrl} name={sender?.username || '?'} size="xs" />
+            <Avatar
+              src={sender?.avatarUrl}
+              name={sender?.username || '?'}
+              size="xs"
+              borderId={sender?.activeAvatarBorder}
+              onClick={sender && onSenderClick ? () => onSenderClick(sender) : undefined}
+            />
           )}
         </div>
       )}
@@ -417,7 +447,11 @@ export function ChatMessageBubble({
         }`}
       >
         {showSenderHeader && !isMine && (
-          <span className="mb-1 ml-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+          <button
+            type="button"
+            onClick={() => sender && onSenderClick?.(sender)}
+            className="mb-1 ml-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:underline dark:text-slate-400"
+          >
             <span>{sender?.username || 'İstifadəçi'}</span>
             <VerifiedBadges
               badges={sender?.badges}
@@ -426,7 +460,7 @@ export function ChatMessageBubble({
               isPlus={sender?.isPlus}
               plusTier={sender?.plusTier}
             />
-          </span>
+          </button>
         )}
 
         <AnimatePresence>

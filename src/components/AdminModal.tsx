@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
   Clapperboard,
+  Clock,
   Copy,
   Edit3,
   Eye,
@@ -19,12 +20,14 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  Tag,
   Trash2,
   Unlock,
   UserPlus,
   Users,
   Video,
   VideoOff,
+  Wand2,
   X,
 } from 'lucide-react';
 import { ASSETS, apiFetch, uploadMediaFile } from '../api';
@@ -33,8 +36,11 @@ import {
   AdminRoScrollAccount,
   AdminUserRecord,
   BADGE_CATALOG,
+  BORDER_CATALOG,
   BadgeType,
+  BorderRequestRecord,
   GroupChat,
+  LockedBorderId,
   LockedMsgTheme,
   MSG_COLOR_CATALOG,
   MSG_GAMING_THEME_CATALOG,
@@ -42,6 +48,8 @@ import {
   PhoneRequestRecord,
   PlusPlan,
   PlusRequestRecord,
+  PricingMap,
+  RegistrationRequestRecord,
   RoScrollPost,
   ThemeRequestRecord,
   UserMe,
@@ -63,7 +71,15 @@ interface AdminModalProps {
   onDataChanged: () => void;
 }
 
-type AdminTab = 'users' | 'create_user' | 'groups' | 'requests' | 'calls' | 'roscroll';
+type AdminTab =
+  | 'users'
+  | 'create_user'
+  | 'registrations'
+  | 'groups'
+  | 'requests'
+  | 'pricing'
+  | 'calls'
+  | 'roscroll';
 
 export function AdminModal({
   me,
@@ -78,6 +94,9 @@ export function AdminModal({
   const [requests, setRequests] = useState<PhoneRequestRecord[]>([]);
   const [plusRequests, setPlusRequests] = useState<PlusRequestRecord[]>([]);
   const [themeRequests, setThemeRequests] = useState<ThemeRequestRecord[]>([]);
+  const [borderRequests, setBorderRequests] = useState<BorderRequestRecord[]>([]);
+  const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequestRecord[]>([]);
+  const [pricingMap, setPricingMap] = useState<PricingMap>({});
   const [roAccounts, setRoAccounts] = useState<AdminRoScrollAccount[]>([]);
   const [roPosts, setRoPosts] = useState<RoScrollPost[]>([]);
   const [selectedRoAccountId, setSelectedRoAccountId] = useState<string>('');
@@ -106,6 +125,16 @@ export function AdminModal({
   const [newAvatar, setNewAvatar] = useState<string | null>(null);
   const [newUnlockedThemes, setNewUnlockedThemes] = useState<LockedMsgTheme[]>([]);
   const [newBadges, setNewBadges] = useState<BadgeType[]>([]);
+  const [pendingRegReqForCreate, setPendingRegReqForCreate] = useState<{
+    id: string;
+    requestedName: string;
+  } | null>(null);
+  const [lastAutoCreatedCreds, setLastAutoCreatedCreds] = useState<{
+    requestedName: string;
+    username: string;
+    password: string;
+  } | null>(null);
+  const [regBusyId, setRegBusyId] = useState<string | null>(null);
   const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
   const newUserFileRef = useRef<HTMLInputElement>(null);
 
@@ -114,16 +143,28 @@ export function AdminModal({
   const [editUsername, setEditUsername] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [editPhone, setEditPhone] = useState('');
+  const [editBio, setEditBio] = useState('');
 
   // Group create/edit state
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupAvatar, setGroupAvatar] = useState<string>(ASSETS.defaultGroup);
   const [groupMembers, setGroupMembers] = useState<string[]>([me.id]);
+  const [groupMemberSearch, setGroupMemberSearch] = useState('');
   const groupFileRef = useRef<HTMLInputElement>(null);
 
-  async function loadOverview() {
-    setLoading(true);
+  // Dynamic Pricing Editor State
+  const [editingPriceKey, setEditingPriceKey] = useState<string | null>(null);
+  const [pricePermanentInput, setPricePermanentInput] = useState('');
+  const [pricePromoInput, setPricePromoInput] = useState('');
+  const [priceDurationValue, setPriceDurationValue] = useState('24');
+  const [priceDurationUnit, setPriceDurationUnit] = useState<'hour' | 'day'>('hour');
+  const [priceSaving, setPriceSaving] = useState(false);
+
+  async function loadOverview(silent = false) {
+    if (!silent && users.length === 0) {
+      setLoading(true);
+    }
     try {
       const data = await apiFetch<{
         users: AdminUserRecord[];
@@ -132,6 +173,13 @@ export function AdminModal({
         phoneRequests: PhoneRequestRecord[];
         plusRequests?: PlusRequestRecord[];
         themeRequests?: ThemeRequestRecord[];
+        borderRequests?: BorderRequestRecord[];
+        registrationRequests?: RegistrationRequestRecord[];
+        pricing?: PricingMap;
+        roscroll?: {
+          accounts: AdminRoScrollAccount[];
+          posts: RoScrollPost[];
+        };
       }>('/api/admin/overview');
       setUsers(data.users);
       setGroups(data.groups);
@@ -139,7 +187,34 @@ export function AdminModal({
       setRequests(data.phoneRequests);
       setPlusRequests(data.plusRequests || []);
       setThemeRequests(data.themeRequests || []);
-      await loadRoScrollOverview();
+      setBorderRequests(data.borderRequests || []);
+      setRegistrationRequests(data.registrationRequests || []);
+      if (data.pricing) {
+        setPricingMap(data.pricing);
+      }
+      if (data.roscroll) {
+        const accounts = data.roscroll.accounts || [];
+        setRoAccounts(accounts);
+        setRoPosts(data.roscroll.posts || []);
+        if (accounts.length > 0) {
+          setSelectedRoAccountId((prev) =>
+            prev && accounts.some((a) => a.id === prev) ? prev : accounts[0].id,
+          );
+        } else {
+          setSelectedRoAccountId('');
+        }
+      }
+      // Pre-select admin accounts for new groups by default when first loaded
+      if (!editingGroupId) {
+        const defaultAdminIds = data.users
+          .filter((u) => u.role === 'admin' || u.id === me.id)
+          .map((u) => u.id);
+        setGroupMembers((prev) =>
+          prev.length <= 1 && defaultAdminIds.length > 1
+            ? Array.from(new Set([me.id, ...defaultAdminIds]))
+            : prev,
+        );
+      }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Məlumatlar yüklənmədi');
     } finally {
@@ -228,21 +303,79 @@ export function AdminModal({
           avatarUrl: newAvatar,
           unlockedThemes: newUnlockedThemes,
           badges: newBadges,
+          registrationRequestId: pendingRegReqForCreate?.id || undefined,
         }),
       });
+      const wasRegReq = Boolean(pendingRegReqForCreate);
       setNewUsername('');
       setNewPassword('');
       setNewPhone('');
       setNewAvatar(null);
       setNewUnlockedThemes([]);
       setNewBadges([]);
-      await loadOverview();
+      setPendingRegReqForCreate(null);
+      await loadOverview(true);
       onDataChanged();
       setTab('users');
-      flashStatus('Yeni hesab yaradıldı!');
+      flashStatus(wasRegReq ? 'Müraciət üzrə hesab yaradıldı!' : 'Yeni hesab yaradıldı!');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Hesab yaradılmadı');
     }
+  }
+
+  async function handleAutoApproveRegistration(req: RegistrationRequestRecord) {
+    setRegBusyId(req.id);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        user: AdminUserRecord;
+        request: RegistrationRequestRecord;
+      }>(`/api/admin/registration-requests/${req.id}/auto`, {
+        method: 'POST',
+      });
+      setLastAutoCreatedCreds({
+        requestedName: req.requestedName,
+        username: res.request.createdUsername || res.user.username,
+        password: res.request.createdPasswordPlain || res.user.passwordPlain,
+      });
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus(`Avtomatik hesab yaradıldı: ${res.user.username}`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Avtomatik hesab yaradılmadı');
+    } finally {
+      setRegBusyId(null);
+    }
+  }
+
+  async function handleRejectRegistration(reqId: string) {
+    setRegBusyId(reqId);
+    setErrorMsg('');
+    try {
+      await apiFetch(`/api/admin/registration-requests/${reqId}/reject`, {
+        method: 'POST',
+      });
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('Qeydiyyat müraciəti rədd edildi.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    } finally {
+      setRegBusyId(null);
+    }
+  }
+
+  function startManualRegistration(req: RegistrationRequestRecord) {
+    setPendingRegReqForCreate({ id: req.id, requestedName: req.requestedName });
+    const suggested = req.requestedName.replace(/\s+/g, '');
+    setNewUsername(suggested);
+    setNewPassword('');
+    setNewPhone('');
+    setNewAvatar(null);
+    setNewUnlockedThemes([]);
+    setNewBadges([]);
+    setTab('create_user');
   }
 
   async function toggleUserBadge(u: AdminUserRecord, badgeId: BadgeType) {
@@ -317,11 +450,45 @@ export function AdminModal({
     }
   }
 
+  async function toggleUserBorder(u: AdminUserRecord, borderId: LockedBorderId) {
+    const current = u.unlockedBorders || [];
+    const has = current.includes(borderId);
+    const next = has
+      ? current.filter((b) => b !== borderId)
+      : [...current, borderId];
+    const nextActive =
+      has && u.activeAvatarBorder === borderId
+        ? 'none'
+        : !has
+          ? borderId
+          : u.activeAvatarBorder || 'none';
+    const meta = BORDER_CATALOG.find((b) => b.id === borderId);
+    try {
+      await apiFetch(`/api/admin/users/${u.id}/borders`, {
+        method: 'POST',
+        body: JSON.stringify({
+          unlockedBorders: next,
+          activeAvatarBorder: nextActive,
+        }),
+      });
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus(
+        `${u.username} üçün ${meta?.label || borderId} profil kənarlığı ${
+          has ? 'kilidləndi' : 'açıldı və taxıldı'
+        }.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Profil kənarlığı yenilənmədi');
+    }
+  }
+
   function startEditUser(u: AdminUserRecord) {
     setEditingUser(u);
     setEditUsername(u.username);
     setEditPassword(u.passwordPlain);
     setEditPhone(u.phone);
+    setEditBio(u.bio || '');
   }
 
   async function saveEditUser(e: React.FormEvent) {
@@ -334,10 +501,11 @@ export function AdminModal({
           username: editUsername,
           password: editPassword,
           phone: editPhone,
+          bio: editBio.trim(),
         }),
       });
       setEditingUser(null);
-      await loadOverview();
+      await loadOverview(true);
       onDataChanged();
       flashStatus('İstifadəçi məlumatları yeniləndi!');
     } catch (err: unknown) {
@@ -348,7 +516,7 @@ export function AdminModal({
   async function handleDeleteUser(u: AdminUserRecord) {
     try {
       await apiFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
-      await loadOverview();
+      await loadOverview(true);
       onDataChanged();
       flashStatus(`${u.username} hesabı silindi.`);
     } catch (err: unknown) {
@@ -360,13 +528,18 @@ export function AdminModal({
     setEditingGroupId(null);
     setGroupName('');
     setGroupAvatar(ASSETS.defaultGroup);
-    setGroupMembers([me.id]);
+    setGroupMemberSearch('');
+    const adminIds = users
+      .filter((u) => u.role === 'admin' || u.id === me.id)
+      .map((u) => u.id);
+    setGroupMembers(Array.from(new Set([me.id, ...adminIds])));
   }
 
   function startEditGroup(g: GroupChat) {
     setEditingGroupId(g.id);
     setGroupName(g.name);
     setGroupAvatar(g.avatarUrl || ASSETS.defaultGroup);
+    setGroupMemberSearch('');
     setGroupMembers(g.memberIds);
   }
 
@@ -472,6 +645,124 @@ export function AdminModal({
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    }
+  }
+
+  async function resolveBorderRequest(reqId: string, decision: 'approved' | 'rejected') {
+    try {
+      await apiFetch(`/api/admin/border-requests/${reqId}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus(
+        decision === 'approved'
+          ? 'Profil kənarlığı ödənişi təsdiqləndi və istifadəçiyə açıldı!'
+          : 'Profil kənarlığı sorğusu rədd edildi.',
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+    }
+  }
+
+  function startEditPrice(itemKey: string) {
+    const item = pricingMap[itemKey];
+    if (!item) return;
+    setEditingPriceKey(itemKey);
+    setPricePermanentInput(String(item.regularPriceAzn.toFixed(2)));
+    setPricePromoInput(
+      item.isPromoActive
+        ? String(item.priceAzn.toFixed(2))
+        : String(Math.max(0.01, Number((item.regularPriceAzn * 0.7).toFixed(2)))),
+    );
+    setPriceDurationValue('24');
+    setPriceDurationUnit('hour');
+  }
+
+  async function handleSavePermanentPrice(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingPriceKey) return;
+    const val = Number(pricePermanentInput);
+    if (!Number.isFinite(val) || val <= 0) {
+      setErrorMsg('Düzgün daimi qiymət daxil edin.');
+      return;
+    }
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey: editingPriceKey,
+          permanentPriceAzn: val,
+        }),
+      });
+      if (res.pricing) setPricingMap(res.pricing);
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('Daimi qiymət yeniləndi!');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Qiymət yenilənmədi');
+    } finally {
+      setPriceSaving(false);
+    }
+  }
+
+  async function handleSavePromoPrice() {
+    if (!editingPriceKey) return;
+    const val = Number(pricePromoInput);
+    const dur = Math.floor(Number(priceDurationValue));
+    if (!Number.isFinite(val) || val <= 0) {
+      setErrorMsg('Düzgün endirim qiyməti daxil edin.');
+      return;
+    }
+    if (!Number.isFinite(dur) || dur <= 0) {
+      setErrorMsg('Müddət minimum 1 olmalıdır.');
+      return;
+    }
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey: editingPriceKey,
+          promoPriceAzn: val,
+          durationValue: dur,
+          durationUnit: priceDurationUnit,
+        }),
+      });
+      if (res.pricing) setPricingMap(res.pricing);
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('Müvəqqəti kampaniya aktiv edildi!');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Kampaniya başladılmadı');
+    } finally {
+      setPriceSaving(false);
+    }
+  }
+
+  async function handleClearPromoPrice(itemKey: string) {
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey,
+          clearPromo: true,
+        }),
+      });
+      if (res.pricing) setPricingMap(res.pricing);
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('Kampaniya dayandırıldı və adi qiymətə qayıdıldı.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Kampaniya dayandırılmadı');
+    } finally {
+      setPriceSaving(false);
     }
   }
 
@@ -598,7 +889,10 @@ export function AdminModal({
   const pendingCount =
     requests.filter((r) => r.status === 'pending').length +
     plusRequests.filter((r) => r.status === 'pending').length +
-    themeRequests.filter((r) => r.status === 'pending').length;
+    themeRequests.filter((r) => r.status === 'pending').length +
+    borderRequests.filter((r) => r.status === 'pending').length;
+
+  const pendingRegCount = registrationRequests.filter((r) => r.status === 'pending').length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-3 sm:p-5 backdrop-blur-sm">
@@ -618,7 +912,7 @@ export function AdminModal({
             <div>
               <h2 className="font-display text-lg font-bold">İDARƏ — Admin Paneli</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Hesablar, şifrələr, kilidli mesaj temaları, qruplar və nömrə icazələri
+                Hesablar, qeydiyyatlar, kənarlıqlar, temalar, qiymətlər və qruplar
               </p>
             </div>
           </div>
@@ -644,6 +938,19 @@ export function AdminModal({
           >
             <Users className="h-3.5 w-3.5" />
             Bütün hesablar ({users.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('registrations')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              tab === 'registrations'
+                ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-800 dark:text-blue-400'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+            }`}
+          >
+            <Clock className="h-3.5 w-3.5" />
+            Qeydiyyat {pendingRegCount > 0 ? `(${pendingRegCount})` : ''}
           </button>
 
           <button
@@ -687,9 +994,22 @@ export function AdminModal({
 
           <button
             type="button"
+            onClick={() => setTab('pricing')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              tab === 'pricing'
+                ? 'bg-white text-emerald-600 shadow-sm dark:bg-slate-800 dark:text-emerald-400'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+            }`}
+          >
+            <Tag className="h-3.5 w-3.5" />
+            Qiymətlər
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setTab('calls');
-              loadOverview();
+              loadOverview(true);
             }}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
               tab === 'calls'
@@ -703,10 +1023,7 @@ export function AdminModal({
 
           <button
             type="button"
-            onClick={() => {
-              setTab('roscroll');
-              loadRoScrollOverview();
-            }}
+            onClick={() => setTab('roscroll')}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
               tab === 'roscroll'
                 ? 'bg-white text-rose-600 shadow-sm dark:bg-slate-800 dark:text-rose-400'
@@ -735,7 +1052,7 @@ export function AdminModal({
 
         {/* Content Viewport */}
         <div className="flex-1 overflow-y-auto p-6">
-          {loading ? (
+          {loading && users.length === 0 ? (
             <div className="py-16 text-center text-sm text-slate-500">Yüklənir...</div>
           ) : (
             <AnimatePresence mode="wait">
@@ -764,7 +1081,7 @@ export function AdminModal({
                           Ləğv et
                         </button>
                       </div>
-                      <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="grid gap-3 sm:grid-cols-4">
                         <NoSpaceInput
                           label="İstifadəçi adı"
                           value={editUsername}
@@ -781,6 +1098,19 @@ export function AdminModal({
                           value={editPhone}
                           onChange={setEditPhone}
                         />
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Biyografi
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={220}
+                            value={editBio}
+                            onChange={(e) => setEditBio(e.target.value)}
+                            placeholder="Bio..."
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                        </div>
                       </div>
                       <div className="mt-3 flex justify-end">
                         <button
@@ -816,7 +1146,12 @@ export function AdminModal({
                             >
                               <td className="px-4 py-3">
                                 <div className="flex items-center gap-2.5">
-                                  <Avatar src={u.avatarUrl} name={u.username} size="sm" />
+                                  <Avatar
+                                    src={u.avatarUrl}
+                                    name={u.username}
+                                    size="sm"
+                                    borderId={u.activeAvatarBorder}
+                                  />
                                   <div>
                                     <div className="flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
                                       <span>{u.username}</span>
@@ -999,6 +1334,38 @@ export function AdminModal({
                                       })}
                                     </div>
                                   </div>
+                                  <div>
+                                    <div className="mb-1 text-[9px] font-bold uppercase tracking-wider text-purple-500 dark:text-purple-400">
+                                      Profil Kənarlıqları
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      {BORDER_CATALOG.map((borderItem) => {
+                                        const unlocked = (u.unlockedBorders || []).includes(
+                                          borderItem.id,
+                                        );
+                                        return (
+                                          <button
+                                            key={borderItem.id}
+                                            type="button"
+                                            onClick={() => toggleUserBorder(u, borderItem.id)}
+                                            title={`${borderItem.label} (${borderItem.priceAzn.toFixed(2)} ₼)`}
+                                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                                              unlocked
+                                                ? 'border-purple-500 bg-purple-600 text-white shadow-sm'
+                                                : 'border-slate-200 bg-slate-100 text-slate-500 hover:border-purple-400/60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                            }`}
+                                          >
+                                            {unlocked ? (
+                                              <Unlock className="h-2.5 w-2.5" />
+                                            ) : (
+                                              <Lock className="h-2.5 w-2.5" />
+                                            )}
+                                            <span>{borderItem.label}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
                                 </div>
                               </td>
                               <td className="px-4 py-3 text-right">
@@ -1032,6 +1399,149 @@ export function AdminModal({
                 </motion.div>
               )}
 
+              {tab === 'registrations' && (
+                <motion.div
+                  key="tab-registrations"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  className="space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-bold">
+                        Qeydiyyat Müraciətləri ({registrationRequests.length})
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Manuel hesab yaradın və ya Otomatik (userXXXX / userXXXXXXXXXX) təsdiqləyin.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadOverview(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Yenilə
+                    </button>
+                  </div>
+
+                  {lastAutoCreatedCreds && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs dark:border-emerald-700/60 dark:bg-emerald-950/35">
+                      <div>
+                        <div className="font-bold text-emerald-800 dark:text-emerald-300">
+                          Otomatik hesab yaradıldı ({lastAutoCreatedCreds.requestedName})
+                        </div>
+                        <div className="mt-1 font-mono-num text-slate-800 dark:text-slate-200">
+                          İstifadəçi adı:{' '}
+                          <strong className="text-blue-600 dark:text-blue-400">
+                            {lastAutoCreatedCreds.username}
+                          </strong>{' '}
+                          · Şifrə:{' '}
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            {lastAutoCreatedCreds.password}
+                          </strong>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyPassword(
+                            'auto-creds',
+                            `${lastAutoCreatedCreds.username} / ${lastAutoCreatedCreds.password}`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        Kopyala
+                      </button>
+                    </div>
+                  )}
+
+                  {registrationRequests.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
+                      Hələ qeydiyyat müraciəti yoxdur.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {registrationRequests.map((req) => (
+                        <div
+                          key={req.id}
+                          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 p-4 dark:border-slate-800"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                                {req.requestedName}
+                              </span>
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                  req.status === 'pending'
+                                    ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                    : req.status === 'rejected'
+                                      ? 'bg-red-500/20 text-red-600 dark:text-red-300'
+                                      : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {req.status === 'pending'
+                                  ? 'Gözləyir'
+                                  : req.status === 'approved_auto'
+                                    ? 'Otomatik təsdiqləndi'
+                                    : req.status === 'approved_manual'
+                                      ? 'Manuel təsdiqləndi'
+                                      : 'Rədd edildi'}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                              {new Date(req.createdAt).toLocaleString('az-AZ')}
+                              {req.createdUsername ? (
+                                <span className="ml-2 font-mono-num font-semibold text-blue-600 dark:text-blue-400">
+                                  · {req.createdUsername}
+                                  {req.createdPasswordPlain ? ` / ${req.createdPasswordPlain}` : ''}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          {req.status === 'pending' ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={regBusyId === req.id}
+                                onClick={() => startManualRegistration(req)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-500/40 dark:bg-blue-500/15 dark:text-blue-300"
+                              >
+                                <UserPlus className="h-3.5 w-3.5" />
+                                Manuel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={regBusyId === req.id}
+                                onClick={() => handleAutoApproveRegistration(req)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                <Wand2 className="h-3.5 w-3.5" />
+                                {regBusyId === req.id ? 'Yaradılır...' : 'Otomatik'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={regBusyId === req.id}
+                                onClick={() => handleRejectRegistration(req.id)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                Rədd et
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </motion.div>
+              )}
+
               {tab === 'create_user' && (
                 <motion.form
                   key="tab-create-user"
@@ -1041,7 +1551,24 @@ export function AdminModal({
                   onSubmit={handleCreateUser}
                   className="mx-auto max-w-xl space-y-4 rounded-2xl border border-slate-200 p-5 dark:border-slate-800"
                 >
-                  <h3 className="font-display text-sm font-bold">Yeni istifadəçi hesabı yarat</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold">Yeni istifadəçi hesabı yarat</h3>
+                  </div>
+
+                  {pendingRegReqForCreate && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs dark:border-blue-800 dark:bg-blue-950/40">
+                      <span className="font-semibold text-blue-700 dark:text-blue-300">
+                        Qeydiyyat müraciəti üçün manuel hesab: <strong>{pendingRegReqForCreate.requestedName}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setPendingRegReqForCreate(null)}
+                        className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                      >
+                        Ləğv et
+                      </button>
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-4">
                     <Avatar src={newAvatar} name={newUsername || 'Yeni'} size="lg" />
@@ -1257,40 +1784,64 @@ export function AdminModal({
 
                     <div className="space-y-2">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Qrupda kimlər olacaq?
+                        Qrupda kimlər olacaq? (Adminlər hazır seçilidir, istəsəniz çıxara bilərsiniz)
                       </label>
+                      <input
+                        type="text"
+                        value={groupMemberSearch}
+                        onChange={(e) => setGroupMemberSearch(e.target.value)}
+                        placeholder="İstifadəçi axtar..."
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
+                      />
                       <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-slate-800">
-                        {users.map((u) => {
-                          const checked = groupMembers.includes(u.id);
-                          const isCreator = u.id === me.id;
-                          return (
-                            <label
-                              key={u.id}
-                              className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-800/70"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <Avatar src={u.avatarUrl} name={u.username} size="xs" />
-                                <span className="inline-flex items-center gap-1 text-xs font-semibold">
-                                  {u.username}
-                                  <VerifiedBadges
-                                    badges={u.badges}
-                                    username={u.username}
-                                    userId={u.id}
-                                    isPlus={u.isPlus}
-                                    plusTier={u.plusTier}
+                        {users
+                          .filter((u) =>
+                            !groupMemberSearch.trim()
+                              ? true
+                              : u.username
+                                  .toLowerCase()
+                                  .includes(groupMemberSearch.trim().toLowerCase()),
+                          )
+                          .map((u) => {
+                            const checked = groupMembers.includes(u.id);
+                            const editingGroupObj = editingGroupId
+                              ? groups.find((gr) => gr.id === editingGroupId)
+                              : null;
+                            const creatorId = editingGroupObj?.createdBy || me.id;
+                            const isCreator = u.id === creatorId;
+                            return (
+                              <label
+                                key={u.id}
+                                className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                              >
+                                <div className="flex items-center gap-2.5">
+                                  <Avatar
+                                    src={u.avatarUrl}
+                                    name={u.username}
+                                    size="xs"
+                                    borderId={u.activeAvatarBorder}
                                   />
-                                </span>
-                              </div>
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={isCreator}
-                                onChange={() => toggleGroupMember(u.id)}
-                                className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                              />
-                            </label>
-                          );
-                        })}
+                                  <span className="inline-flex items-center gap-1 text-xs font-semibold">
+                                    {u.username}
+                                    <VerifiedBadges
+                                      badges={u.badges}
+                                      username={u.username}
+                                      userId={u.id}
+                                      isPlus={u.isPlus}
+                                      plusTier={u.plusTier}
+                                    />
+                                  </span>
+                                </div>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={isCreator}
+                                  onChange={() => toggleGroupMember(u.id)}
+                                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                                />
+                              </label>
+                            );
+                          })}
                       </div>
                     </div>
 
@@ -1310,38 +1861,49 @@ export function AdminModal({
                         Hələ heç bir qrup yaradılmayıb. Sol tərəfdən yeni qrup yarada bilərsiniz.
                       </div>
                     ) : (
-                      groups.map((g) => (
-                        <div
-                          key={g.id}
-                          className="flex items-center justify-between rounded-2xl border border-slate-200 p-3.5 dark:border-slate-800"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <Avatar src={g.avatarUrl} name={g.name} size="md" />
-                            <div className="min-w-0">
-                              <div className="truncate text-sm font-bold">{g.name}</div>
-                              <div className="text-xs text-slate-500">
-                                {g.memberIds.length} üzv
+                      groups.map((g) => {
+                        const isCreator = g.createdBy === me.id;
+                        const creatorName =
+                          users.find((u) => u.id === g.createdBy)?.username || 'İstifadəçi';
+                        return (
+                          <div
+                            key={g.id}
+                            className="flex items-center justify-between rounded-2xl border border-slate-200 p-3.5 dark:border-slate-800"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <Avatar src={g.avatarUrl} name={g.name} size="md" />
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-bold">{g.name}</div>
+                                <div className="text-xs text-slate-500">
+                                  {g.memberIds.length} üzv · Yaradıcı: {creatorName}
+                                </div>
                               </div>
                             </div>
+                            {isCreator ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditGroup(g)}
+                                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                                >
+                                  Redaktə et
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteGroup(g.id)}
+                                  className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                Yalnız yaradıcı redaktə edə bilər
+                              </span>
+                            )}
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => startEditGroup(g)}
-                              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-                            >
-                              Redaktə et
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteGroup(g.id)}
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </motion.div>
@@ -1522,6 +2084,78 @@ export function AdminModal({
                     )}
                   </div>
 
+                  {/* Profil Kənarlıqları Ödəniş Sorğuları */}
+                  <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-purple-500" />
+                      <h3 className="font-display text-sm font-bold">
+                        Profil Kənarlıqları Ödəniş Sorğuları
+                      </h3>
+                    </div>
+                    {borderRequests.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                        Hələ profil kənarlığı sifarişi yoxdur.
+                      </div>
+                    ) : (
+                      borderRequests.map((br) => (
+                        <div
+                          key={br.id}
+                          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-purple-300/60 bg-purple-50/40 p-4 dark:border-purple-500/30 dark:bg-purple-950/15"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
+                              <Sparkles className="h-4 w-4 text-purple-500" />
+                              <span>{br.username}</span>
+                              <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-700 dark:text-purple-300">
+                                {br.borderLabel}
+                              </span>
+                              <span className="rounded bg-slate-900/10 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-800 dark:bg-white/10 dark:text-white">
+                                {br.priceAzn.toFixed(2)} ₼
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              {br.paymentMethod === 'm10'
+                                ? 'm10 (+994 60 579 65 91)'
+                                : 'Bank kartı (5243 ... 7290)'}{' '}
+                              · Son 4 rəqəm: <span className="font-mono-num font-bold">{br.last4}</span> ·{' '}
+                              {new Date(br.createdAt).toLocaleString('az-AZ')}
+                            </div>
+                          </div>
+                          {br.status === 'pending' ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => resolveBorderRequest(br.id, 'rejected')}
+                                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                Rədd et
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => resolveBorderRequest(br.id, 'approved')}
+                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                Ödənişi təsdiqlə və aç
+                              </button>
+                            </div>
+                          ) : (
+                            <span
+                              className={`text-xs font-semibold ${
+                                br.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
+                              }`}
+                            >
+                              {br.status === 'approved'
+                                ? 'Təsdiqləndi (Kənarlıq aktiv edildi)'
+                                : 'Rədd edildi'}
+                            </span>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+
                   {/* Telefon nömrəsi dəyişdirmə icazə istəkləri */}
                   <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
                     <h3 className="font-display text-sm font-bold">
@@ -1578,6 +2212,183 @@ export function AdminModal({
                   </div>
                 </motion.div>
               )}
+
+              {tab === 'pricing' && (
+                <motion.div
+                  key="tab-pricing"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  className="space-y-5"
+                >
+                  <div>
+                    <h3 className="font-display text-sm font-bold">
+                      Dinamik Qiymət və Kampaniya İdarəetməsi
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Plus, UltraPlus, Mesaj Temaları və Profil Kənarlıqlarının qiymətini daimi və ya müvəqqəti (saat/gün) endirimlə dəyişin.
+                    </p>
+                  </div>
+
+                  {editingPriceKey && pricingMap[editingPriceKey] && (
+                    <div className="rounded-2xl border border-emerald-300 bg-emerald-50/60 p-4 dark:border-emerald-700/60 dark:bg-emerald-950/25 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <span className="font-display text-xs font-bold text-slate-900 dark:text-white">
+                          Redaktə: {pricingMap[editingPriceKey].label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPriceKey(null)}
+                          className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                        >
+                          Bağla
+                        </button>
+                      </div>
+
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <form
+                          onSubmit={handleSavePermanentPrice}
+                          className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900 space-y-2.5"
+                        >
+                          <div className="text-xs font-bold">Daimi qiymət (AZN)</div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            required
+                            value={pricePermanentInput}
+                            onChange={(e) => setPricePermanentInput(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-xs outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950"
+                          />
+                          <button
+                            type="submit"
+                            disabled={priceSaving}
+                            className="w-full rounded-xl bg-slate-900 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-700"
+                          >
+                            Daimi qiyməti saxla
+                          </button>
+                        </form>
+
+                        <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900 space-y-2.5">
+                          <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                            Müvəqqəti kampaniya (Endirim)
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={pricePromoInput}
+                              onChange={(e) => setPricePromoInput(e.target.value)}
+                              placeholder="Qiymət"
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-950"
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              value={priceDurationValue}
+                              onChange={(e) => setPriceDurationValue(e.target.value)}
+                              placeholder="Say"
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-950"
+                            />
+                            <select
+                              value={priceDurationUnit}
+                              onChange={(e) =>
+                                setPriceDurationUnit(e.target.value as 'hour' | 'day')
+                              }
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold outline-none dark:border-slate-700 dark:bg-slate-950"
+                            >
+                              <option value="hour">Saat</option>
+                              <option value="day">Gün</option>
+                            </select>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={priceSaving}
+                            onClick={handleSavePromoPrice}
+                            className="w-full rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                          >
+                            Kampaniyanı başlat
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(['plus', 'theme', 'border'] as const).map((cat) => {
+                    const items = Object.values(pricingMap).filter(
+                      (p) => p.category === cat,
+                    );
+                    const catTitle =
+                      cat === 'plus'
+                        ? 'HiChat Plus & UltraPlus'
+                        : cat === 'theme'
+                          ? 'Mesaj Temaları'
+                          : 'Profil Kənarlıqları';
+                    return (
+                      <div key={cat} className="space-y-2.5">
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                          {catTitle}
+                        </h4>
+                        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                          {items.map((item) => (
+                            <div
+                              key={item.itemKey}
+                              className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 p-3.5 dark:border-slate-800"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                                  {item.label}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5 font-mono-num text-xs">
+                                  {item.isPromoActive && (
+                                    <span className="text-[11px] line-through text-slate-400">
+                                      {item.regularPriceAzn.toFixed(2)} ₼
+                                    </span>
+                                  )}
+                                  <span className="font-extrabold text-emerald-600 dark:text-emerald-400">
+                                    {item.priceAzn.toFixed(2)} ₼
+                                  </span>
+                                </div>
+                                {item.isPromoActive && item.promoExpiresAt && (
+                                  <div className="text-[10px] font-semibold text-rose-500">
+                                    Bitir:{' '}
+                                    {new Date(item.promoExpiresAt).toLocaleString('az-AZ', {
+                                      day: '2-digit',
+                                      month: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditPrice(item.itemKey)}
+                                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                                >
+                                  Qiyməti dəyiş
+                                </button>
+                                {item.isPromoActive && (
+                                  <button
+                                    type="button"
+                                    disabled={priceSaving}
+                                    onClick={() => handleClearPromoPrice(item.itemKey)}
+                                    className="text-[10px] font-bold text-rose-500 hover:underline"
+                                  >
+                                    Kampaniyanı bitir
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </motion.div>
+              )}
               {tab === 'calls' && (
                 <motion.div
                   key="tab-calls"
@@ -1597,7 +2408,7 @@ export function AdminModal({
                     </div>
                     <button
                       type="button"
-                      onClick={loadOverview}
+                      onClick={() => loadOverview(true)}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />

@@ -1,11 +1,15 @@
 import { useState } from 'react';
+import { BorderId } from '../types';
+import { AvatarBorderFrame } from './AvatarBorderFrame';
 
 interface AvatarProps {
   src?: string | null;
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   online?: boolean;
+  borderId?: BorderId | null;
   className?: string;
+  onClick?: () => void;
 }
 
 const SIZE_MAP = {
@@ -16,31 +20,47 @@ const SIZE_MAP = {
   xl: 'h-20 w-20 text-2xl',
 };
 
-export function Avatar({ src, name, size = 'md', online, className = '' }: AvatarProps) {
+export function Avatar({
+  src,
+  name,
+  size = 'md',
+  online,
+  borderId,
+  className = '',
+  onClick,
+}: AvatarProps) {
   const [failed, setFailed] = useState(false);
   const initials = (name || '?').slice(0, 2).toUpperCase();
 
+  const inner =
+    src && !failed ? (
+      <img
+        src={src}
+        alt={name}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className={`${SIZE_MAP[size]} rounded-xl object-cover bg-slate-200 dark:bg-slate-800`}
+      />
+    ) : (
+      <div
+        className={`${SIZE_MAP[size]} flex items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 font-display font-bold text-white`}
+      >
+        {initials}
+      </div>
+    );
+
   return (
-    <div className={`relative inline-flex shrink-0 ${className}`}>
-      {src && !failed ? (
-        <img
-          src={src}
-          alt={name}
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className={`${SIZE_MAP[size]} rounded-xl object-cover bg-slate-200 dark:bg-slate-800`}
-        />
-      ) : (
-        <div
-          className={`${SIZE_MAP[size]} flex items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 font-display font-bold text-white`}
-        >
-          {initials}
-        </div>
-      )}
+    <div
+      onClick={onClick}
+      className={`relative inline-flex shrink-0 ${onClick ? 'cursor-pointer' : ''} ${className}`}
+    >
+      <AvatarBorderFrame borderId={borderId} size={size}>
+        {inner}
+      </AvatarBorderFrame>
       {typeof online === 'boolean' && (
         <span
           title={online ? 'Onlayn' : 'Oflayn'}
-          className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
+          className={`absolute -right-0.5 -bottom-0.5 z-20 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
             online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
           }`}
         />

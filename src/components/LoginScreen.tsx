@@ -1,12 +1,40 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Lock, Phone, User, ArrowRight, ShieldCheck } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Lock,
+  Phone,
+  ShieldCheck,
+  Sparkles,
+  User,
+  UserPlus,
+  XCircle,
+} from 'lucide-react';
 import { ASSETS, apiFetch } from '../api';
 import { UserMe } from '../types';
 import { NoSpaceInput } from './NoSpaceInput';
 
 interface LoginScreenProps {
   onSuccess: (user: UserMe) => void;
+}
+
+const REG_REQ_STORAGE_KEY = 'hichat_reg_req_v1';
+
+interface SavedRegistrationRequest {
+  requestId: string;
+  claimToken: string;
+  requestedName: string;
+}
+
+interface RegistrationStatusResponse {
+  requestId: string;
+  status: 'pending' | 'approved_manual' | 'approved_auto' | 'rejected';
+  requestedName: string;
+  username: string | null;
+  password: string | null;
+  claimed: boolean;
 }
 
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
@@ -17,6 +45,132 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Registration request state
+  const [regOpen, setRegOpen] = useState(false);
+  const [regName, setRegName] = useState('');
+  const [regBusy, setRegBusy] = useState(false);
+  const [regError, setRegError] = useState('');
+  const [savedReq, setSavedReq] = useState<SavedRegistrationRequest | null>(() => {
+    try {
+      const raw = localStorage.getItem(REG_REQ_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SavedRegistrationRequest;
+      return parsed?.requestId && parsed?.claimToken ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+  const [regStatus, setRegStatus] = useState<RegistrationStatusResponse | null>(null);
+  const [claiming, setClaiming] = useState(false);
+
+  useEffect(() => {
+    if (!savedReq) {
+      setRegStatus(null);
+      return;
+    }
+    let cancelled = false;
+
+    async function checkStatus() {
+      if (!savedReq) return;
+      try {
+        const res = await apiFetch<RegistrationStatusResponse>(
+          `/api/auth/registration-status?requestId=${encodeURIComponent(savedReq.requestId)}&claimToken=${encodeURIComponent(savedReq.claimToken)}`,
+        );
+        if (cancelled) return;
+        setRegStatus(res);
+      } catch {
+        // Ignore transient network errors during poll
+      }
+    }
+
+    checkStatus();
+    const timer = window.setInterval(() => {
+      if (regStatus?.status === 'pending' || !regStatus) {
+        checkStatus();
+      }
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [savedReq, regStatus?.status]);
+
+  async function handleRegistrationSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setRegError('');
+    const trimmed = regName.trim();
+    if (trimmed.length < 2 || trimmed.length > 40) {
+      setRegError('Ad 2-40 simvol arasında olmalıdır.');
+      return;
+    }
+    setRegBusy(true);
+    try {
+      const res = await apiFetch<{
+        requestId: string;
+        claimToken: string;
+        status: 'pending';
+        requestedName: string;
+      }>('/api/auth/registration-request', {
+        method: 'POST',
+        body: JSON.stringify({ requestedName: trimmed }),
+      });
+      const next: SavedRegistrationRequest = {
+        requestId: res.requestId,
+        claimToken: res.claimToken,
+        requestedName: res.requestedName,
+      };
+      localStorage.setItem(REG_REQ_STORAGE_KEY, JSON.stringify(next));
+      setSavedReq(next);
+      setRegStatus({
+        requestId: res.requestId,
+        status: 'pending',
+        requestedName: res.requestedName,
+        username: null,
+        password: null,
+        claimed: false,
+      });
+      setRegName('');
+    } catch (err: unknown) {
+      setRegError(err instanceof Error ? err.message : 'Müraciət göndərilmədi');
+    } finally {
+      setRegBusy(false);
+    }
+  }
+
+  async function handleClaimAccount() {
+    if (!savedReq || claiming) return;
+    setClaiming(true);
+    setRegError('');
+    try {
+      const res = await apiFetch<{ user: UserMe; sessionPersistent: boolean }>(
+        '/api/auth/registration-claim',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId: savedReq.requestId,
+            claimToken: savedReq.claimToken,
+          }),
+        },
+      );
+      localStorage.removeItem(REG_REQ_STORAGE_KEY);
+      sessionStorage.setItem('rc_tab_alive', '1');
+      onSuccess(res.user);
+    } catch (err: unknown) {
+      setRegError(err instanceof Error ? err.message : 'Hesaba daxil olmaq mümkün olmadı');
+    } finally {
+      setClaiming(false);
+    }
+  }
+
+  function resetRegistrationRequest() {
+    localStorage.removeItem(REG_REQ_STORAGE_KEY);
+    setSavedReq(null);
+    setRegStatus(null);
+    setRegError('');
+    setRegOpen(true);
+  }
 
   function switchMode(next: 'username' | 'phone') {
     setMode(next);
@@ -79,11 +233,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-12 w-12 rounded-2xl object-cover shadow-lg ring-1 ring-white/20"
+              className="h-11 w-auto rounded-2xl bg-white px-3 py-1.5 object-contain shadow-lg ring-1 ring-white/20"
             />
-            <span className="font-display text-2xl font-extrabold tracking-tight text-white">
-              HiChat
-            </span>
           </motion.div>
           <motion.h1
             initial={{ y: 20, opacity: 0 }}
@@ -117,11 +268,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-10 w-10 rounded-xl object-cover"
+              className="h-9 w-auto rounded-xl bg-white px-2.5 py-1 object-contain shadow-sm ring-1 ring-slate-200/80 dark:ring-white/10"
             />
-            <span className="font-display text-xl font-extrabold tracking-tight">
-              HiChat
-            </span>
           </div>
 
           <div className="mb-6">
@@ -295,11 +443,143 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             </motion.button>
           </form>
 
-          <div className="mt-6 flex items-center gap-2 border-t border-slate-200 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-            <span>
-              Yeni hesablar yalnız idarəçi (İDARƏ) tərəfindən yaradılır. Boşluq (SPACE) istifadəsi qadağandır.
-            </span>
+          <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3">
+            {savedReq && regStatus ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-900/70 space-y-2.5">
+                {regStatus.status === 'pending' && (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 text-amber-600 dark:text-amber-400">
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0 animate-pulse" />
+                      <div>
+                        <div className="font-bold">Qeydiyyat müraciətiniz gözləmədədir</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Ad: <span className="font-semibold text-slate-700 dark:text-slate-200">{regStatus.requestedName}</span> · Təsdiqlənəndə hesabınız burada avtomatik açılacaq.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={resetRegistrationRequest}
+                      className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
+                    >
+                      Ləğv et
+                    </button>
+                  </div>
+                )}
+
+                {(regStatus.status === 'approved_manual' || regStatus.status === 'approved_auto') && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2 font-display text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>Hesabınız açılmışdır!</span>
+                    </div>
+                    {regStatus.username && (
+                      <div className="rounded-xl bg-white px-3 py-2 font-mono-num text-[11px] text-slate-800 shadow-xs dark:bg-slate-950 dark:text-slate-200 space-y-1">
+                        <div>
+                          İstifadəçi adı:{' '}
+                          <span className="font-bold text-blue-600 dark:text-blue-400">
+                            {regStatus.username}
+                          </span>
+                        </div>
+                        {regStatus.password && (
+                          <div>
+                            Şifrə:{' '}
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                              {regStatus.password}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {regError && (
+                      <div className="text-[11px] font-semibold text-red-500">{regError}</div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={claiming}
+                      onClick={handleClaimAccount}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{claiming ? 'Daxil olunur...' : 'Hesaba daxil ol və öyrən'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {regStatus.status === 'rejected' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 font-semibold text-red-600 dark:text-red-400">
+                      <XCircle className="h-4 w-4 shrink-0" />
+                      <span>Qeydiyyat müraciətiniz rədd edildi.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={resetRegistrationRequest}
+                      className="rounded-xl bg-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      Yenidən müraciət et
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : regOpen ? (
+              <form
+                onSubmit={handleRegistrationSubmit}
+                className="rounded-2xl border border-blue-200 bg-blue-50/70 p-3.5 dark:border-blue-500/25 dark:bg-blue-950/25 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-xs font-bold text-slate-800 dark:text-white">
+                    Qeydiyyat üçün müraciət
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegOpen(false);
+                      setRegError('');
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                  >
+                    Bağla
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={regName}
+                  onChange={(e) => setRegName(e.target.value)}
+                  placeholder="Adınızı yazın (məs: Əli)"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                {regError && (
+                  <div className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                    {regError}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={regBusy}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>{regBusy ? 'Göndərilir...' : 'Müraciət et'}</span>
+                </button>
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                  <span>Hesabınız yoxdur?</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRegOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Qeydiyyat üçün müraciət et</span>
+                </button>
+              </div>
+            )}
           </div>
         </motion.div>
       </div>
