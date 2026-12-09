@@ -61,7 +61,12 @@ self.addEventListener('push', (event) => {
 
   event.waitUntil(
     (async () => {
-      const kind = data.kind === 'call' ? 'call' : 'message';
+      const kind =
+        data.kind === 'call'
+          ? 'call'
+          : data.kind === 'announcement'
+            ? 'announcement'
+            : 'message';
       const roomKey = typeof data.roomKey === 'string' ? data.roomKey : '';
       const senderId = typeof data.senderId === 'string' ? data.senderId : 'unknown';
       const senderName =
@@ -74,6 +79,34 @@ self.addEventListener('push', (event) => {
           : '';
       const iconUrl = resolveAssetUrl(data.senderAvatarUrl);
       const badgeUrl = new URL('/pwa-192x192.png', self.location.origin).href;
+
+      if (kind === 'announcement') {
+        try {
+          const clientsList = await self.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true,
+          });
+          const hasVisibleWindow = clientsList.some((c) => c.visibilityState === 'visible');
+          if (hasVisibleWindow) return;
+        } catch {
+          // Proceed to notify
+        }
+
+        const preview = typeof data.preview === 'string' ? data.preview.trim() : '';
+        await self.registration.showNotification(`📢 ${senderName} — Duyuru`, {
+          body: preview || 'Yeni duyuru yayımlandı.',
+          icon: iconUrl,
+          badge: badgeUrl,
+          tag: `rc-announcement-${Date.now()}`,
+          renotify: true,
+          vibrate: [220, 100, 220],
+          data: {
+            kind: 'announcement',
+            url: '/',
+          },
+        });
+        return;
+      }
 
       if (kind === 'call') {
         const callTag = `rc-call::${roomKey || senderId}::${senderId}`;

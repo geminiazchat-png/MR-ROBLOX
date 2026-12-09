@@ -7,7 +7,7 @@ interface NoSpaceInputProps {
   label?: string;
   value: string;
   onChange: (val: string) => void;
-  type?: 'text' | 'password' | 'tel';
+  type?: 'text' | 'password' | 'tel' | 'email';
   placeholder?: string;
   disabled?: boolean;
   autoComplete?: string;

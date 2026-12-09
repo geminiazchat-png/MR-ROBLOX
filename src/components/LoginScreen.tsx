@@ -100,6 +100,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   async function handleRegistrationSubmit(e: React.FormEvent) {
     e.preventDefault();
     setRegError('');
+    if (/\s/.test(regName)) {
+      setRegError('Ad hissəsində boşluq (SPACE) ola bilməz.');
+      return;
+    }
     const trimmed = regName.trim();
     if (trimmed.length < 2 || trimmed.length > 40) {
       setRegError('Ad 2-40 simvol arasında olmalıdır.');
@@ -233,7 +237,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-11 w-auto rounded-2xl bg-white px-3 py-1.5 object-contain shadow-lg ring-1 ring-white/20"
+              className="h-12 w-auto object-contain"
             />
           </motion.div>
           <motion.h1
@@ -268,7 +272,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-9 w-auto rounded-xl bg-white px-2.5 py-1 object-contain shadow-sm ring-1 ring-slate-200/80 dark:ring-white/10"
+              className="h-10 w-auto object-contain"
             />
           </div>
 
@@ -546,8 +550,11 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   type="text"
                   required
                   value={regName}
-                  onChange={(e) => setRegName(e.target.value)}
-                  placeholder="Adınızı yazın (məs: Əli)"
+                  onKeyDown={(e) => {
+                    if (e.key === ' ') e.preventDefault();
+                  }}
+                  onChange={(e) => setRegName(e.target.value.replace(/\s+/g, ''))}
+                  placeholder="Adınızı yazın (boşluqsuz, məs: Əli)"
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                 />
                 {regError && (

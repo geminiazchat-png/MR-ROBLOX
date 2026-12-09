@@ -5,7 +5,7 @@ import { ChatStore } from './store.ts';
 const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 
 export interface PushNotificationPayload {
-  kind: 'message' | 'call';
+  kind: 'message' | 'call' | 'announcement';
   roomKey: string;
   senderId: string;
   senderName: string;

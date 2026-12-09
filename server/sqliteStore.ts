@@ -5,6 +5,8 @@ import { db, uploadsDir, vaultKey } from './db.ts';
 
 const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 import {
+  ALL_BORDER_IDS,
+  BorderId,
   BorderRequestRecord,
   ChatStore,
   DbUser,
@@ -1285,6 +1287,34 @@ export function createSqliteStore(): ChatStore {
       return clean;
     },
 
+    async getUserEmailsMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_emails_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (typeof v === 'string') out[k] = v;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserEmail(userId, email) {
+      const map = await this.getUserEmailsMap();
+      const clean = String(email || '').trim().toLowerCase().slice(0, 160);
+      map[userId] = clean;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_emails_v1',
+        JSON.stringify(map),
+      );
+      return clean;
+    },
+
     async getUserBordersMap() {
       const row = db
         .prepare('SELECT value FROM app_settings WHERE key = ?')
@@ -1297,10 +1327,8 @@ export function createSqliteStore(): ChatStore {
           const unlocked = Array.isArray(v?.unlocked)
             ? v.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
             : [];
-          const active =
-            v?.active && v.active !== 'none' && unlocked.includes(v.active as LockedBorderId)
-              ? v.active
-              : 'none';
+          const active: BorderId =
+            v?.active && ALL_BORDER_IDS.includes(v.active as BorderId) ? (v.active as BorderId) : 'none';
           out[k] = { unlocked, active };
         }
         return out;
@@ -1309,13 +1337,17 @@ export function createSqliteStore(): ChatStore {
       }
     },
 
-    async setUserBorders(userId, record) {
+    async setUserBorders(userId, record, allowAnyActive = false) {
       const map = await this.getUserBordersMap();
       const unlocked = Array.from(
         new Set(record.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))),
       );
-      const active =
-        record.active && record.active !== 'none' && unlocked.includes(record.active as LockedBorderId)
+      const active: BorderId =
+        record.active &&
+        record.active !== 'none' &&
+        (allowAnyActive
+          ? ALL_BORDER_IDS.includes(record.active)
+          : unlocked.includes(record.active as LockedBorderId))
           ? record.active
           : 'none';
       const clean: UserBordersRecord = { unlocked, active };

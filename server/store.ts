@@ -162,7 +162,13 @@ export type LockedBorderId =
   | 'rgb_neon'
   | 'cyber_mech'
   | 'gamer_cat'
-  | 'level_up';
+  | 'level_up'
+  | 'arcade_pixel_live'
+  | 'gamepad_pro_live'
+  | 'cyber_mech_live'
+  | 'gamer_cat_live'
+  | 'rgb_neon_live'
+  | 'level_up_live';
 
 export type BorderId = 'none' | LockedBorderId;
 
@@ -173,6 +179,12 @@ export const LOCKED_BORDER_IDS: LockedBorderId[] = [
   'cyber_mech',
   'gamer_cat',
   'level_up',
+  'arcade_pixel_live',
+  'gamepad_pro_live',
+  'cyber_mech_live',
+  'gamer_cat_live',
+  'rgb_neon_live',
+  'level_up_live',
 ];
 
 export const ALL_BORDER_IDS: BorderId[] = ['none', ...LOCKED_BORDER_IDS];
@@ -187,6 +199,12 @@ export const BORDER_CATALOG: Record<
   cyber_mech: { label: 'Cyber Mech', priceAzn: 8.99 },
   gamer_cat: { label: 'Gamer Cat', priceAzn: 8.99 },
   level_up: { label: 'Level Up', priceAzn: 8.99 },
+  arcade_pixel_live: { label: 'Retro Pixel (Canlı)', priceAzn: 11.99 },
+  gamepad_pro_live: { label: 'Controller (Canlı)', priceAzn: 11.99 },
+  cyber_mech_live: { label: 'Cyber Mech (Canlı)', priceAzn: 11.99 },
+  gamer_cat_live: { label: 'Gamer Cat (Canlı)', priceAzn: 11.99 },
+  rgb_neon_live: { label: 'RGB Neon (Canlı)', priceAzn: 11.99 },
+  level_up_live: { label: 'Level Up (Canlı)', priceAzn: 11.99 },
 };
 
 export interface UserBordersRecord {
@@ -452,8 +470,15 @@ export interface ChatStore {
   getUserBiosMap(): Promise<Record<string, string>>;
   setUserBio(userId: string, bio: string): Promise<string>;
 
+  getUserEmailsMap(): Promise<Record<string, string>>;
+  setUserEmail(userId: string, email: string): Promise<string>;
+
   getUserBordersMap(): Promise<Record<string, UserBordersRecord>>;
-  setUserBorders(userId: string, record: UserBordersRecord): Promise<UserBordersRecord>;
+  setUserBorders(
+    userId: string,
+    record: UserBordersRecord,
+    allowAnyActive?: boolean,
+  ): Promise<UserBordersRecord>;
   getBorderRequests(): Promise<BorderRequestRecord[]>;
   createBorderRequest(req: BorderRequestRecord): Promise<void>;
   resolveBorderRequest(
@@ -692,14 +717,17 @@ export interface RoScrollCommentRow {
 export function resolveUserBorders(
   userId: string,
   bordersMap?: Record<string, UserBordersRecord>,
+  isUltraPlus = false,
 ): UserBordersRecord {
   const rec = bordersMap?.[userId];
-  if (!rec) return { unlocked: [], active: 'none' };
-  const unlocked = Array.isArray(rec.unlocked)
+  const baseUnlocked = Array.isArray(rec?.unlocked)
     ? rec.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
     : [];
+  const unlocked = isUltraPlus
+    ? Array.from(new Set([...baseUnlocked, ...LOCKED_BORDER_IDS]))
+    : baseUnlocked;
   const active: BorderId =
-    rec.active && rec.active !== 'none' && unlocked.includes(rec.active as LockedBorderId)
+    rec?.active && rec.active !== 'none' && unlocked.includes(rec.active as LockedBorderId)
       ? rec.active
       : 'none';
   return { unlocked, active };
@@ -713,6 +741,7 @@ export function sanitizeUser(
   biosMap?: Record<string, string>,
   bordersMap?: Record<string, UserBordersRecord>,
   priceOverrides?: Record<string, PriceOverrideRecord>,
+  emailsMap?: Record<string, string>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -723,16 +752,18 @@ export function sanitizeUser(
   const plusRec = plusMap?.[u.id] || null;
   const plusTier = getUserPlusTier(plusRec);
   const isPlus = plusTier !== 'none';
-  if (plusTier === 'ultraplus') {
+  const isUltraPlus = plusTier === 'ultraplus';
+  if (isUltraPlus) {
     unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
   const nextPricing = getNextPlanPriceInfo(plusRec, 'plus', priceOverrides);
   const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus', priceOverrides);
-  const borderInfo = resolveUserBorders(u.id, bordersMap);
+  const borderInfo = resolveUserBorders(u.id, bordersMap, isUltraPlus);
   return {
     id: u.id,
     username: u.username,
     phone: u.phone,
+    email: emailsMap?.[u.id] || '',
     role: u.role,
     avatarUrl: u.avatar_url,
     bio: biosMap?.[u.id] || '',
@@ -780,10 +811,11 @@ export function getPublicUser(
   }
   const plusTier = getUserPlusTier(plusMap?.[u.id]);
   const isPlus = plusTier !== 'none';
-  if (plusTier === 'ultraplus') {
+  const isUltraPlus = plusTier === 'ultraplus';
+  if (isUltraPlus) {
     unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
-  const borderInfo = resolveUserBorders(u.id, bordersMap);
+  const borderInfo = resolveUserBorders(u.id, bordersMap, isUltraPlus);
   return {
     id: u.id,
     username: u.username,

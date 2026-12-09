@@ -12,6 +12,7 @@ import {
   Info,
   LogOut,
   Maximize2,
+  Megaphone,
   Menu,
   MessageSquare,
   Mic,
@@ -26,6 +27,7 @@ import {
   Settings,
   Share,
   Shield,
+  Smile,
   Square,
   Sun,
   Trash2,
@@ -120,6 +122,75 @@ function makeDmRoomKey(a: string, b: string) {
   return a < b ? `dm:${a}:${b}` : `dm:${b}:${a}`;
 }
 
+const EMOJI_CATEGORIES: { id: string; icon: string; label: string; emojis: string[] }[] = [
+  {
+    id: 'faces',
+    icon: '😀',
+    label: 'Üzlər',
+    emojis: [
+      '😀', '😂', '🤣', '😊', '😍', '🥰', '😘', '😎',
+      '🥳', '🤩', '😜', '🤪', '😇', '🤗', '🤔', '😏',
+      '😭', '😢', '😡', '🤬', '😱', '🤯', '😴', '🥱',
+      '🥺', '🥹', '😅', '😬', '🤫', '🫡', '🫠', '🤡',
+    ],
+  },
+  {
+    id: 'hearts',
+    icon: '❤️',
+    label: 'Sevgi & Jest',
+    emojis: [
+      '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍',
+      '💔', '❤️‍🔥', '💖', '💕', '👍', '👎', '👏', '🙌',
+      '🤝', '🙏', '💪', '✌️', '🤞', '👌', '👋', '🫶',
+      '🔥', '💯', '💥', '✨', '🎉', '🎊', '👑', '🏆',
+    ],
+  },
+  {
+    id: 'gaming',
+    icon: '🎮',
+    label: 'Oyun',
+    emojis: [
+      '🎮', '🕹️', '👾', '🤖', '🐉', '🐱', '🦊', '🐺',
+      '⚔️', '🛡️', '🏹', '💎', '🪙', '🚀', '⚡', '🌟',
+      '🎧', '🎤', '🎬', '🎵', '🎶', '🎲', '🎯', '🥇',
+      '🏅', '💀', '👻', '🛸', '🥷', '🧙', '🧬', '🔮',
+    ],
+  },
+  {
+    id: 'symbols',
+    icon: '⚡',
+    label: 'Simvol',
+    emojis: [
+      '✅', '❌', '⚠️', '📢', '🔔', '💬', '📸', '🎥',
+      '☀️', '🌙', '🌈', '❄️', '🍀', '🌹', '🍕', '🍔',
+      '🍟', '☕', '🥤', '🎂', '🎁', '🎈', '🚗', '✈️',
+      '🏠', '📱', '💻', '⌚', '🔒', '🔓', '💰', '💎',
+    ],
+  },
+];
+
+function isDismissedAnnouncement(id: string): boolean {
+  try {
+    const raw = localStorage.getItem('hc_dismissed_ann_ids');
+    if (!raw) return false;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) && arr.includes(id);
+  } catch {
+    return false;
+  }
+}
+
+function markDismissedAnnouncement(id: string) {
+  try {
+    const raw = localStorage.getItem('hc_dismissed_ann_ids');
+    const arr: string[] = raw ? JSON.parse(raw) : [];
+    const next = Array.from(new Set([...(Array.isArray(arr) ? arr : []), id])).slice(-30);
+    localStorage.setItem('hc_dismissed_ann_ids', JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function ChatWorkspace({
   initialMe,
   onMeChange,
@@ -171,15 +242,23 @@ export function ChatWorkspace({
   const [groupEditorMembers, setGroupEditorMembers] = useState<string[]>([]);
   const [groupEditorMemberSearch, setGroupEditorMemberSearch] = useState('');
   const [groupEditorSaving, setGroupEditorSaving] = useState(false);
+  const [groupEditorAvatarUploading, setGroupEditorAvatarUploading] = useState(false);
   const [groupEditorError, setGroupEditorError] = useState('');
-  const groupEditorFileRef = useRef<HTMLInputElement>(null);
+  const [activeAnnouncement, setActiveAnnouncement] = useState<{
+    id: string;
+    title: string;
+    body: string;
+    senderUsername?: string;
+    senderAvatarUrl?: string | null;
+    createdAt: number;
+  } | null>(null);
   const [showGroupMembersModal, setShowGroupMembersModal] = useState(false);
   const [inspectedUser, setInspectedUser] = useState<PublicUser | null>(null);
   const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
 
   // Modals & Popovers & First-login Spotlight Tour
   const [showProfile, setShowProfile] = useState(false);
-  const [tourPasswordLen, setTourPasswordLen] = useState(0);
+  const [tourFieldsReady, setTourFieldsReady] = useState(false);
   const [tourReadyToSave, setTourReadyToSave] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
@@ -203,12 +282,14 @@ export function ChatWorkspace({
   // Composer state
   const [textInput, setTextInput] = useState('');
   const [replyingTo, setReplyingTo] = useState<MessageReplyMeta | null>(null);
-  const [sendingText, setSendingText] = useState(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [emojiCategoryIdx, setEmojiCategoryIdx] = useState(0);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [recordingAudio, setRecordingAudio] = useState(false);
   const [audioSeconds, setAudioSeconds] = useState(0);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
+  const emojiPopoverRef = useRef<HTMLDivElement>(null);
   const voiceControllerRef = useRef<VoiceRecorderController | null>(null);
   const audioTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -569,6 +650,19 @@ export function ChatWorkspace({
         return next;
       });
       setNotifications(data.notifications);
+      const latestUnreadAnn = data.notifications.find(
+        (n) => n.type === 'announcement' && !n.isRead && !isDismissedAnnouncement(n.id),
+      );
+      if (latestUnreadAnn) {
+        setActiveAnnouncement((prev) =>
+          prev || {
+            id: latestUnreadAnn.id,
+            title: latestUnreadAnn.title,
+            body: latestUnreadAnn.body,
+            createdAt: latestUnreadAnn.createdAt,
+          },
+        );
+      }
       setPendingPhoneRequest(data.pendingPhoneRequest);
       setAdminPendingCount(data.adminPendingRequestsCount);
 
@@ -759,6 +853,7 @@ export function ChatWorkspace({
   // Fetch messages when activeRoomKey changes & clear tray notifications + unread count for opened room
   useEffect(() => {
     setReplyingTo(null);
+    setShowEmojiPicker(false);
     if (!activeRoomKey) return;
     if (workspaceMode === 'chat' && document.visibilityState === 'visible') {
       clearRoomNotifications(activeRoomKey);
@@ -1142,10 +1237,22 @@ export function ChatWorkspace({
             if (firstKey) seenRealtimeMsgIdsRef.current.delete(firstKey);
           }
         }
-        setLastMessages((prev) => ({ ...prev, [msg.roomKey]: msg }));
+        setLastMessages((prev) => {
+          const cur = prev[msg.roomKey];
+          if (cur && cur.id !== msg.clientTempId && cur.createdAt > msg.createdAt) {
+            return prev;
+          }
+          return { ...prev, [msg.roomKey]: msg };
+        });
         setMessagesByRoom((prev) => {
           const existing = prev[msg.roomKey] || [];
           if (existing.some((m) => m.id === msg.id)) return prev;
+          if (msg.clientTempId && existing.some((m) => m.id === msg.clientTempId)) {
+            return {
+              ...prev,
+              [msg.roomKey]: existing.map((m) => (m.id === msg.clientTempId ? msg : m)),
+            };
+          }
           return { ...prev, [msg.roomKey]: [...existing, msg] };
         });
         if (data.receipts && typeof data.receipts === 'object') {
@@ -1262,6 +1369,42 @@ export function ChatWorkspace({
         if (data.notification) {
           setNotifications((prev) => [data.notification, ...prev]);
           showToast(data.notification.title, data.notification.body);
+        }
+      } else if (data.type === 'announcement:received') {
+        const ann = data.announcement as
+          | {
+              id: string;
+              title: string;
+              body: string;
+              senderUsername?: string;
+              senderAvatarUrl?: string | null;
+              createdAt: number;
+            }
+          | undefined;
+        if (ann && ann.body) {
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === ann.id)) return prev;
+            return [
+              {
+                id: ann.id,
+                title: ann.title || '📢 MV_TOFİQ — Duyuru',
+                body: ann.body,
+                type: 'announcement',
+                isRead: false,
+                createdAt: ann.createdAt || Date.now(),
+              },
+              ...prev,
+            ];
+          });
+          setActiveAnnouncement({
+            id: ann.id,
+            title: ann.title || '📢 MV_TOFİQ — Duyuru',
+            body: ann.body,
+            senderUsername: ann.senderUsername,
+            senderAvatarUrl: ann.senderAvatarUrl,
+            createdAt: ann.createdAt || Date.now(),
+          });
+          showToast(ann.title || '📢 Duyuru', ann.body);
         }
       } else if (data.type === 'auth:kicked') {
         sessionStorage.removeItem('rc_tab_alive');
@@ -2499,30 +2642,89 @@ export function ChatWorkspace({
     content: string,
     mediaUrl?: string,
   ) {
-    if (!activeRoomKey) return;
+    const targetRoomKey = activeRoomKey;
+    if (!targetRoomKey) return;
     const activeReply = replyingTo;
     setReplyingTo(null);
-    const res = await apiFetch<{ message: ChatMessage; receipts?: RoomReceipts }>(
-      '/api/chat/messages',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          roomKey: activeRoomKey,
-          type,
-          content,
-          mediaUrl,
-          replyTo: activeReply || undefined,
-        }),
-      },
-    );
-    setLastMessages((prev) => ({ ...prev, [activeRoomKey]: res.message }));
-    setMessagesByRoom((prev) => {
-      const list = prev[activeRoomKey] || [];
-      if (list.some((m) => m.id === res.message.id)) return prev;
-      return { ...prev, [activeRoomKey]: [...list, res.message] };
-    });
-    if (res.receipts) {
-      setReceiptsByRoom((prev) => ({ ...prev, [activeRoomKey]: res.receipts! }));
+
+    const tempId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `temp-${crypto.randomUUID()}`
+        : `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimisticMsg: ChatMessage = {
+      id: tempId,
+      clientTempId: tempId,
+      roomKey: targetRoomKey,
+      senderId: me.id,
+      type,
+      content,
+      mediaUrl: mediaUrl || null,
+      msgTheme: me.activeMsgTheme || 'none',
+      createdAt: Date.now(),
+      replyTo: activeReply || null,
+    };
+
+    setLastMessages((prev) => ({ ...prev, [targetRoomKey]: optimisticMsg }));
+    setMessagesByRoom((prev) => ({
+      ...prev,
+      [targetRoomKey]: [...(prev[targetRoomKey] || []), optimisticMsg],
+    }));
+
+    try {
+      const res = await apiFetch<{ message: ChatMessage; receipts?: RoomReceipts }>(
+        '/api/chat/messages',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            roomKey: targetRoomKey,
+            type,
+            content,
+            mediaUrl,
+            replyTo: activeReply || undefined,
+            clientTempId: tempId,
+          }),
+        },
+      );
+      seenRealtimeMsgIdsRef.current.add(res.message.id);
+      setLastMessages((prev) => {
+        const cur = prev[targetRoomKey];
+        if (cur && cur.id !== tempId && cur.createdAt > res.message.createdAt) {
+          return prev;
+        }
+        return { ...prev, [targetRoomKey]: res.message };
+      });
+      setMessagesByRoom((prev) => {
+        const list = prev[targetRoomKey] || [];
+        const hasReal = list.some((m) => m.id === res.message.id);
+        if (hasReal) {
+          return {
+            ...prev,
+            [targetRoomKey]: list.filter((m) => m.id !== tempId),
+          };
+        }
+        if (list.some((m) => m.id === tempId)) {
+          return {
+            ...prev,
+            [targetRoomKey]: list.map((m) => (m.id === tempId ? res.message : m)),
+          };
+        }
+        return { ...prev, [targetRoomKey]: [...list, res.message] };
+      });
+      if (res.receipts) {
+        setReceiptsByRoom((prev) => ({ ...prev, [targetRoomKey]: res.receipts! }));
+      }
+    } catch (err) {
+      setMessagesByRoom((prev) => ({
+        ...prev,
+        [targetRoomKey]: (prev[targetRoomKey] || []).filter((m) => m.id !== tempId),
+      }));
+      setLastMessages((prev) => {
+        if (prev[targetRoomKey]?.id !== tempId) return prev;
+        const copy = { ...prev };
+        delete copy[targetRoomKey];
+        return copy;
+      });
+      throw err;
     }
   }
 
@@ -2700,28 +2902,45 @@ export function ChatWorkspace({
     }
   }
 
-  async function handleTextSubmit(e: React.FormEvent) {
+  function insertEmoji(emoji: string) {
+    const el = textInputRef.current;
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = textInput.slice(0, start) + emoji + textInput.slice(end);
+      handleTyping(next);
+      window.requestAnimationFrame(() => {
+        el.focus();
+        const pos = start + emoji.length;
+        try {
+          el.setSelectionRange(pos, pos);
+        } catch {
+          // Ignore selection errors
+        }
+      });
+    } else {
+      handleTyping(textInput + emoji);
+    }
+  }
+
+  function handleTextSubmit(e: React.FormEvent) {
     e.preventDefault();
     const clean = textInput.trim();
-    if (!clean || !activeRoomKey || sendingText) return;
+    if (!clean || !activeRoomKey) return;
+    setShowEmojiPicker(false);
     setTextInput('');
-    setSendingText(true);
     try {
       sendRealtimeSignal({ type: 'chat:typing', roomKey: activeRoomKey, isTyping: false });
     } catch {
       // Ignore typing notification failure
     }
-    try {
-      await sendChatMessage('text', clean);
-    } catch (err: unknown) {
-      setTextInput(clean);
+    sendChatMessage('text', clean).catch((err: unknown) => {
+      setTextInput((cur) => (cur ? cur : clean));
       showToast(
         'Mesaj göndərilmədi',
         err instanceof Error ? err.message : 'Mesaj göndərilərkən xəta baş verdi.',
       );
-    } finally {
-      setSendingText(false);
-    }
+    });
   }
 
   function handleTyping(val: string) {
@@ -2964,7 +3183,7 @@ export function ChatWorkspace({
       />
 
       {/* Top Navigation Bar (Safe-area solid header + clean mobile 2-row mode switcher) */}
-      <header className="z-30 shrink-0 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] dark:border-slate-800 dark:bg-[#131A26]">
+      <header className="relative z-40 shrink-0 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] dark:border-slate-800 dark:bg-[#131A26]">
         <div className="flex h-12 sm:h-16 items-center justify-between gap-2 px-2.5 sm:px-6">
           {/* Zone 1: Brand Title + Desktop Mode Switch */}
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
@@ -2982,7 +3201,7 @@ export function ChatWorkspace({
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-7 sm:h-9 w-auto rounded-xl bg-white px-2 py-0.5 object-contain shrink-0 border border-slate-200/80 dark:border-slate-700/80"
+              className="h-9 sm:h-11 w-auto object-contain shrink-0"
             />
             <span className="sr-only">HiChat</span>
 
@@ -3117,10 +3336,16 @@ export function ChatWorkspace({
                         notifications.map((n) => (
                           <div
                             key={n.id}
-                            className="rounded-xl border border-slate-100 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70"
+                            className={`rounded-xl border p-2.5 text-xs ${
+                              n.type === 'announcement'
+                                ? 'border-amber-300/70 bg-amber-50/80 dark:border-amber-500/35 dark:bg-amber-950/25'
+                                : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/70'
+                            }`}
                           >
                             <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
-                            <div className="mt-0.5 text-slate-600 dark:text-slate-300">{n.body}</div>
+                            <div className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+                              {n.body}
+                            </div>
                             <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
                               {formatTime(n.createdAt)}
                             </div>
@@ -3245,6 +3470,43 @@ export function ChatWorkspace({
           </div>
         )}
 
+      {/* Global MV_TOFİQ Broadcast Announcement (Duyuru) Banner */}
+      <AnimatePresence>
+        {activeAnnouncement && (
+          <motion.div
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            className="relative z-30 flex shrink-0 items-start justify-between gap-3 border-b border-amber-300/80 bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-50 px-3 py-2.5 text-xs shadow-xs dark:border-amber-500/30 dark:from-amber-950/50 dark:via-slate-900 dark:to-amber-950/40 sm:px-6"
+          >
+            <div className="flex min-w-0 items-start gap-2.5">
+              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950 shadow-xs">
+                <Megaphone className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-xs font-extrabold text-amber-950 dark:text-amber-300">
+                  {activeAnnouncement.title}
+                </div>
+                <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-slate-800 dark:text-slate-100">
+                  {activeAnnouncement.body}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Duyurunu bağla"
+              onClick={() => {
+                markDismissedAnnouncement(activeAnnouncement.id);
+                setActiveAnnouncement(null);
+              }}
+              className="rounded-lg p-1 text-amber-800/70 hover:bg-amber-200/60 hover:text-amber-950 dark:text-amber-300/70 dark:hover:bg-amber-900/40 dark:hover:text-amber-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Live WebRTC Voice & Video Call Bar (docked cleanly below header) */}
       <CallOverlay
         call={callState}
@@ -3275,14 +3537,14 @@ export function ChatWorkspace({
         {mobileSidebarOpen && (
           <div
             onClick={() => setMobileSidebarOpen(false)}
-            className="absolute inset-0 z-10 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+            className="absolute inset-0 z-20 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
           />
         )}
         {/* Sidebar */}
         <aside
           className={`${
             mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-          } absolute inset-y-0 left-0 z-20 flex w-[min(19rem,84vw)] lg:w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
+          } absolute inset-y-0 left-0 z-30 lg:z-10 flex w-[min(19rem,84vw)] lg:w-76 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:inset-y-0 dark:border-slate-800 dark:bg-[#131A26]`}
         >
           {/* Search & + Action Menu (Qrup yarat / İstifadəçi əlavə et) */}
           <div className="relative p-3.5 border-b border-slate-200 dark:border-slate-800">
@@ -3584,8 +3846,8 @@ export function ChatWorkspace({
           </div>
         </aside>
 
-        {/* Main Stage */}
-        <main className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden bg-[#F6F7FB] dark:bg-[#0B0F17]">
+        {/* Main Stage (isolated stacking context so animated message overlays never bleed over sidebar) */}
+        <main className="relative z-0 isolate flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden bg-[#F6F7FB] dark:bg-[#0B0F17]">
           {!activeTarget ? (
             <div className="flex h-full flex-col items-center justify-center p-6 text-center">
               <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-[#131A26]">
@@ -4007,7 +4269,63 @@ export function ChatWorkspace({
               </div>
 
               {/* Composer */}
-              <div className="shrink-0 border-t border-slate-200 bg-white px-2.5 py-2.5 sm:px-4 sm:py-3 dark:border-slate-800 dark:bg-[#131A26]">
+              <div className="relative shrink-0 border-t border-slate-200 bg-white px-2.5 py-2.5 sm:px-4 sm:py-3 dark:border-slate-800 dark:bg-[#131A26]">
+                <AnimatePresence>
+                  {showEmojiPicker && !recordingAudio && (
+                    <motion.div
+                      ref={emojiPopoverRef}
+                      initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                      transition={{ duration: 0.16 }}
+                      className="absolute right-2.5 bottom-full left-2.5 sm:left-auto sm:right-4 mb-2 z-30 sm:w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl dark:border-slate-700 dark:bg-[#131A26]"
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 overflow-x-auto">
+                          {EMOJI_CATEGORIES.map((cat, idx) => (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => setEmojiCategoryIdx(idx)}
+                              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                                emojiCategoryIdx === idx
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <span>{cat.icon}</span>
+                              <span className="text-[11px]">{cat.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowEmojiPicker(false)}
+                          aria-label="Bağla"
+                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white shrink-0"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-8 gap-1 max-h-48 overflow-y-auto overscroll-contain pt-0.5">
+                        {(EMOJI_CATEGORIES[emojiCategoryIdx] || EMOJI_CATEGORIES[0]).emojis.map(
+                          (em) => (
+                            <button
+                              key={em}
+                              type="button"
+                              onClick={() => insertEmoji(em)}
+                              className="flex h-9 w-full items-center justify-center rounded-lg text-xl transition-transform hover:scale-110 hover:bg-slate-100 active:scale-95 dark:hover:bg-slate-800"
+                            >
+                              {em}
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
                 <AnimatePresence>
                   {replyingTo && (
                     <motion.div
@@ -4065,7 +4383,7 @@ export function ChatWorkspace({
                     </div>
                   </div>
                 ) : (
-                  <form onSubmit={handleTextSubmit} className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                  <form onSubmit={handleTextSubmit} className="flex min-w-0 items-center gap-1 sm:gap-2">
                     <input
                       ref={galleryInputRef}
                       type="file"
@@ -4103,6 +4421,20 @@ export function ChatWorkspace({
                       <Mic className="h-4 w-4" />
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() => setShowEmojiPicker((v) => !v)}
+                      title="Emoji əlavə et"
+                      aria-label="Emoji əlavə et"
+                      className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                        showEmojiPicker
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Smile className="h-4 w-4" />
+                    </button>
+
                     <input
                       ref={textInputRef}
                       type="text"
@@ -4119,12 +4451,12 @@ export function ChatWorkspace({
                     <motion.button
                       whileTap={{ scale: 0.94 }}
                       type="submit"
-                      disabled={!textInput.trim() || uploadingMedia || sendingText}
+                      disabled={!textInput.trim() || uploadingMedia}
                       className="inline-flex h-9 sm:h-10 shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3 sm:px-4 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       <Send className="h-4 w-4" />
                       <span className="hidden sm:inline mobile-compact-hide">
-                        {sendingText ? 'Göndərilir...' : 'Göndər'}
+                        Göndər
                       </span>
                     </motion.button>
                   </form>
@@ -4173,14 +4505,14 @@ export function ChatWorkspace({
             pricing={pricing}
             pendingPhoneRequest={pendingPhoneRequest}
             isTourActive={!me.firstLoginCompleted}
-            onPasswordLengthChange={(len) => {
-              setTourPasswordLen(len);
-              if (len < 4) setTourReadyToSave(false);
+            onTourFieldsReadyChange={(ready) => {
+              setTourFieldsReady(ready);
+              if (!ready) setTourReadyToSave(false);
             }}
             onClose={() => {
               setShowProfile(false);
               setTourReadyToSave(false);
-              setTourPasswordLen(0);
+              setTourFieldsReady(false);
             }}
             onUpdated={(u) => {
               setMe(u);
@@ -4199,7 +4531,7 @@ export function ChatWorkspace({
       {!me.firstLoginCompleted && (
         <SpotlightTour
           step={!showProfile ? 1 : !tourReadyToSave ? 2 : 3}
-          passwordLen={tourPasswordLen}
+          tourFieldsReady={tourFieldsReady}
           onAdvanceToSave={() => setTourReadyToSave(true)}
         />
       )}
@@ -4727,31 +5059,35 @@ export function ChatWorkspace({
                       placeholder="Qrupun adını yazın..."
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
                     />
-                    <input
-                      ref={groupEditorFileRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (!file) return;
-                        try {
-                          const up = await uploadMediaFile(file);
-                          setGroupEditorAvatar(up.url);
-                        } catch {
-                          setGroupEditorError('Şəkil yüklənmədi');
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => groupEditorFileRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-                    >
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={groupEditorAvatarUploading}
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          setGroupEditorAvatarUploading(true);
+                          setGroupEditorError('');
+                          try {
+                            const up = await uploadMediaFile(file);
+                            setGroupEditorAvatar(up.url);
+                          } catch (err: unknown) {
+                            setGroupEditorError(
+                              err instanceof Error ? err.message : 'Şəkil yüklənmədi',
+                            );
+                          } finally {
+                            setGroupEditorAvatarUploading(false);
+                          }
+                        }}
+                      />
                       <ImageIcon className="h-3.5 w-3.5" />
-                      Qrup şəkli seç
-                    </button>
+                      <span>
+                        {groupEditorAvatarUploading ? 'Yüklənir...' : 'Qrup şəkli seç'}
+                      </span>
+                    </label>
                   </div>
                 </div>
 

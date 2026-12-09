@@ -4,7 +4,7 @@ import { ArrowDown, ArrowRight, ArrowUp, KeyRound } from 'lucide-react';
 
 interface SpotlightTourProps {
   step: 1 | 2 | 3;
-  passwordLen: number;
+  tourFieldsReady: boolean;
   onAdvanceToSave: () => void;
 }
 
@@ -19,23 +19,23 @@ const STEP_INFO = {
   1: {
     selector: '[data-tour="profile-btn"]',
     title: 'Addım 1 / 3 — Profilə daxil olun',
-    body: 'Şifrənizi dəyişdirmək üçün işıqlanan «Profil» düyməsinə basın.',
+    body: 'Şifrənizi və Gmail ünvanınızı əlavə etmək üçün işıqlanan «Profil» düyməsinə basın.',
   },
   2: {
     selector: '[data-tour="profile-password"]',
-    title: 'Addım 2 / 3 — Yeni şifrənizi yazın',
-    body: 'İşıqlanan şifrə xanasına yeni şifrənizi yazın (minimum 4 simvol, boşluqsuz).',
+    title: 'Addım 2 / 3 — Şifrə və Gmail yazın',
+    body: 'Yeni şifrənizi (minimum 4 simvol, boşluqsuz) və sonu .com ilə bitən Gmail ünvanınızı yazın.',
   },
   3: {
     selector: '[data-tour="profile-save"]',
     title: 'Addım 3 / 3 — Dəyişikliyi təsdiqləyin',
-    body: 'Şifrənizi yeniləmək üçün işıqlanan «Yadda saxla» düyməsinə basın.',
+    body: 'Şifrə və Gmail məlumatlarınızı təsdiqləmək üçün işıqlanan «Yadda saxla» düyməsinə basın.',
   },
 };
 
 export function SpotlightTour({
   step,
-  passwordLen,
+  tourFieldsReady,
   onAdvanceToSave,
 }: SpotlightTourProps) {
   const [box, setBox] = useState<TargetBox | null>(null);
@@ -154,7 +154,7 @@ export function SpotlightTour({
               {info.body}
             </p>
 
-            {step === 2 && passwordLen >= 4 && (
+            {step === 2 && tourFieldsReady && (
               <motion.button
                 initial={{ opacity: 0, y: 4 }}
                 animate={{ opacity: 1, y: 0 }}

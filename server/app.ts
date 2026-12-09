@@ -60,9 +60,16 @@ export const COOKIE_NAME = 'rc_session';
 export const MIME_EXT_MAP: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/jpg': '.jpg',
+  'image/pjpeg': '.jpg',
   'image/png': '.png',
+  'image/x-png': '.png',
   'image/webp': '.webp',
   'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'image/svg+xml': '.svg',
   'video/mp4': '.mp4',
   'video/webm': '.webm',
   'video/quicktime': '.mov',
@@ -225,7 +232,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function getUserEnrichmentMaps() {
-    const [badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides] =
+    const [badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap] =
       await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
@@ -233,8 +240,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getUserBiosMap(),
         store.getUserBordersMap(),
         store.getPriceOverrides(),
+        store.getUserEmailsMap(),
       ]);
-    return { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides };
+    return { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap };
   }
 
   function buildPricingSnapshot(
@@ -490,7 +498,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
         await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
       }
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides }, lastSeenMap] =
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap }, lastSeenMap] =
         await Promise.all([
           getUserEnrichmentMaps(),
           store.updateUserLastSeen(matchedUser.id, loginNow),
@@ -504,6 +512,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           biosMap,
           bordersMap,
           priceOverrides,
+          emailsMap,
         ),
         sessionPersistent: persistent,
       });
@@ -545,7 +554,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides } =
+      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap } =
         await getUserEnrichmentMaps();
       res.json({
         user: sanitizeUser(
@@ -556,6 +565,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           biosMap,
           bordersMap,
           priceOverrides,
+          emailsMap,
         ),
         sessionPersistent: session.isPersistent,
       });
@@ -566,8 +576,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   app.post(
     '/api/auth/registration-request',
     asyncRoute(async (req, res) => {
-      const requestedNameRaw =
-        typeof req.body?.requestedName === 'string' ? req.body.requestedName.trim() : '';
+      const requestedNameInput =
+        typeof req.body?.requestedName === 'string' ? req.body.requestedName : '';
+      if (hasWhitespace(requestedNameInput)) {
+        res.status(400).json({ error: 'Ad hissəsində boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const requestedNameRaw = requestedNameInput.trim();
       if (requestedNameRaw.length < 2 || requestedNameRaw.length > 40) {
         res.status(400).json({ error: 'Zəhmət olmasa adınızı daxil edin (2-40 simvol)' });
         return;
@@ -720,7 +735,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       markUserForeground(user.id, true, now);
       await store.updateRegistrationRequest(rec.id, { claimed: true });
       await store.markRoomRead(user.id, '__baseline__', user.created_at || now).catch(() => {});
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides }, lastSeenMap] =
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap }, lastSeenMap] =
         await Promise.all([
           getUserEnrichmentMaps(),
           store.updateUserLastSeen(user.id, now),
@@ -735,6 +750,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           biosMap,
           bordersMap,
           priceOverrides,
+          emailsMap,
         ),
         sessionPersistent: true,
       });
@@ -779,6 +795,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         username,
         password,
         phone,
+        email,
         avatarUrl,
         bio,
         themeMode,
@@ -786,6 +803,46 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         activeAvatarBorder,
         firstLoginCompleted,
       } = req.body ?? {};
+
+      const emailsMapBefore = await store.getUserEmailsMap();
+      const existingEmail = emailsMapBefore[authUser.id] || '';
+      const hasNewPassword = typeof password === 'string' && password.length > 0;
+      const isValidComEmail = (v: string) =>
+        !hasWhitespace(v) && /^[^\s@]+@[^\s@]+\.com$/i.test(v);
+
+      let nextEmail: string | null = null;
+      if (typeof email === 'string') {
+        if (hasWhitespace(email)) {
+          res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+          return;
+        }
+        if (email.length > 0 && !isValidComEmail(email)) {
+          res.status(400).json({
+            error: 'Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com)',
+          });
+          return;
+        }
+        if (email.length > 0) {
+          nextEmail = email.toLowerCase();
+        }
+      }
+
+      if (!authUser.first_login_completed && firstLoginCompleted === true) {
+        if (!hasNewPassword || password.length < 4) {
+          res.status(400).json({
+            error: 'İlk girişdə yeni şifrə təyin etmək məcburidir (minimum 4 simvol, boşluqsuz).',
+          });
+          return;
+        }
+        const effectiveEmail = nextEmail ?? existingEmail;
+        if (!effectiveEmail || !isValidComEmail(effectiveEmail)) {
+          res.status(400).json({
+            error:
+              'İlk girişdə Gmail ünvanı əlavə etmək məcburidir (boşluqsuz və sonu .com ilə bitməlidir).',
+          });
+          return;
+        }
+      }
 
       let nextUsername = authUser.username;
       if (typeof username === 'string' && username.length > 0 && username !== authUser.username) {
@@ -906,17 +963,30 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.setUserBio(authUser.id, bio);
       }
 
+      if (nextEmail !== null) {
+        await store.setUserEmail(authUser.id, nextEmail);
+      }
+
       if (typeof activeAvatarBorder === 'string' && ALL_BORDER_IDS.includes(activeAvatarBorder as BorderId)) {
         const bordersMapBefore = await store.getUserBordersMap();
-        const curBorders = resolveUserBorders(authUser.id, bordersMapBefore);
+        const curBorders = resolveUserBorders(authUser.id, bordersMapBefore, userHasUltraPlus);
+        const baseUnlocked = bordersMapBefore[authUser.id]?.unlocked || [];
         const requestedBorder = activeAvatarBorder as BorderId;
         if (requestedBorder === 'none') {
-          await store.setUserBorders(authUser.id, { unlocked: curBorders.unlocked, active: 'none' });
+          await store.setUserBorders(
+            authUser.id,
+            { unlocked: baseUnlocked, active: 'none' },
+            userHasUltraPlus,
+          );
         } else if (curBorders.unlocked.includes(requestedBorder as LockedBorderId)) {
-          await store.setUserBorders(authUser.id, {
-            unlocked: curBorders.unlocked,
-            active: requestedBorder,
-          });
+          await store.setUserBorders(
+            authUser.id,
+            {
+              unlocked: baseUnlocked,
+              active: requestedBorder,
+            },
+            userHasUltraPlus,
+          );
         } else {
           res.status(403).json({ error: 'Bu profil kənarlığı sizin üçün kilidlidir' });
           return;
@@ -936,7 +1006,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         first_login_completed: nextOnboarding,
       });
 
-      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides } =
+      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap } =
         await getUserEnrichmentMaps();
       const sanitizedMe = sanitizeUser(
         updated,
@@ -946,6 +1016,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         biosMap,
         bordersMap,
         priceOverrides,
+        emailsMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe }));
@@ -1259,6 +1330,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         biosMap,
         bordersMap,
         priceOverrides,
+        emailsMap,
       ] = await Promise.all([
         store.getAllUsers(),
         store.getUserBadgesMap(),
@@ -1274,6 +1346,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getUserBiosMap(),
         store.getUserBordersMap(),
         store.getPriceOverrides(),
+        store.getUserEmailsMap(),
       ]);
       const readMap = allReadsMap[authUser.id] || {};
       let fallbackBaseline = readMap.__baseline__;
@@ -1382,6 +1455,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           biosMap,
           bordersMap,
           priceOverrides,
+          emailsMap,
         ),
         users: allUsers,
         friendIds,
@@ -1526,11 +1600,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
-      const { roomKey, type, content, mediaUrl, replyTo } = req.body ?? {};
-      if (typeof roomKey !== 'string' || !(await store.canAccessRoom(authUser.id, roomKey))) {
+      const { roomKey, type, content, mediaUrl, replyTo, clientTempId } = req.body ?? {};
+      if (typeof roomKey !== 'string') {
         res.status(403).json({ error: 'Bu otağa mesaj göndərmək icazəniz yoxdur' });
         return;
       }
+
       const validTypes = ['text', 'image', 'video', 'audio'];
       const msgType = validTypes.includes(type) ? type : 'text';
       const textContent = typeof content === 'string' ? content.trim() : '';
@@ -1545,13 +1620,25 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      const [canAccess, plusMap, participants, allReadsMap, deliveredMap] = await Promise.all([
+        store.canAccessRoom(authUser.id, roomKey),
+        store.getUserPlusMap(),
+        store.getRoomParticipantIds(roomKey),
+        store.getAllRoomReadsMap(),
+        store.getRoomDeliveredMap(),
+      ]);
+
+      if (!canAccess) {
+        res.status(403).json({ error: 'Bu otağa mesaj göndərmək icazəniz yoxdur' });
+        return;
+      }
+
       let unlocked: string[] = [];
       try {
         unlocked = JSON.parse(authUser.unlocked_themes || '[]');
       } catch {
         unlocked = [];
       }
-      const plusMap = await store.getUserPlusMap();
       const userPlusTier = getUserPlusTier(plusMap[authUser.id]);
       const userHasPlus = userPlusTier !== 'none';
       const userHasUltraPlus = userPlusTier === 'ultraplus';
@@ -1587,40 +1674,54 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const msgId = `msg-${crypto.randomUUID()}`;
       const createdAt = Date.now();
       markUserForeground(authUser.id, true, createdAt);
-      await store.insertMessage({
-        id: msgId,
-        room_key: roomKey,
-        sender_id: authUser.id,
-        type: msgType,
-        content: textContent,
-        media_url: safeMediaUrl,
-        msg_theme: activeTheme,
-        created_at: createdAt,
-      });
 
-      if (cleanReplyTo) {
-        await store.saveMessageReply(msgId, cleanReplyTo);
-      }
+      const activeRecipients = participants.filter(
+        (pid) => pid !== authUser.id && isUserActiveOnSite(pid, createdAt),
+      );
+
       await Promise.all([
-        store.markRoomRead(authUser.id, roomKey, createdAt).catch(() => {}),
-        store.markRoomDelivered(authUser.id, roomKey, createdAt).catch(() => {}),
+        store.insertMessage({
+          id: msgId,
+          room_key: roomKey,
+          sender_id: authUser.id,
+          type: msgType,
+          content: textContent,
+          media_url: safeMediaUrl,
+          msg_theme: activeTheme,
+          created_at: createdAt,
+        }),
+        cleanReplyTo ? store.saveMessageReply(msgId, cleanReplyTo) : Promise.resolve(),
       ]);
 
-      const participants = await store.getRoomParticipantIds(roomKey);
-      for (const pid of participants) {
-        if (pid !== authUser.id && isUserActiveOnSite(pid, createdAt)) {
-          await store.markRoomDelivered(pid, roomKey, createdAt).catch(() => {});
-        }
+      // Update read/delivered stamps in background and compute immediate in-memory receipts
+      bgBroadcast(
+        Promise.all([
+          store.markRoomRead(authUser.id, roomKey, createdAt).catch(() => {}),
+          store.markRoomDelivered(authUser.id, roomKey, createdAt).catch(() => {}),
+          ...activeRecipients.map((pid) =>
+            store.markRoomDelivered(pid, roomKey, createdAt).catch(() => {}),
+          ),
+        ]),
+      );
+
+      const receipts = buildRoomReceipts(roomKey, participants, allReadsMap, deliveredMap);
+      receipts.readByUser[authUser.id] = Math.max(receipts.readByUser[authUser.id] || 0, createdAt);
+      receipts.deliveredByUser[authUser.id] = Math.max(
+        receipts.deliveredByUser[authUser.id] || 0,
+        createdAt,
+      );
+      for (const pid of activeRecipients) {
+        receipts.deliveredByUser[pid] = Math.max(receipts.deliveredByUser[pid] || 0, createdAt);
       }
 
-      const [allReadsMap, deliveredMap] = await Promise.all([
-        store.getAllRoomReadsMap(),
-        store.getRoomDeliveredMap(),
-      ]);
-      const receipts = buildRoomReceipts(roomKey, participants, allReadsMap, deliveredMap);
+      const safeTempId =
+        typeof clientTempId === 'string' && clientTempId.trim()
+          ? clientTempId.trim().slice(0, 100)
+          : undefined;
 
       const payload = {
         id: msgId,
+        ...(safeTempId ? { clientTempId: safeTempId } : {}),
         roomKey,
         senderId: authUser.id,
         type: msgType,
@@ -1631,37 +1732,41 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         replyTo: cleanReplyTo,
       };
 
-      await realtime.sendToUsers(participants, {
-        type: 'chat:message',
-        message: payload,
-        receipts,
-      });
+      bgBroadcast(
+        realtime.sendToUsers(participants, {
+          type: 'chat:message',
+          message: payload,
+          receipts,
+        }),
+      );
 
       // Do not send Web Push notifications to recipients who are currently active on the site
       const offlinePushRecipients = participants.filter(
         (id) => id !== authUser.id && !isUserActiveOnSite(id, createdAt),
       );
       if (offlinePushRecipients.length > 0) {
-        let groupId: string | undefined;
-        let groupName: string | undefined;
-        if (roomKey.startsWith('group:')) {
-          groupId = roomKey.slice('group:'.length);
-          const grp = await store.getGroupById(groupId);
-          groupName = grp?.name || undefined;
-        }
         bgBroadcast(
-          sendPushToUsers(store, offlinePushRecipients, {
-            kind: 'message',
-            roomKey,
-            senderId: authUser.id,
-            senderName: authUser.username,
-            senderAvatarUrl: authUser.avatar_url,
-            groupId,
-            groupName,
-            msgType: msgType as 'text' | 'image' | 'video' | 'audio',
-            preview: textContent.slice(0, 120),
-            mediaUrl: safeMediaUrl,
-          }),
+          (async () => {
+            let groupId: string | undefined;
+            let groupName: string | undefined;
+            if (roomKey.startsWith('group:')) {
+              groupId = roomKey.slice('group:'.length);
+              const grp = await store.getGroupById(groupId);
+              groupName = grp?.name || undefined;
+            }
+            await sendPushToUsers(store, offlinePushRecipients, {
+              kind: 'message',
+              roomKey,
+              senderId: authUser.id,
+              senderName: authUser.username,
+              senderAvatarUrl: authUser.avatar_url,
+              groupId,
+              groupName,
+              msgType: msgType as 'text' | 'image' | 'video' | 'audio',
+              preview: textContent.slice(0, 120),
+              mediaUrl: safeMediaUrl,
+            });
+          })(),
         );
       }
 
@@ -1778,6 +1883,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.biosMap,
           enrich.bordersMap,
           enrich.priceOverrides,
+          enrich.emailsMap,
         ),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
@@ -2230,6 +2336,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             enrich.biosMap,
             enrich.bordersMap,
             enrich.priceOverrides,
+            enrich.emailsMap,
           ),
           passwordPlain: password,
         },
@@ -2327,6 +2434,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             enrich.biosMap,
             enrich.bordersMap,
             enrich.priceOverrides,
+            enrich.emailsMap,
           ),
           passwordPlain: password,
         },
@@ -2494,6 +2602,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.biosMap,
         enrich.bordersMap,
         enrich.priceOverrides,
+        enrich.emailsMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated }));
@@ -2628,6 +2737,31 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }),
   );
 
+  app.patch(
+    '/api/admin/groups/:id/avatar',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const groupId = req.params.id;
+      const existing = await store.getGroupById(groupId);
+      if (!existing) {
+        res.status(404).json({ error: 'Qrup tapılmadı' });
+        return;
+      }
+      const { avatarUrl } = req.body ?? {};
+      if (!isValidMediaUrl(avatarUrl)) {
+        res.status(400).json({ error: 'Keçərli qrup profil şəkli tələb olunur' });
+        return;
+      }
+      const groupObj = await store.updateGroup(groupId, {
+        name: existing.name,
+        avatarUrl,
+      });
+      bgBroadcast(realtime.sendToUsers(groupObj.memberIds, { type: 'group:upsert', group: groupObj }));
+      res.json({ group: groupObj });
+    }),
+  );
+
   // --- ADMIN RESOLVE PHONE CHANGE REQUEST ---
   app.post(
     '/api/admin/phone-requests/:id/resolve',
@@ -2683,6 +2817,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
               enrich.biosMap,
               enrich.bordersMap,
               enrich.priceOverrides,
+              enrich.emailsMap,
             ),
             notification: {
               id: notifId,
@@ -2733,7 +2868,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     const getRoIsPlus = (chatUserId: string | null) => getRoPlusTier(chatUserId) !== 'none';
     const getRoBorder = (chatUserId: string | null): BorderId => {
       if (!chatUserId) return 'none';
-      return resolveUserBorders(chatUserId, bordersMap).active;
+      return resolveUserBorders(
+        chatUserId,
+        bordersMap,
+        getRoPlusTier(chatUserId) === 'ultraplus',
+      ).active;
     };
 
     const myRaw = accountsRaw.find((a) => a.chat_user_id === viewerChatUserId) || null;
@@ -3245,7 +3384,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorHandle: a?.handle || 'istifadeci',
           authorDisplayName: a?.display_name || 'HiScroll İstifadəçisi',
           authorAvatarUrl: a?.avatar_url || null,
-          authorAvatarBorder: cu ? resolveUserBorders(cu.id, bordersMap).active : 'none',
+          authorAvatarBorder: cu
+            ? resolveUserBorders(
+                cu.id,
+                bordersMap,
+                getUserPlusTier(plusMap[cu.id]) === 'ultraplus',
+              ).active
+            : 'none',
           authorBadges: cu ? resolveUserBadges(cu, badgesMap) : [],
           authorIsPlus: cu ? isUserPlusActive(plusMap[cu.id]) : false,
           authorPlusTier: cu ? getUserPlusTier(plusMap[cu.id]) : 'none',
@@ -3298,7 +3443,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           authorHandle: myAcc.handle,
           authorDisplayName: myAcc.display_name,
           authorAvatarUrl: myAcc.avatar_url,
-          authorAvatarBorder: resolveUserBorders(authUser.id, bordersMap).active,
+          authorAvatarBorder: resolveUserBorders(
+            authUser.id,
+            bordersMap,
+            getUserPlusTier(plusMap[authUser.id]) === 'ultraplus',
+          ).active,
           authorBadges: resolveUserBadges(authUser, badgesMap),
           authorIsPlus: isUserPlusActive(plusMap[authUser.id]),
           authorPlusTier: getUserPlusTier(plusMap[authUser.id]),
@@ -3576,6 +3725,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.biosMap,
         enrich.bordersMap,
         enrich.priceOverrides,
+        enrich.emailsMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
@@ -3673,15 +3823,23 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       if (await store.isStripeSessionUsed(sessionId)) {
-        const [freshUser, badgesMap, plusMap] = await Promise.all([
+        const [freshUser, enrich] = await Promise.all([
           store.getUserById(authUser.id),
-          store.getUserBadgesMap(),
-          store.getUserPlusMap(),
+          getUserEnrichmentMaps(),
         ]);
         res.json({
           ok: true,
           alreadyProcessed: true,
-          user: sanitizeUser(freshUser || authUser, badgesMap, plusMap),
+          user: sanitizeUser(
+            freshUser || authUser,
+            enrich.badgesMap,
+            enrich.plusMap,
+            enrich.lastSeenMap,
+            enrich.biosMap,
+            enrich.bordersMap,
+            enrich.priceOverrides,
+            enrich.emailsMap,
+          ),
         });
         return;
       }
@@ -3724,6 +3882,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.biosMap,
         enrich.bordersMap,
         enrich.priceOverrides,
+        enrich.emailsMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
@@ -3883,6 +4042,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.biosMap,
           enrich.bordersMap,
           enrich.priceOverrides,
+          enrich.emailsMap,
         );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(
@@ -3958,6 +4118,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.biosMap,
         enrich.bordersMap,
         enrich.priceOverrides,
+        enrich.emailsMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
@@ -4157,6 +4318,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.biosMap,
           enrich.bordersMap,
           enrich.priceOverrides,
+          enrich.emailsMap,
         );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(
@@ -4298,12 +4460,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const borderId = borderIdRaw as LockedBorderId;
       const borderMeta = BORDER_CATALOG[borderId];
 
-      const [bordersMap, borderRequests, priceOverrides] = await Promise.all([
+      const [bordersMap, borderRequests, priceOverrides, plusMap] = await Promise.all([
         store.getUserBordersMap(),
         store.getBorderRequests(),
         store.getPriceOverrides(),
+        store.getUserPlusMap(),
       ]);
-      const userBorders = resolveUserBorders(authUser.id, bordersMap);
+      const userHasUltraPlus = getUserPlusTier(plusMap[authUser.id]) === 'ultraplus';
+      const userBorders = resolveUserBorders(authUser.id, bordersMap, userHasUltraPlus);
       if (userBorders.unlocked.includes(borderId)) {
         res.status(409).json({ error: 'Bu profil kənarlığı artıq sizdə açıqdır' });
         return;
@@ -4451,6 +4615,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.biosMap,
           enrich.bordersMap,
           enrich.priceOverrides,
+          enrich.emailsMap,
         );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(
@@ -4518,11 +4683,103 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.biosMap,
         enrich.bordersMap,
         enrich.priceOverrides,
+        enrich.emailsMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
       bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ user: sanitized });
+    }),
+  );
+
+  // --- MV_TOFİQ / ADMIN GLOBAL ANNOUNCEMENT (DUYURU) ---
+  app.post(
+    '/api/admin/announcement',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const normUser = normalizeUsernameForLookup(authUser.username);
+      const isAllowed =
+        authUser.role === 'admin' ||
+        authUser.id === 'user-tofiq-admin' ||
+        normUser === 'mv_tofiq' ||
+        normUser === 'tofiq';
+      if (!isAllowed) {
+        res.status(403).json({ error: 'Yalnız MV_TOFİQ və ya admin duyuru göndərə bilər' });
+        return;
+      }
+
+      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : '';
+      const rawBody = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 600) : '';
+      if (!rawBody) {
+        res.status(400).json({ error: 'Duyuru mətni boş ola bilməz' });
+        return;
+      }
+
+      const senderLabel = authUser.username || 'MV_TOFİQ';
+      const notifTitle = rawTitle
+        ? `📢 ${senderLabel}: ${rawTitle}`
+        : `📢 ${senderLabel} — Duyuru`;
+      const now = Date.now();
+      const announcementId = `ann-${crypto.randomUUID()}`;
+      const allUsers = await store.getAllUsers();
+
+      await Promise.all(
+        allUsers.map((u) =>
+          store.createNotification({
+            id: `notif-${crypto.randomUUID()}`,
+            user_id: u.id,
+            title: notifTitle,
+            body: rawBody,
+            type: 'announcement',
+            is_read: u.id === authUser.id ? 1 : 0,
+            created_at: now,
+          }),
+        ),
+      );
+
+      bgBroadcast(
+        realtime.broadcastAll({
+          type: 'announcement:received',
+          announcement: {
+            id: announcementId,
+            title: notifTitle,
+            rawTitle,
+            body: rawBody,
+            senderUsername: senderLabel,
+            senderAvatarUrl: authUser.avatar_url,
+            createdAt: now,
+          },
+        }),
+      );
+
+      const recipientIds = allUsers.filter((u) => u.id !== authUser.id).map((u) => u.id);
+      if (recipientIds.length > 0) {
+        bgBroadcast(
+          sendPushToUsers(store, recipientIds, {
+            kind: 'announcement',
+            roomKey: '',
+            senderId: authUser.id,
+            senderName: senderLabel,
+            senderAvatarUrl: authUser.avatar_url,
+            preview: rawTitle ? `${rawTitle}: ${rawBody}` : rawBody,
+          }),
+        );
+      }
+
+      res.json({
+        ok: true,
+        sentCount: allUsers.length,
+        announcement: {
+          id: announcementId,
+          title: notifTitle,
+          rawTitle,
+          body: rawBody,
+          senderUsername: senderLabel,
+          senderAvatarUrl: authUser.avatar_url,
+          createdAt: now,
+        },
+      });
     }),
   );
 

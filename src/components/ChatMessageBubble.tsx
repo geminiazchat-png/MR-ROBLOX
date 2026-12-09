@@ -348,7 +348,18 @@ export function ChatMessageBubble({
       )}
 
       {message.content && (
-        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        <p
+          className={`whitespace-pre-wrap break-words ${
+            /^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D\s]{1,12}$/u.test(
+              message.content.trim(),
+            ) &&
+            !/[0-9a-zA-Z#*]/.test(message.content.trim())
+              ? 'text-2xl leading-snug py-0.5'
+              : ''
+          }`}
+        >
+          {message.content}
+        </p>
       )}
 
       <div

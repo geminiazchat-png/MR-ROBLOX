@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BorderId } from '../types';
 import { AvatarBorderFrame } from './AvatarBorderFrame';
 
@@ -30,6 +30,9 @@ export function Avatar({
   onClick,
 }: AvatarProps) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   const initials = (name || '?').slice(0, 2).toUpperCase();
 
   const inner =

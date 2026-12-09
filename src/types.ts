@@ -250,7 +250,13 @@ export type LockedBorderId =
   | 'rgb_neon'
   | 'cyber_mech'
   | 'gamer_cat'
-  | 'level_up';
+  | 'level_up'
+  | 'arcade_pixel_live'
+  | 'gamepad_pro_live'
+  | 'cyber_mech_live'
+  | 'gamer_cat_live'
+  | 'rgb_neon_live'
+  | 'level_up_live';
 
 export type BorderId = 'none' | LockedBorderId;
 
@@ -261,6 +267,12 @@ export const LOCKED_BORDER_IDS: LockedBorderId[] = [
   'cyber_mech',
   'gamer_cat',
   'level_up',
+  'arcade_pixel_live',
+  'gamepad_pro_live',
+  'cyber_mech_live',
+  'gamer_cat_live',
+  'rgb_neon_live',
+  'level_up_live',
 ];
 
 export const ALL_BORDER_IDS: BorderId[] = ['none', ...LOCKED_BORDER_IDS];
@@ -271,6 +283,7 @@ export interface AvatarBorderCatalogItem {
   preview: string;
   priceAzn: number;
   accentColor: string;
+  isDeluxeLive?: boolean;
 }
 
 export const BORDER_CATALOG: AvatarBorderCatalogItem[] = [
@@ -315,6 +328,54 @@ export const BORDER_CATALOG: AvatarBorderCatalogItem[] = [
     preview: 'Yaşıl əjdaha & LVL UP gerbi',
     priceAzn: 8.99,
     accentColor: '#A855F7',
+  },
+  {
+    id: 'arcade_pixel_live',
+    label: 'Retro Pixel (Canlı)',
+    preview: 'Tam arkada kabineti · joystick & 4 piksel ürək',
+    priceAzn: 11.99,
+    accentColor: '#7C3AED',
+    isDeluxeLive: true,
+  },
+  {
+    id: 'gamepad_pro_live',
+    label: 'Controller (Canlı)',
+    preview: '3D Gamepad korpus & qulaqlıqlı RGB çərçivə',
+    priceAzn: 11.99,
+    accentColor: '#38BDF8',
+    isDeluxeLive: true,
+  },
+  {
+    id: 'cyber_mech_live',
+    label: 'Cyber Mech (Canlı)',
+    preview: 'Zirehli mexanizm · cüt antena & zümrüd enerji',
+    priceAzn: 11.99,
+    accentColor: '#34D399',
+    isDeluxeLive: true,
+  },
+  {
+    id: 'gamer_cat_live',
+    label: 'Gamer Cat (Canlı)',
+    preview: 'Eynəkli pişik · canlı səs dalğası & pəncələr',
+    priceAzn: 11.99,
+    accentColor: '#818CF8',
+    isDeluxeLive: true,
+  },
+  {
+    id: 'rgb_neon_live',
+    label: 'RGB Neon (Canlı)',
+    preview: 'Axıcı RGB neon boru · şimşək, pult & ulduzlar',
+    priceAzn: 11.99,
+    accentColor: '#F472B6',
+    isDeluxeLive: true,
+  },
+  {
+    id: 'level_up_live',
+    label: 'Level Up (Canlı)',
+    preview: 'Qanadlı yaşıl əjdaha · LVL UP gerbi & sehrli aura',
+    priceAzn: 11.99,
+    accentColor: '#10B981',
+    isDeluxeLive: true,
   },
 ];
 
@@ -362,6 +423,7 @@ export interface UserMe {
   id: string;
   username: string;
   phone: string;
+  email?: string;
   role: 'admin' | 'user';
   avatarUrl: string | null;
   themeMode: ThemeMode;
@@ -411,6 +473,7 @@ export interface GroupChat {
 
 export interface ChatMessage {
   id: string;
+  clientTempId?: string;
   roomKey: string;
   senderId: string;
   type: 'text' | 'image' | 'video' | 'audio' | 'system';

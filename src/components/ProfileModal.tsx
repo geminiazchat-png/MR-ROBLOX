@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Laptop,
   Lock,
+  Mail,
   Moon,
   Phone,
   PlusSquare,
@@ -77,10 +78,13 @@ interface ProfileModalProps {
   onUpdated: (user: UserMe) => void;
   onPhoneRequested: () => void;
   onOpenCameraForAvatar: (onCaptured: (url: string) => void) => void;
-  onPasswordLengthChange?: (len: number) => void;
+  onTourFieldsReadyChange?: (ready: boolean) => void;
   onPushStatusChanged?: (status: PushCapabilityStatus) => void;
   isTourActive?: boolean;
 }
+
+const isValidComEmail = (v: string) =>
+  !/\s/.test(v) && /^[^\s@]+@[^\s@]+\.com$/i.test(v);
 
 export function ProfileModal({
   me,
@@ -90,12 +94,13 @@ export function ProfileModal({
   onUpdated,
   onPhoneRequested,
   onOpenCameraForAvatar,
-  onPasswordLengthChange,
+  onTourFieldsReadyChange,
   onPushStatusChanged,
   isTourActive = false,
 }: ProfileModalProps) {
   const [username, setUsername] = useState(me.username);
   const [password, setPassword] = useState('');
+  const [email, setEmail] = useState(me.email || '');
   const [phone, setPhone] = useState(me.phone);
   const [bio, setBio] = useState(me.bio || '');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(me.avatarUrl);
@@ -167,6 +172,12 @@ export function ProfileModal({
   useEffect(() => {
     setActiveAvatarBorder(me.activeAvatarBorder || 'none');
   }, [me.activeAvatarBorder]);
+
+  useEffect(() => {
+    const ready =
+      password.length >= 4 && !/\s/.test(password) && isValidComEmail(email);
+    onTourFieldsReadyChange?.(ready);
+  }, [password, email, onTourFieldsReadyChange]);
 
   useEffect(() => {
     apiFetch<{
@@ -267,9 +278,24 @@ export function ProfileModal({
     setError('');
     setSuccess('');
 
-    if (isTourActive && !me.firstLoginCompleted && password.length < 4) {
-      setError('İlk girişdə yeni şifrənizi daxil etməlisiniz (minimum 4 simvol).');
+    if (/\s/.test(email)) {
+      setError('Gmail ünvanında boşluq (SPACE) ola bilməz.');
       return;
+    }
+    if (email.length > 0 && !isValidComEmail(email)) {
+      setError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com).');
+      return;
+    }
+
+    if (isTourActive && !me.firstLoginCompleted) {
+      if (password.length < 4 || /\s/.test(password)) {
+        setError('İlk girişdə yeni şifrənizi daxil etməlisiniz (minimum 4 simvol, boşluqsuz).');
+        return;
+      }
+      if (!isValidComEmail(email)) {
+        setError('İlk girişdə sonu .com ilə bitən Gmail ünvanı əlavə etmək məcburidir.');
+        return;
+      }
     }
 
     setSaving(true);
@@ -282,6 +308,9 @@ export function ProfileModal({
         activeMsgTheme,
         activeAvatarBorder,
       };
+      if (email.length > 0) {
+        payload.email = email.trim().toLowerCase();
+      }
       if (password) {
         payload.password = password;
         if (!me.firstLoginCompleted) {
@@ -296,7 +325,7 @@ export function ProfileModal({
       });
       onUpdated(res.user);
       setPassword('');
-      onPasswordLengthChange?.(0);
+      onTourFieldsReadyChange?.(false);
       setSuccess('Profil məlumatlarınız yadda saxlanıldı!');
       if (isTourActive && res.user.firstLoginCompleted) {
         onClose();
@@ -628,7 +657,7 @@ export function ProfileModal({
           </div>
 
           {/* Account Credentials */}
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-4">
             <NoSpaceInput
               id="prof-username"
               label="İstifadəçi adı"
@@ -636,18 +665,34 @@ export function ProfileModal({
               onChange={setUsername}
               icon={<User className="h-4 w-4" />}
             />
-            <div data-tour="profile-password" className="rounded-xl">
+            <div data-tour="profile-password" className="grid gap-4 rounded-xl sm:grid-cols-2">
               <NoSpaceInput
                 id="prof-password"
-                label="Yeni şifrə (dəyişmək üçün)"
+                label={
+                  isTourActive && !me.firstLoginCompleted
+                    ? 'Yeni şifrə *'
+                    : 'Yeni şifrə (dəyişmək üçün)'
+                }
                 type="password"
                 value={password}
-                onChange={(val) => {
-                  setPassword(val);
-                  onPasswordLengthChange?.(val.length);
-                }}
+                onChange={setPassword}
                 placeholder="Yeni şifrə yazın"
+                helperText="Minimum 4 simvol, boşluqsuz."
                 icon={<Lock className="h-4 w-4" />}
+              />
+              <NoSpaceInput
+                id="prof-email"
+                label={
+                  isTourActive && !me.firstLoginCompleted
+                    ? 'Gmail ünvanı *'
+                    : 'Gmail ünvanı'
+                }
+                type="email"
+                value={email}
+                onChange={setEmail}
+                placeholder="adiniz@gmail.com"
+                helperText="Boşluqsuz və sonu mütləq .com ilə bitməlidir."
+                icon={<Mail className="h-4 w-4" />}
               />
             </div>
           </div>
@@ -1028,7 +1073,7 @@ export function ProfileModal({
                         <li className="flex items-center gap-1.5">
                           <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                           <span>
-                            <strong>Bütün mesaj rəngləri</strong> dərhal açılır
+                            <strong>Bütün mesaj rəngləri və canlı profil kənarlıqları</strong> dərhal açılır
                           </span>
                         </li>
                       </ul>
@@ -1638,12 +1683,12 @@ export function ProfileModal({
                   </button>
                 )}
                 <span className="text-[11px] text-slate-400">
-                  Canlı avatar çərçivələri (5.99 ₼ · 8.99 ₼)
+                  Canlı avatar çərçivələri (5.99 · 8.99 · 11.99 ₼ · UltraPlus ilə hamısı açıq)
                 </span>
               </div>
             </div>
 
-            <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
+            <div className="grid gap-3 grid-cols-1 sm:grid-cols-2">
               {BORDER_CATALOG.map((bItem) => {
                 const unlocked = (me.unlockedBorders || []).includes(bItem.id);
                 const pendingReq = pendingBorderReqs.find((r) => r.borderId === bItem.id);
@@ -1667,26 +1712,28 @@ export function ProfileModal({
                       }
                       handleStartBorderPurchase(bItem.id);
                     }}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3 text-left transition-all ${
+                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 pl-4 text-left transition-all ${
                       selected
                         ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-500/30 dark:border-blue-500 dark:bg-blue-950/30'
                         : pendingReq
                           ? 'border-amber-400/60 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
                           : unlocked
                             ? 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
-                            : 'border-slate-200/90 bg-slate-50/80 hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-indigo-500/50'
+                            : bItem.isDeluxeLive
+                              ? 'border-indigo-300/60 bg-gradient-to-br from-indigo-50/60 to-cyan-50/40 hover:border-indigo-400 dark:border-indigo-500/30 dark:from-indigo-950/30 dark:to-cyan-950/20 dark:hover:border-indigo-400/60'
+                              : 'border-slate-200/90 bg-slate-50/80 hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-indigo-500/50'
                     }`}
                   >
-                    <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex min-w-0 items-center gap-3.5">
                       <Avatar
                         src={avatarUrl}
                         name={username}
-                        size="md"
+                        size="lg"
                         borderId={bItem.id}
                       />
                       <div className="min-w-0">
-                        <div className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
-                          {bItem.label}
+                        <div className="flex items-center gap-1.5 truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                          <span className="truncate">{bItem.label}</span>
                         </div>
                         <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                           {bItem.preview}

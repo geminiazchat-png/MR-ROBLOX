@@ -14,7 +14,7 @@ export function MessageThemeFrame({
 }: MessageThemeFrameProps) {
   if (theme === 'retro_pixel') {
     return (
-      <div className={`relative overflow-visible ${compact ? 'mt-5 mb-2' : 'mt-8 mb-3'}`}>
+      <div className={`relative isolate overflow-visible ${compact ? 'mt-5 mb-2' : 'mt-8 mb-3'}`}>
         {/* Top arcade deck sitting flush on bubble: periwinkle bar, red joystick left, yellow/green/red pixel buttons right */}
         <svg
           viewBox="0 0 128 38"
@@ -102,7 +102,7 @@ export function MessageThemeFrame({
 
   if (theme === 'controller') {
     return (
-      <div className={`relative overflow-visible ${compact ? 'mt-4 mx-2 mb-1.5' : 'mt-7 mx-3 sm:mx-4 mb-2.5'}`}>
+      <div className={`relative isolate overflow-visible ${compact ? 'mt-4 mx-2 mb-1.5' : 'mt-7 mx-3 sm:mx-4 mb-2.5'}`}>
         {/* Top-center gaming headset straddling top edge */}
         <svg
           viewBox="0 0 76 46"
@@ -221,7 +221,7 @@ export function MessageThemeFrame({
 
   if (theme === 'rgb_neon') {
     return (
-      <div className={`relative overflow-visible ${compact ? 'my-0.5' : 'my-1'}`}>
+      <div className={`relative isolate overflow-visible ${compact ? 'my-0.5' : 'my-1'}`}>
         <div
           className={`msg-theme-rgb_neon relative z-10 flex items-center gap-1.5 ${
             compact ? 'px-2 py-1.5 text-[11px]' : 'px-3 py-2.5 text-sm'
@@ -273,7 +273,7 @@ export function MessageThemeFrame({
 
   if (theme === 'cyber_mech') {
     return (
-      <div className={`relative overflow-visible ${compact ? 'mt-6 mb-1' : 'mt-9 mb-2'}`}>
+      <div className={`relative isolate overflow-visible ${compact ? 'mt-6 mb-1' : 'mt-9 mb-2'}`}>
         {/* Top-center Live Animated Chibi Cyber Mech Robot Head */}
         <svg
           viewBox="0 0 84 48"
@@ -347,7 +347,7 @@ export function MessageThemeFrame({
 
   if (theme === 'gamer_cat') {
     return (
-      <div className={`relative overflow-visible ${compact ? 'mt-6 mb-1.5' : 'mt-10 mb-2.5'}`}>
+      <div className={`relative isolate overflow-visible ${compact ? 'mt-6 mb-1.5' : 'mt-10 mb-2.5'}`}>
         {/* Top-left Animated Floating Speech Bubble with Purple Heart */}
         <svg
           viewBox="0 0 38 34"
@@ -502,7 +502,7 @@ export function MessageThemeFrame({
   // theme === 'level_up' (3.99 AZN — Animated!)
   return (
     <div
-      className={`relative overflow-visible ${
+      className={`relative isolate overflow-visible ${
         compact ? 'mt-3.5 ml-2.5 mr-1.5 mb-2' : 'mt-5 ml-5 mr-3 mb-3'
       }`}
     >

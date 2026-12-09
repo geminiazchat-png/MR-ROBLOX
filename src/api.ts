@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export const ASSETS = {
-  logo: '/assets/aistudio/logo_b7843fb4.jpg',
+  logo: '/assets/aistudio/logo1_076eea9b.jpg',
   defaultGroup: '/src/assets/images/default_group_avatar_1796471596205.jpg',
   loginHero: '/src/assets/images/login_hero_art_1796471595981.jpg',
 };
@@ -19,6 +19,10 @@ const EXT_TO_MIME: Record<string, string> = {
   png: 'image/png',
   webp: 'image/webp',
   gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
   mp4: 'video/mp4',
   webm: 'video/webm',
   mov: 'video/quicktime',
@@ -110,11 +114,71 @@ export async function apiFetch<T = unknown>(
   return data as T;
 }
 
+const STANDARD_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+async function prepareUploadFile(
+  file: Blob | File,
+  filename: string,
+): Promise<{ payload: Blob | File; filename: string; mimeType: string }> {
+  const mimeType = inferMimeType(file, filename);
+  const nameToUse = file instanceof File ? file.name : filename;
+  const needsCanvasConversion =
+    mimeType.startsWith('image/') &&
+    mimeType !== 'image/gif' &&
+    (!STANDARD_IMAGE_MIMES.has(mimeType) || file.size > 3.5 * 1024 * 1024);
+
+  if (needsCanvasConversion && typeof document !== 'undefined') {
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('decode-failed'));
+          el.src = objectUrl;
+        });
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+        const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          const converted = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9),
+          );
+          if (converted && converted.size > 0) {
+            const base = nameToUse.replace(/\.[^.]+$/, '') || 'image';
+            const jpegFile = new File([converted], `${base}.jpg`, { type: 'image/jpeg' });
+            return { payload: jpegFile, filename: `${base}.jpg`, mimeType: 'image/jpeg' };
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      // Fall back to original file if browser cannot canvas-decode
+    }
+  }
+
+  return { payload: file, filename: nameToUse, mimeType };
+}
+
 export async function uploadMediaFile(
   file: Blob | File,
   filename = 'media.bin',
 ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio'; mimeType: string }> {
-  const inferredMime = inferMimeType(file, filename);
+  const prepared = await prepareUploadFile(file, filename);
+  const inferredMime = prepared.mimeType;
 
   try {
     const signRes = await apiFetch<
@@ -138,32 +202,33 @@ export async function uploadMediaFile(
         const supabase = getBrowserSupabaseClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
         const { error } = await supabase.storage
           .from('roblox-chat-media')
-          .uploadToSignedUrl(signRes.path, signRes.token, file, {
+          .uploadToSignedUrl(signRes.path, signRes.token, prepared.payload, {
             contentType: signRes.mimeType,
           });
-        if (error) {
-          throw new Error(error.message || 'Fayl Supabase Storage-a yüklənə bilmədi');
+        if (!error) {
+          return {
+            url: signRes.publicUrl,
+            mediaType: signRes.mediaType,
+            mimeType: signRes.mimeType,
+          };
         }
-        return {
-          url: signRes.publicUrl,
-          mediaType: signRes.mediaType,
-          mimeType: signRes.mimeType,
-        };
       }
     }
   } catch (err: unknown) {
-    // Only fall back to /api/upload if signing isn't supported or Supabase client config isn't present;
-    // rethrow format/auth/storage errors directly so users see accurate messages.
-    if (err instanceof Error && !err.message.includes('404')) {
+    // Only halt early on explicit unsupported-format validation errors; otherwise fall back to /api/upload
+    if (
+      err instanceof Error &&
+      err.message.includes('Dəstəklənməyən')
+    ) {
       throw err;
     }
   }
 
   const form = new FormData();
-  if (file instanceof File) {
-    form.append('file', file);
+  if (prepared.payload instanceof File) {
+    form.append('file', prepared.payload);
   } else {
-    form.append('file', file, filename);
+    form.append('file', prepared.payload, prepared.filename);
   }
 
   const res = await fetch('/api/upload', {
