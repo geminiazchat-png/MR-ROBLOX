@@ -1,5 +1,7 @@
 import express from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import multer from 'multer';
 import {
   decryptVaultPassword,
@@ -22,10 +24,10 @@ import {
   GAMING_MSG_THEME_IDS,
   GAMING_THEME_CATALOG,
   GamingMsgTheme,
+  getEffectiveNovaPrice,
   getEffectivePrice,
   getNextPlanPriceInfo,
   getNovaCashbackForAzn,
-  getNovaCostForAzn,
   getPublicUser,
   getUserPlusTier,
   isUserPlusActive,
@@ -274,6 +276,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         promoPriceAzn: number | null;
         promoExpiresAt: number | null;
         isPromoActive: boolean;
+        defaultNovaPrice: number;
+        permanentNovaPrice: number | null;
+        regularNovaPrice: number;
+        novaPrice: number;
+        promoNovaPrice: number | null;
+        promoNovaExpiresAt: number | null;
+        isNovaPromoActive: boolean;
       }
     > = {};
     const defs: Array<{
@@ -325,6 +334,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }
     for (const d of defs) {
       const eff = getEffectivePrice(d.itemKey, d.defaultPriceAzn, overrides, now);
+      const novaEff = getEffectiveNovaPrice(d.itemKey, eff.priceAzn, overrides, now);
       out[d.itemKey] = {
         itemKey: d.itemKey,
         label: d.label,
@@ -336,6 +346,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         promoPriceAzn: eff.isPromoActive ? eff.priceAzn : null,
         promoExpiresAt: eff.promoExpiresAt,
         isPromoActive: eff.isPromoActive,
+        defaultNovaPrice: novaEff.defaultNovaPrice,
+        permanentNovaPrice: novaEff.permanentNovaPrice,
+        regularNovaPrice: novaEff.regularNovaPrice,
+        novaPrice: novaEff.novaPrice,
+        promoNovaPrice: novaEff.promoNovaPrice,
+        promoNovaExpiresAt: novaEff.promoNovaExpiresAt,
+        isNovaPromoActive: novaEff.isNovaPromoActive,
       };
     }
     return out;
@@ -444,11 +461,146 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     next();
   };
 
+  let cachedFirebaseApiKey = '';
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsedCfg?.apiKey === 'string') {
+        cachedFirebaseApiKey = parsedCfg.apiKey;
+      }
+    }
+  } catch {
+    // Optional Firebase config
+  }
+
+  async function verifyGoogleFirebaseIdToken(idToken: string): Promise<string | null> {
+    if (!cachedFirebaseApiKey || !idToken) return null;
+    try {
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cachedFirebaseApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        },
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { users?: Array<{ email?: string }> };
+      const email = data?.users?.[0]?.email;
+      return typeof email === 'string' && email ? email.trim().toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  }
+
   // --- AUTH ROUTES ---
+  app.post(
+    '/api/auth/register',
+    asyncRoute(async (req, res) => {
+      const { username, keepSignedIn } = req.body ?? {};
+      if (typeof username !== 'string' || !username.trim()) {
+        res.status(400).json({ error: 'İstifadəçi adını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(username)) {
+        res.status(400).json({ error: 'İstifadəçi adında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanUsername = username.trim();
+      if (cleanUsername.length < 2 || cleanUsername.length > 32) {
+        res.status(400).json({ error: 'İstifadəçi adı 2-32 simvol arasında olmalıdır' });
+        return;
+      }
+
+      const [allUsers, vKey] = await Promise.all([store.getAllUsers(), store.getVaultKey()]);
+      const targetNorm = normalizeUsernameForLookup(cleanUsername);
+      const taken = allUsers.some(
+        (u) => u.username === cleanUsername || normalizeUsernameForLookup(u.username) === targetNorm,
+      );
+      if (taken || (await store.isUsernameTaken(cleanUsername))) {
+        res.status(409).json({ error: 'Bu istifadəçi adı artıq istifadə olunur' });
+        return;
+      }
+
+      const existingPasswords = new Set<string>();
+      for (const u of allUsers) {
+        try {
+          existingPasswords.add(decryptVaultPassword(u.password_enc, vKey));
+        } catch {
+          // Ignore invalid cipher entries
+        }
+      }
+
+      let generatedPassword = '';
+      for (let i = 0; i < 120; i += 1) {
+        const digits = String(crypto.randomInt(10_000_000, 100_000_000));
+        const candidate = `user${digits}`;
+        if (!existingPasswords.has(candidate)) {
+          generatedPassword = candidate;
+          break;
+        }
+      }
+      if (!generatedPassword) {
+        generatedPassword = `user${Date.now().toString().slice(-8)}`;
+      }
+
+      const now = Date.now();
+      const created = await store.createUser({
+        id: `user-${crypto.randomUUID()}`,
+        username: cleanUsername,
+        password_hash: hashPassword(generatedPassword),
+        password_enc: encryptVaultPassword(generatedPassword, vKey),
+        phone: '',
+        role: 'user',
+        avatar_url: null,
+        theme_mode: 'dark',
+        unlocked_themes: '[]',
+        active_msg_theme: 'none',
+        first_login_completed: 0,
+        can_change_phone: 1,
+        created_at: now,
+      });
+
+      const persistent = keepSignedIn !== false;
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = now + (persistent ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000);
+      await store.createSession(token, created.id, expiresAt, persistent);
+      setSessionCookie(req, res, token, persistent);
+
+      markUserForeground(created.id, true, now);
+      await store.markRoomRead(created.id, '__baseline__', now).catch(() => {});
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap }, lastSeenMap] =
+        await Promise.all([
+          getUserEnrichmentMaps(),
+          store.updateUserLastSeen(created.id, now),
+        ]);
+
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+
+      res.json({
+        user: sanitizeUser(
+          created,
+          badgesMap,
+          plusMap,
+          lastSeenMap,
+          biosMap,
+          bordersMap,
+          priceOverrides,
+          emailsMap,
+          novaMap,
+        ),
+        generatedPassword,
+        sessionPersistent: persistent,
+      });
+    }),
+  );
+
   app.post(
     '/api/auth/login',
     asyncRoute(async (req, res) => {
-      const { mode, identifier, password, phone, keepSignedIn } = req.body ?? {};
+      const { mode, identifier, password, phone, googleIdToken, keepSignedIn } = req.body ?? {};
       if (typeof identifier !== 'string' || typeof password !== 'string') {
         res.status(400).json({ error: 'Məlumatları tam daxil edin' });
         return;
@@ -472,6 +624,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (mode === 'phone') {
         const candidates = await store.getUsersByPhone(identifier);
         matchedUser = candidates.find((u) => verifyPassword(password, u.password_hash));
+      } else if (mode === 'email') {
+        const normalizedEmail = identifier.trim().toLowerCase();
+        if (typeof googleIdToken === 'string' && googleIdToken.trim()) {
+          const verifiedEmail = await verifyGoogleFirebaseIdToken(googleIdToken.trim());
+          if (!verifiedEmail || verifiedEmail !== normalizedEmail) {
+            res.status(401).json({ error: 'Google hesab doğrulaması uğursuz oldu' });
+            return;
+          }
+        }
+        const [emailsMapLookup, allUsers] = await Promise.all([
+          store.getUserEmailsMap(),
+          store.getAllUsers(),
+        ]);
+        const matchingIds = Object.entries(emailsMapLookup)
+          .filter(([, em]) => typeof em === 'string' && em.trim().toLowerCase() === normalizedEmail)
+          .map(([uid]) => uid);
+        const candidates = allUsers.filter((u) => matchingIds.includes(u.id));
+        matchedUser = candidates.find((u) => verifyPassword(password, u.password_hash));
       } else {
         const allUsers = await store.getAllUsers();
         const targetNorm = normalizeUsernameForLookup(identifier);
@@ -488,7 +658,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           error:
             mode === 'phone'
               ? 'Əlaqə nömrəsi və ya şifrə yanlışdır'
-              : 'İstifadəçi adı və ya şifrə yanlışdır',
+              : mode === 'email'
+                ? 'Gmail ünvanı və ya şifrə yanlışdır'
+                : 'İstifadəçi adı və ya şifrə yanlışdır',
         });
         return;
       }
@@ -779,10 +951,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const now = Date.now();
       const isForeground = req.body?.foreground !== false;
+      const isEngaged = isForeground && req.body?.engaged === true;
       markUserForeground(authUser.id, isForeground, now);
       const [lastSeenMap, novaTick] = await Promise.all([
         store.updateUserLastSeen(authUser.id, now),
-        store.tickUserNovaActivity(authUser.id, isForeground, now),
+        store.tickUserNovaActivity(authUser.id, isEngaged, now),
       ]);
       const onlineUserIds = computeOnlineUserIds(now);
       bgBroadcast(
@@ -878,14 +1051,6 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           });
           return;
         }
-        const effectiveEmail = nextEmail ?? existingEmail;
-        if (!effectiveEmail || !isValidComEmail(effectiveEmail)) {
-          res.status(400).json({
-            error:
-              'İlk girişdə Gmail ünvanı əlavə etmək məcburidir (boşluqsuz və sonu .com ilə bitməlidir).',
-          });
-          return;
-        }
       }
 
       let nextUsername = authUser.username;
@@ -919,22 +1084,25 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       let nextPhone = authUser.phone;
       let nextCanChangePhone = authUser.can_change_phone;
+      const canSetInitialPhone = !authUser.phone;
       if (typeof phone === 'string' && phone !== authUser.phone) {
-        if (authUser.role !== 'admin' && !authUser.can_change_phone) {
+        if (authUser.role !== 'admin' && !authUser.can_change_phone && !canSetInitialPhone) {
           res
             .status(403)
             .json({ error: 'Nömrəni dəyişdirmək üçün HiChat Admin-dən icazə almalısınız' });
           return;
         }
-        if (!phone || hasWhitespace(phone)) {
-          res.status(400).json({
-            error: 'Əlaqə nömrəsi boş ola bilməz və boşluq ehtiva edə bilməz',
-          });
-          return;
-        }
-        nextPhone = phone;
-        if (authUser.role !== 'admin') {
-          nextCanChangePhone = 0;
+        if (phone.length > 0) {
+          if (hasWhitespace(phone)) {
+            res.status(400).json({
+              error: 'Əlaqə nömrəsində boşluq (SPACE) ola bilməz',
+            });
+            return;
+          }
+          nextPhone = phone;
+          if (authUser.role !== 'admin') {
+            nextCanChangePhone = 0;
+          }
         }
       }
 
@@ -4430,8 +4598,20 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     requireAdmin,
     asyncRoute(async (req, res) => {
-      const { itemKey, permanentPriceAzn, promoPriceAzn, durationValue, durationUnit, clearPromo } =
-        req.body ?? {};
+      const {
+        itemKey,
+        permanentPriceAzn,
+        promoPriceAzn,
+        durationValue,
+        durationUnit,
+        clearPromo,
+        permanentNovaPrice,
+        promoNovaPrice,
+        novaDurationValue,
+        novaDurationUnit,
+        clearNovaPromo,
+        resetNovaAuto,
+      } = req.body ?? {};
       if (typeof itemKey !== 'string' || !itemKey) {
         res.status(400).json({ error: 'Məhsul açarı göstərilməyib' });
         return;
@@ -4494,11 +4674,49 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         nextPromoExpiresAt = now + Math.round(durVal * unitMs);
       }
 
+      let nextPermNova: number | null = resetNovaAuto
+        ? null
+        : typeof prev?.permanentNovaPrice === 'number'
+          ? prev.permanentNovaPrice
+          : null;
+      if (permanentNovaPrice !== undefined && permanentNovaPrice !== null && permanentNovaPrice !== '') {
+        const novaNum = Math.round(Number(permanentNovaPrice));
+        if (!Number.isFinite(novaNum) || novaNum < 1) {
+          res.status(400).json({ error: 'Daimi NOVA qiyməti minimum 1 olmalıdır' });
+          return;
+        }
+        nextPermNova = novaNum;
+      }
+
+      let nextPromoNova: number | null = clearNovaPromo ? null : prev?.promoNovaPrice ?? null;
+      let nextPromoNovaExpiresAt: number | null = clearNovaPromo
+        ? null
+        : prev?.promoNovaExpiresAt ?? null;
+
+      if (promoNovaPrice !== undefined && promoNovaPrice !== null && promoNovaPrice !== '') {
+        const pnNum = Math.round(Number(promoNovaPrice));
+        const durVal = Number(novaDurationValue ?? durationValue);
+        if (!Number.isFinite(pnNum) || pnNum < 1) {
+          res.status(400).json({ error: 'Müvəqqəti NOVA qiyməti minimum 1 olmalıdır' });
+          return;
+        }
+        if (!Number.isFinite(durVal) || durVal <= 0) {
+          res.status(400).json({ error: 'Müddət minimum 1 olmalıdır' });
+          return;
+        }
+        const unitMs = (novaDurationUnit ?? durationUnit) === 'day' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000;
+        nextPromoNova = pnNum;
+        nextPromoNovaExpiresAt = now + Math.round(durVal * unitMs);
+      }
+
       const nextRecord: PriceOverrideRecord = {
         itemKey,
         permanentPriceAzn: Number(permNum.toFixed(2)),
         promoPriceAzn: nextPromoPrice,
         promoExpiresAt: nextPromoExpiresAt,
+        permanentNovaPrice: nextPermNova,
+        promoNovaPrice: nextPromoNova,
+        promoNovaExpiresAt: nextPromoNovaExpiresAt,
         updatedAt: now,
       };
       const allOverrides = await store.setPriceOverride(itemKey, nextRecord);
@@ -4794,7 +5012,20 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       if (kind === 'plus' || kind === 'ultraplus') {
         const plan: PlusPlan = kind;
         const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan, priceOverrides);
-        const novaCost = getNovaCostForAzn(pricing.priceAzn);
+        const planItemKey =
+          plan === 'ultraplus'
+            ? pricing.isIntroPrice
+              ? 'plus:ultra_intro'
+              : 'plus:ultra_regular'
+            : pricing.isIntroPrice
+              ? 'plus:plus_intro'
+              : 'plus:plus_regular';
+        const novaCost = getEffectiveNovaPrice(
+          planItemKey,
+          pricing.priceAzn,
+          priceOverrides,
+          now,
+        ).novaPrice;
         const adj = await store.adjustUserNova(authUser.id, -novaCost, true);
         if (!adj.ok) {
           res.status(400).json({
@@ -4848,7 +5079,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           now,
         ).priceAzn;
-        const novaCost = getNovaCostForAzn(effectivePrice);
+        const novaCost = getEffectiveNovaPrice(
+          `theme:${themeId}`,
+          effectivePrice,
+          priceOverrides,
+          now,
+        ).novaPrice;
         const adj = await store.adjustUserNova(authUser.id, -novaCost, true);
         if (!adj.ok) {
           res.status(400).json({
@@ -4899,7 +5135,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           now,
         ).priceAzn;
-        const novaCost = getNovaCostForAzn(effectivePrice);
+        const novaCost = getEffectiveNovaPrice(
+          `border:${borderId}`,
+          effectivePrice,
+          priceOverrides,
+          now,
+        ).novaPrice;
         const adj = await store.adjustUserNova(authUser.id, -novaCost, true);
         if (!adj.ok) {
           res.status(400).json({

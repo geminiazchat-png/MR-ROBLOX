@@ -88,11 +88,14 @@ import {
   RoomReceipts,
   UserMe,
 } from '../types';
+import { signOutGoogle } from '../firebaseClient';
+import { LanguageSwitcher, useT } from '../i18n';
 import { AdminModal } from './AdminModal';
 import { Avatar } from './Avatar';
 import { ActiveCallSession, CallOverlay } from './CallOverlay';
 import { CameraModal } from './CameraModal';
 import { ChatMessageBubble } from './ChatMessageBubble';
+import { TEMP_PASSWORD_STORAGE_KEY } from './LoginScreen';
 import { ProfileModal } from './ProfileModal';
 import { RoScrollView } from './RoScrollView';
 import { SpotlightTour } from './SpotlightTour';
@@ -272,11 +275,11 @@ export function ChatWorkspace({
   const [toast, setToast] = useState<{ title: string; body: string } | null>(null);
 
   // Phone Push Notifications & PWA Install state
+  const t = useT();
   const [pushStatus, setPushStatus] = useState<PushCapabilityStatus>(() =>
     getPushCapabilityStatus(),
   );
   const [enablingPush, setEnablingPush] = useState(false);
-  const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
   const [showIosGuideModal, setShowIosGuideModal] = useState(false);
   const { canInstall, isInstalled, promptInstall } = usePWAInstall();
 
@@ -726,10 +729,83 @@ export function ChatWorkspace({
     }
   }, [loadBootstrap, showToast]);
 
-  // Keep user's active-on-site status & last seen timestamp fresh on activity, visibility, and exit
+  // Keep user's active-on-site status & last seen timestamp fresh and count NOVA active time only when scrolling/moving >= 20px
   useEffect(() => {
+    let movedSinceHeartbeat = false;
+    let lastMovementAt = 0;
+    let pointerAccum = 0;
+    let lastPointer: { x: number; y: number } | null = null;
+    const scrollPositions = new WeakMap<object, { top: number; left: number }>();
+
+    const recordMovement = () => {
+      movedSinceHeartbeat = true;
+      lastMovementAt = Date.now();
+    };
+
+    const onScroll = (ev: Event) => {
+      const target = ev.target;
+      let top = 0;
+      let left = 0;
+      let key: object;
+      if (target === document || target === window || target === document.documentElement) {
+        key = document;
+        top = window.scrollY || document.documentElement.scrollTop || 0;
+        left = window.scrollX || document.documentElement.scrollLeft || 0;
+      } else if (target && typeof target === 'object') {
+        key = target as object;
+        const el = target as HTMLElement;
+        top = el.scrollTop || 0;
+        left = el.scrollLeft || 0;
+      } else {
+        return;
+      }
+      const prev = scrollPositions.get(key);
+      if (!prev) {
+        scrollPositions.set(key, { top, left });
+        return;
+      }
+      if (Math.abs(top - prev.top) >= 20 || Math.abs(left - prev.left) >= 20) {
+        scrollPositions.set(key, { top, left });
+        recordMovement();
+      }
+    };
+
+    const advancePointer = (x: number, y: number) => {
+      if (!lastPointer) {
+        lastPointer = { x, y };
+        return;
+      }
+      const dist = Math.hypot(x - lastPointer.x, y - lastPointer.y);
+      lastPointer = { x, y };
+      pointerAccum += dist;
+      if (pointerAccum >= 20) {
+        pointerAccum = 0;
+        recordMovement();
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => advancePointer(e.clientX, e.clientY);
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches[0]) {
+        advancePointer(e.touches[0].clientX, e.touches[0].clientY);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) + Math.abs(e.deltaX) >= 20) {
+        recordMovement();
+      }
+    };
+    const onInteraction = () => recordMovement();
+
     const pingHeartbeat = (isForeground: boolean, useKeepalive = false) => {
-      const body = JSON.stringify({ foreground: isForeground });
+      const engaged =
+        isForeground &&
+        (movedSinceHeartbeat ||
+          (lastMovementAt > 0 && Date.now() - lastMovementAt < 25_000));
+      if (isForeground) {
+        movedSinceHeartbeat = false;
+      }
+      const body = JSON.stringify({ foreground: isForeground, engaged });
       if (useKeepalive) {
         fetch('/api/presence/heartbeat', {
           method: 'POST',
@@ -823,11 +899,23 @@ export function ChatWorkspace({
     };
     const onPageHide = () => setGoneOffline();
 
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('pointerdown', onInteraction, { passive: true });
+    window.addEventListener('keydown', onInteraction, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onPageHide);
     return () => {
       window.clearInterval(intervalId);
+      document.removeEventListener('scroll', onScroll, { capture: true });
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('pointerdown', onInteraction);
+      window.removeEventListener('keydown', onInteraction);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
@@ -3123,7 +3211,6 @@ export function ChatWorkspace({
     setPushStatus(res.status);
     setEnablingPush(false);
     if (res.ok) {
-      setPushBannerDismissed(true);
       showToast('Bildirişlər aktivdir', 'Yeni mesaj və zənglər telefonunuza göndəriləcək.');
     } else if (res.error) {
       showToast('Telefon bildirişi', res.error);
@@ -3134,6 +3221,8 @@ export function ChatWorkspace({
     cleanupDirectCall();
     leaveGroupVoice();
     sessionStorage.removeItem('rc_tab_alive');
+    sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
+    await signOutGoogle().catch(() => {});
     await unsubscribeCurrentDevicePush().catch(() => {});
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     onLoggedOut();
@@ -3250,7 +3339,7 @@ export function ChatWorkspace({
                 }`}
               >
                 <MessageSquare className="h-3.5 w-3.5" />
-                <span>Söhbət</span>
+                <span>{t.chatsTab}</span>
               </button>
               <button
                 type="button"
@@ -3262,7 +3351,7 @@ export function ChatWorkspace({
                 }`}
               >
                 <Clapperboard className="h-3.5 w-3.5" />
-                <span>HiScroll</span>
+                <span>{t.scrollTab}</span>
               </button>
             </div>
           </div>
@@ -3275,12 +3364,13 @@ export function ChatWorkspace({
               className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
             >
               {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
-              {me.themeMode === 'dark' ? 'Açıq rejim' : 'Qaranlıq rejim'}
+              {me.themeMode === 'dark' ? t.lightMode : t.darkMode}
             </button>
           </nav>
 
-          {/* Zone 3: Actions (NOVA + Profile + Notifications + Admin İDARƏ + Logout) */}
+          {/* Zone 3: Actions (Language + NOVA + Profile + Notifications + Admin İDARƏ + Logout) */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <LanguageSwitcher compact className="hidden sm:inline-block" />
             <button
               type="button"
               onClick={() => {
@@ -3302,18 +3392,18 @@ export function ChatWorkspace({
                 setProfileFocusNova(false);
                 setShowProfile(true);
               }}
-              aria-label="Profil"
-              title="Profil"
+              aria-label={t.profileBtn}
+              title={t.profileBtn}
               className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
             >
               <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-              <span className="hidden sm:inline mobile-compact-hide">Profil</span>
+              <span className="hidden sm:inline mobile-compact-hide">{t.profileBtn}</span>
             </button>
             <div className="relative">
               <button
                 type="button"
                 onClick={markNotifsRead}
-                aria-label="Bildirişlər"
+                aria-label={t.notificationsTitle}
                 className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <Bell className="h-4 w-4" />
@@ -3333,13 +3423,13 @@ export function ChatWorkspace({
                     className="fixed right-3 top-[calc(env(safe-area-inset-top)+3.25rem)] sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
                   >
                     <div className="mb-2 flex items-center justify-between px-1">
-                      <span className="text-xs font-bold">Bildirişlər</span>
+                      <span className="text-xs font-bold">{t.notificationsTitle}</span>
                       <button
                         type="button"
                         onClick={() => setShowNotifs(false)}
                         className="text-xs text-slate-400 hover:text-slate-700"
                       >
-                        Bağla
+                        {t.closeLabel}
                       </button>
                     </div>
                     <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
@@ -3432,17 +3522,17 @@ export function ChatWorkspace({
             <button
               type="button"
               onClick={handleLogout}
-              title="Çıxış"
-              aria-label="Çıxış"
+              title={t.logoutBtn}
+              aria-label={t.logoutBtn}
               className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline mobile-compact-hide">Çıxış</span>
+              <span className="hidden sm:inline mobile-compact-hide">{t.logoutBtn}</span>
             </button>
           </div>
         </div>
 
-        {/* Mobile Dedicated 2nd Row Switcher: Söhbət / RoScroll */}
+        {/* Mobile Dedicated 2nd Row Switcher: Söhbət / HiScroll */}
         <div className="grid sm:hidden grid-cols-2 gap-1.5 px-2.5 pb-2">
           <button
             type="button"
@@ -3454,7 +3544,7 @@ export function ChatWorkspace({
             }`}
           >
             <MessageSquare className="h-3.5 w-3.5" />
-            <span>Söhbət</span>
+            <span>{t.chatsTab}</span>
           </button>
           <button
             type="button"
@@ -3466,59 +3556,10 @@ export function ChatWorkspace({
             }`}
           >
             <Clapperboard className="h-3.5 w-3.5" />
-            <span>HiScroll</span>
+            <span>{t.scrollTab}</span>
           </button>
         </div>
       </header>
-
-      {/* Compact Phone Push / Install Prompt Banner */}
-      {(pushStatus === 'default' || pushStatus === 'ios-needs-install') &&
-        !pushBannerDismissed &&
-        !callState &&
-        !joinedVoiceGroupId && (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200 bg-blue-50/90 px-3 py-1.5 text-xs dark:border-blue-900/50 dark:bg-blue-950/35 sm:px-6">
-            <div className="flex min-w-0 items-center gap-2 text-blue-900 dark:text-blue-200">
-              <BellRing className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-              <span className="truncate text-[11px] sm:text-xs font-medium">
-                {pushStatus === 'ios-needs-install'
-                  ? 'iPhone-da bildiriş almaq üçün Ana Ekrana əlavə edin'
-                  : 'Yeni mesaj və zənglər telefonunuza bildiriş kimi gəlsin'}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {canInstall && !isInstalled && (
-                <button
-                  type="button"
-                  onClick={() => promptInstall()}
-                  className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-300"
-                >
-                  <Download className="h-3 w-3" />
-                  Yüklə
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={enablingPush}
-                onClick={handleEnablePushFromWorkspace}
-                className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {pushStatus === 'ios-needs-install'
-                  ? 'Necə?'
-                  : enablingPush
-                    ? 'Gözləyin...'
-                    : 'Aktiv et'}
-              </button>
-              <button
-                type="button"
-                aria-label="Bağla"
-                onClick={() => setPushBannerDismissed(true)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
 
       {/* Global MV_TOFİQ Broadcast Announcement (Duyuru) Banner */}
       <AnimatePresence>

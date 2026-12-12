@@ -491,9 +491,20 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     },
 
     async getUsersByPhone(phone) {
-      const { data, error } = await supabase.from('users').select('*').eq('phone', phone);
-      const rows = assertOk({ data, error }) || [];
-      return rows.map(normalizeUserRow);
+      const clean = phone.trim();
+      if (!clean) return [];
+      const { data, error } = await supabase.from('users').select('*').eq('phone', clean);
+      const exact = (assertOk({ data, error }) || []).map(normalizeUserRow);
+      if (exact.length > 0) return exact;
+      const digitsOnly = clean.replace(/\D/g, '');
+      if (!digitsOnly) return [];
+      const { data: allData, error: allErr } = await supabase.from('users').select('*');
+      const all = (assertOk({ data: allData, error: allErr }) || []).map(normalizeUserRow);
+      return all.filter((u) => {
+        if (!u.phone) return false;
+        const uDigits = u.phone.replace(/\D/g, '');
+        return Boolean(uDigits && uDigits === digitsOnly);
+      });
     },
 
     async isUsernameTaken(username, excludeUserId) {

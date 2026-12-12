@@ -245,6 +245,9 @@ export interface PriceOverrideRecord {
   permanentPriceAzn: number;
   promoPriceAzn?: number | null;
   promoExpiresAt?: number | null;
+  permanentNovaPrice?: number | null;
+  promoNovaPrice?: number | null;
+  promoNovaExpiresAt?: number | null;
   updatedAt: number;
 }
 
@@ -285,6 +288,57 @@ export function getEffectivePrice(
     regularPriceAzn,
     isPromoActive: promoActive,
     promoExpiresAt: promoActive ? Number(rec.promoExpiresAt) : null,
+  };
+}
+
+export function getEffectiveNovaPrice(
+  itemKey: string,
+  effectivePriceAzn: number,
+  overrides?: Record<string, PriceOverrideRecord>,
+  now = Date.now(),
+): {
+  novaPrice: number;
+  regularNovaPrice: number;
+  permanentNovaPrice: number | null;
+  promoNovaPrice: number | null;
+  promoNovaExpiresAt: number | null;
+  isNovaPromoActive: boolean;
+  defaultNovaPrice: number;
+} {
+  const defaultNovaPrice = getNovaCostForAzn(effectivePriceAzn);
+  const rec = overrides?.[itemKey];
+  if (!rec) {
+    return {
+      novaPrice: defaultNovaPrice,
+      regularNovaPrice: defaultNovaPrice,
+      permanentNovaPrice: null,
+      promoNovaPrice: null,
+      promoNovaExpiresAt: null,
+      isNovaPromoActive: false,
+      defaultNovaPrice,
+    };
+  }
+  const hasPermNova =
+    typeof rec.permanentNovaPrice === 'number' &&
+    Number.isFinite(rec.permanentNovaPrice) &&
+    rec.permanentNovaPrice >= 1;
+  const permanentNovaPrice = hasPermNova ? Math.round(Number(rec.permanentNovaPrice)) : null;
+  const regularNovaPrice = permanentNovaPrice ?? defaultNovaPrice;
+  const promoActive =
+    typeof rec.promoNovaPrice === 'number' &&
+    Number.isFinite(rec.promoNovaPrice) &&
+    rec.promoNovaPrice >= 1 &&
+    typeof rec.promoNovaExpiresAt === 'number' &&
+    rec.promoNovaExpiresAt > now;
+  const promoNovaPrice = promoActive ? Math.round(Number(rec.promoNovaPrice)) : null;
+  return {
+    novaPrice: promoNovaPrice ?? regularNovaPrice,
+    regularNovaPrice,
+    permanentNovaPrice,
+    promoNovaPrice,
+    promoNovaExpiresAt: promoActive ? Number(rec.promoNovaExpiresAt) : null,
+    isNovaPromoActive: promoActive,
+    defaultNovaPrice,
   };
 }
 
@@ -558,7 +612,7 @@ export function getNovaCashbackForAzn(priceAzn: number): number {
 }
 
 export function getNovaCostForAzn(priceAzn: number): number {
-  return getRoundedAznPrice(priceAzn) * 10;
+  return getRoundedAznPrice(priceAzn) * 15;
 }
 
 export type PlusPlan = 'plus' | 'ultraplus';

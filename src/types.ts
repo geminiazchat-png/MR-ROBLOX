@@ -379,6 +379,39 @@ export const BORDER_CATALOG: AvatarBorderCatalogItem[] = [
   },
 ];
 
+export interface PhoneCountryOption {
+  code: string;
+  dialCode: string;
+  flag: string;
+}
+
+export const PHONE_COUNTRIES: PhoneCountryOption[] = [
+  { code: 'AZ', dialCode: '+994', flag: '🇦🇿' },
+  { code: 'TR', dialCode: '+90', flag: '🇹🇷' },
+  { code: 'US', dialCode: '+1', flag: '🇺🇸' },
+  { code: 'GB', dialCode: '+44', flag: '🇬🇧' },
+  { code: 'DE', dialCode: '+49', flag: '🇩🇪' },
+  { code: 'RU', dialCode: '+7', flag: '🇷🇺' },
+  { code: 'FR', dialCode: '+33', flag: '🇫🇷' },
+  { code: 'CN', dialCode: '+86', flag: '🇨🇳' },
+  { code: 'JP', dialCode: '+81', flag: '🇯🇵' },
+  { code: 'AE', dialCode: '+971', flag: '🇦🇪' },
+];
+
+export type SiteLanguage = 'az' | 'tr' | 'en' | 'de' | 'ru' | 'fr' | 'zh' | 'ja' | 'ar';
+
+export const SITE_LANGUAGES: Array<{ code: SiteLanguage; label: string; flag: string }> = [
+  { code: 'az', label: 'Azərbaycan', flag: '🇦🇿' },
+  { code: 'tr', label: 'Türkçe', flag: '🇹🇷' },
+  { code: 'en', label: 'English', flag: '🇺🇸' },
+  { code: 'de', label: 'Deutsch', flag: '🇩🇪' },
+  { code: 'ru', label: 'Русский', flag: '🇷🇺' },
+  { code: 'fr', label: 'Français', flag: '🇫🇷' },
+  { code: 'zh', label: '中文', flag: '🇨🇳' },
+  { code: 'ja', label: '日本語', flag: '🇯🇵' },
+  { code: 'ar', label: 'العربية', flag: '🇦🇪' },
+];
+
 export interface PricingItemInfo {
   itemKey: string;
   label: string;
@@ -390,6 +423,13 @@ export interface PricingItemInfo {
   promoPriceAzn: number | null;
   promoExpiresAt: number | null;
   isPromoActive: boolean;
+  defaultNovaPrice: number;
+  permanentNovaPrice: number | null;
+  regularNovaPrice: number;
+  novaPrice: number;
+  promoNovaPrice: number | null;
+  promoNovaExpiresAt: number | null;
+  isNovaPromoActive: boolean;
 }
 
 export type PricingMap = Record<string, PricingItemInfo>;
@@ -421,7 +461,7 @@ export function getNovaCashbackForAzn(priceAzn: number): number {
 }
 
 export function getNovaCostForAzn(priceAzn: number): number {
-  return getRoundedAznPrice(priceAzn) * 10;
+  return getRoundedAznPrice(priceAzn) * 15;
 }
 
 export type PlusPlan = 'plus' | 'ultraplus';

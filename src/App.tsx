@@ -15,7 +15,7 @@ import { UserMe } from './types';
 export default function App() {
   const [me, setMe] = useState<UserMe | null>(null);
   const [booting, setBooting] = useState(true);
-  const [deviceModalOpen, setDeviceModalOpen] = useState(() => !hasCompletedDeviceOnboarding());
+  const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [deviceModalStep, setDeviceModalStep] = useState<1 | 3>(1);
 
   const handleLoggedOut = useCallback(() => {

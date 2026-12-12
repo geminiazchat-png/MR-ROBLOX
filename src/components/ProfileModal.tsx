@@ -9,6 +9,7 @@ import {
   CreditCard,
   Crown,
   Download,
+  Globe,
   Image as ImageIcon,
   Laptop,
   Lock,
@@ -26,6 +27,8 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
+import { pickGmailWithGoogle } from '../firebaseClient';
+import { LanguageSwitcher, useT } from '../i18n';
 import {
   DEVICE_META,
   openDeviceOnboardingModal,
@@ -61,8 +64,10 @@ import {
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
+import { TEMP_PASSWORD_STORAGE_KEY } from './LoginScreen';
 import { MessageThemeFrame } from './MessageThemeFrame';
 import { NoSpaceInput } from './NoSpaceInput';
+import { PhoneCountryInput } from './PhoneCountryInput';
 import {
   NovaIcon,
   PlusBadge,
@@ -105,9 +110,18 @@ export function ProfileModal({
   onPushStatusChanged,
   isTourActive = false,
 }: ProfileModalProps) {
+  const t = useT();
   const [username, setUsername] = useState(me.username);
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState(me.email || '');
+  const [pickingGoogleEmail, setPickingGoogleEmail] = useState(false);
+  const [tempPassword, setTempPassword] = useState(() => {
+    try {
+      return sessionStorage.getItem(TEMP_PASSWORD_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [phone, setPhone] = useState(me.phone);
   const [bio, setBio] = useState(me.bio || '');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(me.avatarUrl);
@@ -192,8 +206,8 @@ export function ProfileModal({
   }, [me.activeAvatarBorder]);
 
   useEffect(() => {
-    const ready =
-      password.length >= 4 && !/\s/.test(password) && isValidComEmail(email);
+    const emailOk = email.length === 0 || isValidComEmail(email);
+    const ready = password.length >= 4 && !/\s/.test(password) && !/\s/.test(email) && emailOk;
     onTourFieldsReadyChange?.(ready);
   }, [password, email, onTourFieldsReadyChange]);
 
@@ -244,18 +258,27 @@ export function ProfileModal({
   function getLivePrice(itemKey: string, fallbackPrice: number) {
     const entry = pricingMap[itemKey];
     if (!entry) {
+      const fallbackNova = getNovaCostForAzn(fallbackPrice);
       return {
         priceAzn: fallbackPrice,
         regularPriceAzn: fallbackPrice,
         isPromoActive: false,
         promoExpiresAt: null as number | null,
+        novaPrice: fallbackNova,
+        regularNovaPrice: fallbackNova,
+        isNovaPromoActive: false,
       };
     }
+    const fallbackNova = getNovaCostForAzn(entry.priceAzn);
     return {
       priceAzn: entry.priceAzn,
       regularPriceAzn: entry.regularPriceAzn ?? entry.permanentPriceAzn ?? fallbackPrice,
       isPromoActive: Boolean(entry.isPromoActive),
       promoExpiresAt: entry.promoExpiresAt ?? null,
+      novaPrice: typeof entry.novaPrice === 'number' ? entry.novaPrice : fallbackNova,
+      regularNovaPrice:
+        typeof entry.regularNovaPrice === 'number' ? entry.regularNovaPrice : fallbackNova,
+      isNovaPromoActive: Boolean(entry.isNovaPromoActive),
     };
   }
 
@@ -274,7 +297,7 @@ export function ProfileModal({
     }
   }
 
-  const phoneEditable = me.role === 'admin' || me.canChangePhone;
+  const phoneEditable = me.role === 'admin' || me.canChangePhone || !me.phone;
 
   async function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -291,6 +314,19 @@ export function ProfileModal({
     }
   }
 
+  async function handlePickGoogleForProfile() {
+    setError('');
+    setPickingGoogleEmail(true);
+    try {
+      const picked = await pickGmailWithGoogle();
+      setEmail(picked.email);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Google hesabı seçilə bilmədi');
+    } finally {
+      setPickingGoogleEmail(false);
+    }
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setError('');
@@ -301,17 +337,13 @@ export function ProfileModal({
       return;
     }
     if (email.length > 0 && !isValidComEmail(email)) {
-      setError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com).');
+      setError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir.');
       return;
     }
 
     if (isTourActive && !me.firstLoginCompleted) {
       if (password.length < 4 || /\s/.test(password)) {
         setError('İlk girişdə yeni şifrənizi daxil etməlisiniz (minimum 4 simvol, boşluqsuz).');
-        return;
-      }
-      if (!isValidComEmail(email)) {
-        setError('İlk girişdə sonu .com ilə bitən Gmail ünvanı əlavə etmək məcburidir.');
         return;
       }
     }
@@ -335,7 +367,9 @@ export function ProfileModal({
           payload.firstLoginCompleted = true;
         }
       }
-      if (phoneEditable) payload.phone = phone;
+      if (phoneEditable && phone.length > 0) {
+        payload.phone = phone;
+      }
 
       const res = await apiFetch<{ user: UserMe }>('/api/profile/update', {
         method: 'POST',
@@ -343,6 +377,14 @@ export function ProfileModal({
       });
       onUpdated(res.user);
       setPassword('');
+      if (res.user.firstLoginCompleted) {
+        try {
+          sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        setTempPassword('');
+      }
       onTourFieldsReadyChange?.(false);
       setSuccess('Profil məlumatlarınız yadda saxlanıldı!');
       if (isTourActive && res.user.firstLoginCompleted) {
@@ -620,20 +662,23 @@ export function ProfileModal({
         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
         className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131A26]"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800 gap-2">
           <div>
-            <h2 className="font-display text-lg font-bold">Profil və Ayarlar</h2>
+            <h2 className="font-display text-lg font-bold">{t.profileTitle}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Profil şəkli, görünüş rejimi və kilidli mesaj temaları
+              {t.profileSub}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <LanguageSwitcher compact />
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleSave} className="mt-5 space-y-5">
@@ -687,77 +732,201 @@ export function ProfileModal({
             </div>
           </div>
 
-          {/* Light / Dark Mode Switch */}
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-              Görünüş rejimi
-            </label>
-            <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
-              <button
-                type="button"
-                onClick={() => setThemeMode('light')}
-                className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition-all ${
-                  themeMode === 'light'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                }`}
-              >
-                <Sun className="h-4 w-4 text-amber-500" />
-                Açıq rejim (Light)
-              </button>
-              <button
-                type="button"
-                onClick={() => setThemeMode('dark')}
-                className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold transition-all ${
-                  themeMode === 'dark'
-                    ? 'bg-slate-800 text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                }`}
-              >
-                <Moon className="h-4 w-4 text-blue-400" />
-                Qaranlıq rejim (Dark)
-              </button>
+          {/* Language & Light/Dark Switch */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Görünüş rejimi
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setThemeMode('light')}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all ${
+                    themeMode === 'light'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5 text-amber-500" />
+                  {t.lightMode}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeMode('dark')}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-all ${
+                    themeMode === 'dark'
+                      ? 'bg-slate-800 text-white shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <Moon className="h-3.5 w-3.5 text-blue-400" />
+                  {t.darkMode}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <Globe className="h-3.5 w-3.5 text-blue-500" />
+                {t.languageLabel}
+              </label>
+              <LanguageSwitcher className="w-full py-2.5" />
             </div>
           </div>
+
+          {tempPassword && !me.firstLoginCompleted && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs dark:border-amber-600/40 dark:bg-amber-950/30">
+              <div className="font-bold text-amber-800 dark:text-amber-300">
+                {t.tempPasswordTitle}: <span className="font-mono-num select-all">{tempPassword}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-amber-700/90 dark:text-amber-200/80">
+                Təhlükəsizlik üçün aşağıda yeni şifrə təyin edin. Telefon və Gmail istəyə bağlıdır.
+              </div>
+            </div>
+          )}
 
           {/* Account Credentials */}
           <div className="space-y-4">
             <NoSpaceInput
               id="prof-username"
-              label="İstifadəçi adı"
+              label={t.usernameLabel}
               value={username}
               onChange={setUsername}
+              placeholder="xxxxxxxx"
               icon={<User className="h-4 w-4" />}
             />
-            <div data-tour="profile-password" className="grid gap-4 rounded-xl sm:grid-cols-2">
-              <NoSpaceInput
-                id="prof-password"
-                label={
-                  isTourActive && !me.firstLoginCompleted
-                    ? 'Yeni şifrə *'
-                    : 'Yeni şifrə (dəyişmək üçün)'
-                }
-                type="password"
-                value={password}
-                onChange={setPassword}
-                placeholder="Yeni şifrə yazın"
-                helperText="Minimum 4 simvol, boşluqsuz."
-                icon={<Lock className="h-4 w-4" />}
-              />
-              <NoSpaceInput
-                id="prof-email"
-                label={
-                  isTourActive && !me.firstLoginCompleted
-                    ? 'Gmail ünvanı *'
-                    : 'Gmail ünvanı'
-                }
-                type="email"
-                value={email}
-                onChange={setEmail}
-                placeholder="adiniz@gmail.com"
-                helperText="Boşluqsuz və sonu mütləq .com ilə bitməlidir."
-                icon={<Mail className="h-4 w-4" />}
-              />
+
+            <div
+              data-tour="profile-onboarding-fields"
+              className="space-y-4 rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3.5 dark:border-slate-800 dark:bg-slate-900/35"
+            >
+              <div data-tour="profile-password" className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="prof-password"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    {isTourActive && !me.firstLoginCompleted
+                      ? 'Yeni şifrə *'
+                      : 'Yeni şifrə (dəyişmək üçün)'}
+                  </label>
+                  {isTourActive && !me.firstLoginCompleted && (
+                    <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300">
+                      {t.requiredTag}
+                    </span>
+                  )}
+                </div>
+                <NoSpaceInput
+                  id="prof-password"
+                  type="password"
+                  value={password}
+                  onChange={setPassword}
+                  placeholder="xxxxxxxx"
+                  helperText="Minimum 4 simvol, boşluqsuz."
+                  icon={<Lock className="h-4 w-4" />}
+                />
+              </div>
+
+              {/* Phone Field (Optional during onboarding, editable with permission otherwise) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    {t.phoneLabel}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {isTourActive && !me.firstLoginCompleted && (
+                      <>
+                        <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {t.optionalTag}
+                        </span>
+                        {phone && (
+                          <button
+                            type="button"
+                            onClick={() => setPhone('')}
+                            className="text-[10px] font-bold text-blue-600 hover:underline dark:text-blue-400"
+                          >
+                            {t.skipLabel}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <PhoneCountryInput
+                  id="prof-phone"
+                  value={phone}
+                  onChange={setPhone}
+                  disabled={!phoneEditable}
+                  placeholder="xxxxxxxx"
+                />
+                {me.role !== 'admin' && me.canChangePhone && me.phone && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+                    1 dəfəlik icazə aktivdir. Nömrəni dəyişdirib yadda saxladıqdan sonra növbəti dəyişiklik üçün yenidən icazə almalısınız.
+                  </div>
+                )}
+                {!phoneEditable && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
+                    <span className="text-xs text-slate-600 dark:text-slate-400">
+                      Bunun üçün <strong className="text-slate-900 dark:text-white">HiChat Admin</strong>-dən icazə almalısınız
+                    </span>
+                    <button
+                      type="button"
+                      disabled={reqLoading || pendingPhoneRequest}
+                      onClick={handleRequestPhone}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {pendingPhoneRequest ? 'İstək göndərilib' : reqLoading ? 'Göndərilir...' : 'İcazə istə'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Gmail Field (Optional during onboarding, with Google picker) */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="prof-email"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    {t.gmailLabel}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {isTourActive && !me.firstLoginCompleted && (
+                      <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {t.optionalTag}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={pickingGoogleEmail}
+                      onClick={handlePickGoogleForProfile}
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {pickingGoogleEmail ? t.pickingGoogleBtn : t.pickGoogleBtn}
+                    </button>
+                    {email && (
+                      <button
+                        type="button"
+                        onClick={() => setEmail('')}
+                        className="text-[10px] font-bold text-slate-400 hover:text-red-500"
+                      >
+                        {t.skipLabel}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <NoSpaceInput
+                  id="prof-email"
+                  type="email"
+                  value={email}
+                  onChange={setEmail}
+                  placeholder="xxxxxxxx"
+                  helperText="Əlavə etsəniz boşluqsuz və sonu .com ilə bitməlidir."
+                  icon={<Mail className="h-4 w-4" />}
+                />
+              </div>
             </div>
           </div>
 
@@ -780,43 +949,9 @@ export function ProfileModal({
               maxLength={220}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
-              placeholder="Özünüz haqqında qısa məlumat yazın..."
+              placeholder="xxxxxxxx"
               className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-white"
             />
-          </div>
-
-          {/* Phone Field with MR ROBLOX CHAT permission lock */}
-          <div className="space-y-2">
-            <NoSpaceInput
-              id="prof-phone"
-              label="Əlaqə nömrəsi"
-              type="tel"
-              value={phone}
-              onChange={setPhone}
-              disabled={!phoneEditable}
-              icon={<Phone className="h-4 w-4" />}
-            />
-            {me.role !== 'admin' && me.canChangePhone && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
-                1 dəfəlik icazə aktivdir. Nömrəni dəyişdirib yadda saxladıqdan sonra növbəti dəyişiklik üçün yenidən icazə almalısınız.
-              </div>
-            )}
-            {!phoneEditable && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
-                <span className="text-xs text-slate-600 dark:text-slate-400">
-                  Bunun üçün <strong className="text-slate-900 dark:text-white">HiChat Admin</strong>-dən icazə almalısınız
-                </span>
-                <button
-                  type="button"
-                  disabled={reqLoading || pendingPhoneRequest}
-                  onClick={handleRequestPhone}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  {pendingPhoneRequest ? 'İstək göndərilib' : reqLoading ? 'Göndərilir...' : 'İcazə istə'}
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Phone Push Notifications & PWA Install */}
@@ -1065,8 +1200,8 @@ export function ProfileModal({
 
                   <div className="mt-2.5 rounded-xl border border-amber-400/25 bg-white/65 px-3 py-2 text-[11px] text-slate-600 dark:bg-slate-900/65 dark:text-slate-300">
                     Manatla alınan məhsullarda yuvarlaq qiymətin <strong>5 qatı</strong> qədər NOVA
-                    qazanırsınız, <strong>10 qatı</strong> NOVA ilə isə istənilən məhsulu dərhal ala
-                    bilərsiniz.
+                    qazanırsınız, <strong>15 qatı</strong> NOVA (və ya xüsusi qiymət) ilə isə istənilən
+                    məhsulu dərhal ala bilərsiniz. {t.novaActiveHint}.
                   </div>
                 </div>
               </div>
@@ -1089,7 +1224,7 @@ export function ProfileModal({
             );
             const plusNextPrice = plusLive.priceAzn;
             const plusCashback = getNovaCashbackForAzn(plusNextPrice);
-            const plusNovaCost = getNovaCostForAzn(plusNextPrice);
+            const plusNovaCost = plusLive.novaPrice;
 
             const ultraIsIntro =
               plusStatus?.ultraIsIntroPrice ?? me.plusInfo?.ultraIsIntroPrice ?? true;
@@ -1105,7 +1240,7 @@ export function ProfileModal({
             );
             const ultraNextPrice = ultraLive.priceAzn;
             const ultraCashback = getNovaCashbackForAzn(ultraNextPrice);
-            const ultraNovaCost = getNovaCostForAzn(ultraNextPrice);
+            const ultraNovaCost = ultraLive.novaPrice;
 
             const selectedPrice =
               checkoutPlan === 'ultraplus' ? ultraNextPrice : plusNextPrice;
@@ -1461,7 +1596,7 @@ export function ProfileModal({
                             onChange={(e) =>
                               setSenderLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
                             }
-                            placeholder="Yalnız 4 rəqəm (məs: 1234)"
+                            placeholder="xxxx"
                             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                           />
                         </div>
@@ -1636,7 +1771,7 @@ export function ProfileModal({
                 const selected = activeMsgTheme === gTheme.id;
                 const live = getLivePrice(`theme:${gTheme.id}`, gTheme.priceAzn);
                 const cashbackNova = getNovaCashbackForAzn(live.priceAzn);
-                const costNova = getNovaCostForAzn(live.priceAzn);
+                const costNova = live.novaPrice;
                 const myNovaBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
                 const themeBusy = novaBusyKey === `theme:${gTheme.id}`;
                 return (
@@ -1888,7 +2023,7 @@ export function ProfileModal({
                           onChange={(e) =>
                             setThemeLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
                           }
-                          placeholder="Yalnız 4 rəqəm (məs: 1234)"
+                          placeholder="xxxx"
                           className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                       </div>
@@ -1955,7 +2090,7 @@ export function ProfileModal({
                 const selected = activeAvatarBorder === bItem.id;
                 const live = getLivePrice(`border:${bItem.id}`, bItem.priceAzn);
                 const cashbackNova = getNovaCashbackForAzn(live.priceAzn);
-                const costNova = getNovaCostForAzn(live.priceAzn);
+                const costNova = live.novaPrice;
                 const myNovaBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
                 const borderBusy = novaBusyKey === `border:${bItem.id}`;
                 return (
@@ -2221,7 +2356,7 @@ export function ProfileModal({
                           onChange={(e) =>
                             setBorderLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
                           }
-                          placeholder="Yalnız 4 rəqəm (məs: 1234)"
+                          placeholder="xxxx"
                           className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                       </div>

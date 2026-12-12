@@ -164,11 +164,16 @@ export function AdminModal({
   const [announcementSending, setAnnouncementSending] = useState(false);
 
   // Dynamic Pricing Editor State
+  const [customNovaInputs, setCustomNovaInputs] = useState<Record<string, string>>({});
   const [editingPriceKey, setEditingPriceKey] = useState<string | null>(null);
   const [pricePermanentInput, setPricePermanentInput] = useState('');
   const [pricePromoInput, setPricePromoInput] = useState('');
   const [priceDurationValue, setPriceDurationValue] = useState('24');
   const [priceDurationUnit, setPriceDurationUnit] = useState<'hour' | 'day'>('hour');
+  const [pricePermanentNovaInput, setPricePermanentNovaInput] = useState('');
+  const [pricePromoNovaInput, setPricePromoNovaInput] = useState('');
+  const [priceNovaDurationValue, setPriceNovaDurationValue] = useState('24');
+  const [priceNovaDurationUnit, setPriceNovaDurationUnit] = useState<'hour' | 'day'>('hour');
   const [priceSaving, setPriceSaving] = useState(false);
 
   async function loadOverview(silent = false) {
@@ -758,6 +763,14 @@ export function AdminModal({
     );
     setPriceDurationValue('24');
     setPriceDurationUnit('hour');
+    setPricePermanentNovaInput(String(item.regularNovaPrice));
+    setPricePromoNovaInput(
+      item.isNovaPromoActive
+        ? String(item.novaPrice)
+        : String(Math.max(1, Math.round(item.regularNovaPrice * 0.7))),
+    );
+    setPriceNovaDurationValue('24');
+    setPriceNovaDurationUnit('hour');
   }
 
   async function handleSavePermanentPrice(e: React.FormEvent) {
@@ -778,7 +791,12 @@ export function AdminModal({
           permanentPriceAzn: val,
         }),
       });
-      if (res.pricing) setPricingMap(res.pricing);
+      if (res.pricing) {
+        setPricingMap(res.pricing);
+        if (res.pricing[editingPriceKey]) {
+          setPricePermanentNovaInput(String(res.pricing[editingPriceKey].regularNovaPrice));
+        }
+      }
       await loadOverview(true);
       onDataChanged();
       flashStatus('Daimi qiymət yeniləndi!');
@@ -841,6 +859,125 @@ export function AdminModal({
       flashStatus('Kampaniya dayandırıldı və adi qiymətə qayıdıldı.');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Kampaniya dayandırılmadı');
+    } finally {
+      setPriceSaving(false);
+    }
+  }
+
+  async function handleSavePermanentNovaPrice(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingPriceKey) return;
+    const val = Math.round(Number(pricePermanentNovaInput));
+    if (!Number.isFinite(val) || val <= 0) {
+      setErrorMsg('Düzgün daimi NOVA qiyməti daxil edin.');
+      return;
+    }
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey: editingPriceKey,
+          permanentNovaPrice: val,
+        }),
+      });
+      if (res.pricing) {
+        setPricingMap(res.pricing);
+        if (res.pricing[editingPriceKey]) {
+          setPricePermanentNovaInput(String(res.pricing[editingPriceKey].regularNovaPrice));
+        }
+      }
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('Daimi NOVA qiyməti yeniləndi!');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'NOVA qiyməti yenilənmədi');
+    } finally {
+      setPriceSaving(false);
+    }
+  }
+
+  async function handleResetNovaAuto() {
+    if (!editingPriceKey) return;
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey: editingPriceKey,
+          resetNovaAuto: true,
+        }),
+      });
+      if (res.pricing) {
+        setPricingMap(res.pricing);
+        if (res.pricing[editingPriceKey]) {
+          setPricePermanentNovaInput(String(res.pricing[editingPriceKey].regularNovaPrice));
+        }
+      }
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('NOVA qiyməti avtomatik 15x qaydasına qaytarıldı.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'NOVA qiyməti sıfırlanmadı');
+    } finally {
+      setPriceSaving(false);
+    }
+  }
+
+  async function handleSavePromoNovaPrice() {
+    if (!editingPriceKey) return;
+    const val = Math.round(Number(pricePromoNovaInput));
+    const dur = Math.floor(Number(priceNovaDurationValue));
+    if (!Number.isFinite(val) || val <= 0) {
+      setErrorMsg('Düzgün NOVA kampaniya qiyməti daxil edin.');
+      return;
+    }
+    if (!Number.isFinite(dur) || dur <= 0) {
+      setErrorMsg('Müddət minimum 1 olmalıdır.');
+      return;
+    }
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey: editingPriceKey,
+          promoNovaPrice: val,
+          novaDurationValue: dur,
+          novaDurationUnit: priceNovaDurationUnit,
+        }),
+      });
+      if (res.pricing) setPricingMap(res.pricing);
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('Müvəqqəti NOVA kampaniyası aktiv edildi!');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'NOVA kampaniyası başladılmadı');
+    } finally {
+      setPriceSaving(false);
+    }
+  }
+
+  async function handleClearPromoNovaPrice(itemKey: string) {
+    setPriceSaving(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; pricing: PricingMap }>('/api/admin/pricing', {
+        method: 'POST',
+        body: JSON.stringify({
+          itemKey,
+          clearNovaPromo: true,
+        }),
+      });
+      if (res.pricing) setPricingMap(res.pricing);
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus('NOVA kampaniyası dayandırıldı.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'NOVA kampaniyası dayandırılmadı');
     } finally {
       setPriceSaving(false);
     }
@@ -1393,6 +1530,41 @@ export function AdminModal({
                                         -10
                                       </button>
                                     )}
+                                    <form
+                                      onSubmit={(e) => {
+                                        e.preventDefault();
+                                        const raw = (customNovaInputs[u.id] || '').trim();
+                                        const val = Math.trunc(Number(raw));
+                                        if (!raw || !Number.isFinite(val) || val === 0) {
+                                          setErrorMsg('Düzgün NOVA miqdarı yazın (məsələn: 25 və ya -15).');
+                                          return;
+                                        }
+                                        adjustUserNova(u, val).then(() => {
+                                          setCustomNovaInputs((prev) => ({ ...prev, [u.id]: '' }));
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1"
+                                    >
+                                      <input
+                                        type="number"
+                                        step="1"
+                                        value={customNovaInputs[u.id] ?? ''}
+                                        onChange={(e) =>
+                                          setCustomNovaInputs((prev) => ({
+                                            ...prev,
+                                            [u.id]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="Say"
+                                        className="w-14 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-num text-[10px] outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-900"
+                                      />
+                                      <button
+                                        type="submit"
+                                        className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                                      >
+                                        NOVA Ver
+                                      </button>
+                                    </form>
                                   </div>
                                 </div>
                               </td>
@@ -1729,7 +1901,7 @@ export function AdminModal({
                     label="İstifadəçi adı"
                     value={newUsername}
                     onChange={setNewUsername}
-                    placeholder="Məsələn: ƏLİ_PRO"
+                    placeholder="xxxxxxxx"
                   />
                   <NoSpaceInput
                     label="Şifrə"
@@ -1927,7 +2099,7 @@ export function AdminModal({
                         type="text"
                         value={groupName}
                         onChange={(e) => setGroupName(e.target.value)}
-                        placeholder="Məsələn: Blox Fruits Komandası"
+                        placeholder="xxxxxxxx"
                         className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
                       />
                     </div>
@@ -2118,7 +2290,7 @@ export function AdminModal({
                         maxLength={80}
                         value={announcementTitle}
                         onChange={(e) => setAnnouncementTitle(e.target.value)}
-                        placeholder="Məsələn: Vacib Yenilik!"
+                        placeholder="xxxxxxxx"
                         className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       />
                     </div>
@@ -2499,7 +2671,7 @@ export function AdminModal({
                       Dinamik Qiymət və Kampaniya İdarəetməsi
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Plus, UltraPlus, Mesaj Temaları və Profil Kənarlıqlarının qiymətini daimi və ya müvəqqəti (saat/gün) endirimlə dəyişin.
+                      Plus, UltraPlus, Mesaj Temaları və Profil Kənarlıqlarının həm AZN, həm də NOVA qiymətini daimi və ya müvəqqəti (saat/gün) endirimlə dəyişin.
                     </p>
                   </div>
 
@@ -2544,7 +2716,7 @@ export function AdminModal({
 
                         <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900 space-y-2.5">
                           <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                            Müvəqqəti kampaniya (Endirim)
+                            Müvəqqəti AZN kampaniyası (Endirim)
                           </div>
                           <div className="grid grid-cols-3 gap-2">
                             <input
@@ -2582,6 +2754,89 @@ export function AdminModal({
                             className="w-full rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
                           >
                             Kampaniyanı başlat
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <form
+                          onSubmit={handleSavePermanentNovaPrice}
+                          className="rounded-xl border border-amber-300/60 bg-white p-3.5 dark:border-amber-600/40 dark:bg-slate-900 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 dark:text-amber-300">
+                              <NovaIcon sizeClass="h-3.5 w-3.5" />
+                              Daimi NOVA qiyməti
+                            </span>
+                            {pricingMap[editingPriceKey].permanentNovaPrice !== null && (
+                              <button
+                                type="button"
+                                disabled={priceSaving}
+                                onClick={handleResetNovaAuto}
+                                className="rounded-lg border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                              >
+                                Avto (15x)
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="number"
+                            step="1"
+                            min="1"
+                            required
+                            value={pricePermanentNovaInput}
+                            onChange={(e) => setPricePermanentNovaInput(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                          />
+                          <button
+                            type="submit"
+                            disabled={priceSaving}
+                            className="w-full rounded-xl bg-amber-600 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                          >
+                            Daimi NOVA qiymətini saxla
+                          </button>
+                        </form>
+
+                        <div className="rounded-xl border border-amber-300/60 bg-white p-3.5 dark:border-amber-600/40 dark:bg-slate-900 space-y-2.5">
+                          <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                            Müvəqqəti NOVA kampaniyası (Endirim)
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <input
+                              type="number"
+                              step="1"
+                              min="1"
+                              value={pricePromoNovaInput}
+                              onChange={(e) => setPricePromoNovaInput(e.target.value)}
+                              placeholder="NOVA"
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              value={priceNovaDurationValue}
+                              onChange={(e) => setPriceNovaDurationValue(e.target.value)}
+                              placeholder="Say"
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                            />
+                            <select
+                              value={priceNovaDurationUnit}
+                              onChange={(e) =>
+                                setPriceNovaDurationUnit(e.target.value as 'hour' | 'day')
+                              }
+                              className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold outline-none dark:border-slate-700 dark:bg-slate-950"
+                            >
+                              <option value="hour">Saat</option>
+                              <option value="day">Gün</option>
+                            </select>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={priceSaving}
+                            onClick={handleSavePromoNovaPrice}
+                            className="w-full rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 py-2 text-xs font-bold text-white hover:brightness-105 disabled:opacity-50"
+                          >
+                            NOVA kampaniyasını başlat
                           </button>
                         </div>
                       </div>
@@ -2623,10 +2878,32 @@ export function AdminModal({
                                     {item.priceAzn.toFixed(2)} ₼
                                   </span>
                                 </div>
+                                <div className="mt-0.5 flex items-center gap-1 font-mono-num text-[11px]">
+                                  <NovaIcon sizeClass="h-3 w-3" />
+                                  {item.isNovaPromoActive && (
+                                    <span className="text-[10px] line-through text-slate-400">
+                                      {item.regularNovaPrice}
+                                    </span>
+                                  )}
+                                  <span className="font-extrabold text-amber-600 dark:text-amber-300">
+                                    {item.novaPrice} NOVA
+                                  </span>
+                                </div>
                                 {item.isPromoActive && item.promoExpiresAt && (
                                   <div className="text-[10px] font-semibold text-rose-500">
-                                    Bitir:{' '}
+                                    AZN bitir:{' '}
                                     {new Date(item.promoExpiresAt).toLocaleString('az-AZ', {
+                                      day: '2-digit',
+                                      month: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </div>
+                                )}
+                                {item.isNovaPromoActive && item.promoNovaExpiresAt && (
+                                  <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                                    NOVA bitir:{' '}
+                                    {new Date(item.promoNovaExpiresAt).toLocaleString('az-AZ', {
                                       day: '2-digit',
                                       month: '2-digit',
                                       hour: '2-digit',
@@ -2650,7 +2927,17 @@ export function AdminModal({
                                     onClick={() => handleClearPromoPrice(item.itemKey)}
                                     className="text-[10px] font-bold text-rose-500 hover:underline"
                                   >
-                                    Kampaniyanı bitir
+                                    AZN kampaniyasını bitir
+                                  </button>
+                                )}
+                                {item.isNovaPromoActive && (
+                                  <button
+                                    type="button"
+                                    disabled={priceSaving}
+                                    onClick={() => handleClearPromoNovaPrice(item.itemKey)}
+                                    className="text-[10px] font-bold text-amber-600 hover:underline dark:text-amber-400"
+                                  >
+                                    NOVA kampaniyasını bitir
                                   </button>
                                 )}
                               </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowDown, ArrowRight, ArrowUp, KeyRound } from 'lucide-react';
+import { useT } from '../i18n';
 
 interface SpotlightTourProps {
   step: 1 | 2 | 3;
@@ -15,41 +16,41 @@ interface TargetBox {
   height: number;
 }
 
-const STEP_INFO = {
-  1: {
-    selector: '[data-tour="profile-btn"]',
-    title: 'Addım 1 / 3 — Profilə daxil olun',
-    body: 'Şifrənizi və Gmail ünvanınızı əlavə etmək üçün işıqlanan «Profil» düyməsinə basın.',
-  },
-  2: {
-    selector: '[data-tour="profile-password"]',
-    title: 'Addım 2 / 3 — Şifrə və Gmail yazın',
-    body: 'Yeni şifrənizi (minimum 4 simvol, boşluqsuz) və sonu .com ilə bitən Gmail ünvanınızı yazın.',
-  },
-  3: {
-    selector: '[data-tour="profile-save"]',
-    title: 'Addım 3 / 3 — Dəyişikliyi təsdiqləyin',
-    body: 'Şifrə və Gmail məlumatlarınızı təsdiqləmək üçün işıqlanan «Yadda saxla» düyməsinə basın.',
-  },
-};
-
 export function SpotlightTour({
   step,
   tourFieldsReady,
   onAdvanceToSave,
 }: SpotlightTourProps) {
+  const t = useT();
   const [box, setBox] = useState<TargetBox | null>(null);
-  const info = STEP_INFO[step];
+
+  const stepInfo = {
+    1: {
+      selector: '[data-tour="profile-btn"]',
+      title: t.tourStep1Title,
+      body: t.tourStep1Body,
+    },
+    2: {
+      selector: '[data-tour="profile-onboarding-fields"]',
+      title: t.tourStep2Title,
+      body: t.tourStep2Body,
+    },
+    3: {
+      selector: '[data-tour="profile-save"]',
+      title: t.tourStep3Title,
+      body: t.tourStep3Body,
+    },
+  }[step];
 
   useEffect(() => {
     let rafId = 0;
-    const initialEl = document.querySelector(info.selector) as HTMLElement | null;
+    const initialEl = document.querySelector(stepInfo.selector) as HTMLElement | null;
     if (initialEl) {
       initialEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
 
     function measure() {
-      const el = document.querySelector(info.selector) as HTMLElement | null;
+      const el = document.querySelector(stepInfo.selector) as HTMLElement | null;
       if (el) {
         const r = el.getBoundingClientRect();
         const pad = 6;
@@ -67,18 +68,20 @@ export function SpotlightTour({
 
     rafId = requestAnimationFrame(measure);
     return () => cancelAnimationFrame(rafId);
-  }, [info.selector]);
+  }, [stepInfo.selector]);
 
   if (!box) return null;
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
-  // Decide whether tooltip goes below or above the highlighted box
-  const tooltipWidth = Math.min(320, Math.max(240, vw - 24));
-  const placeBelow = box.top + box.height + 170 < vh;
-  const tooltipTop = placeBelow ? box.top + box.height + 18 : Math.max(16, box.top - 155);
-  const tooltipLeft = Math.max(12, Math.min(box.left + box.width / 2 - tooltipWidth / 2, vw - tooltipWidth - 12));
+  const tooltipWidth = Math.min(330, Math.max(240, vw - 24));
+  const placeBelow = box.top + box.height + 175 < vh;
+  const tooltipTop = placeBelow ? box.top + box.height + 18 : Math.max(16, box.top - 165);
+  const tooltipLeft = Math.max(
+    12,
+    Math.min(box.left + box.width / 2 - tooltipWidth / 2, vw - tooltipWidth - 12),
+  );
 
   return (
     <div className="fixed inset-0 z-[70] pointer-events-none">
@@ -148,10 +151,10 @@ export function SpotlightTour({
           <div className="rounded-2xl border border-blue-400/50 bg-white p-4 text-slate-900 shadow-2xl dark:border-blue-500/50 dark:bg-[#162033] dark:text-white">
             <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
               <KeyRound className="h-4 w-4 shrink-0" />
-              <span className="font-display text-xs font-extrabold">{info.title}</span>
+              <span className="font-display text-xs font-extrabold">{stepInfo.title}</span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              {info.body}
+              {stepInfo.body}
             </p>
 
             {step === 2 && tourFieldsReady && (
@@ -163,7 +166,7 @@ export function SpotlightTour({
                 onClick={onAdvanceToSave}
                 className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
               >
-                <span>Növbəti addıma keç</span>
+                <span>{t.tourNextBtn}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </motion.button>
             )}

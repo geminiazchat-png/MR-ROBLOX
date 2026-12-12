@@ -75,7 +75,19 @@ export function createSqliteStore(): ChatStore {
     },
 
     async getUsersByPhone(phone) {
-      return db.prepare('SELECT * FROM users WHERE phone = ?').all(phone) as DbUser[];
+      const clean = phone.trim();
+      if (!clean) return [];
+      const exact = db.prepare('SELECT * FROM users WHERE phone = ?').all(clean) as DbUser[];
+      if (exact.length > 0) return exact;
+      const digitsOnly = clean.replace(/\D/g, '');
+      if (!digitsOnly) return [];
+      const all = db.prepare('SELECT * FROM users').all() as DbUser[];
+      return all.filter((u) => {
+        if (!u.phone) return false;
+        const uDigits = u.phone.replace(/\D/g, '');
+        if (!uDigits) return false;
+        return uDigits === digitsOnly || (digitsOnly.length >= 9 && uDigits.endsWith(digitsOnly.slice(-9)) && clean.replace(/^\+/, '') === uDigits);
+      });
     },
 
     async isUsernameTaken(username, excludeUserId) {

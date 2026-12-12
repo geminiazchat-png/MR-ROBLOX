@@ -192,9 +192,9 @@ export function NovaIcon({
   sizeClass?: string;
 }) {
   const uid = useId().replace(/:/g, '');
-  const bgId = `nova-bg-${uid}`;
-  const rimId = `nova-rim-${uid}`;
-  const starId = `nova-star-${uid}`;
+  const ringId = `nova-ring-${uid}`;
+  const coreId = `nova-core-${uid}`;
+  const orbitId = `nova-orbit-${uid}`;
 
   return (
     <span
@@ -204,44 +204,49 @@ export function NovaIcon({
     >
       <svg
         viewBox="0 0 24 24"
-        className={`${sizeClass} drop-shadow-[0_1px_4px_rgba(245,158,11,0.5)]`}
+        className={`${sizeClass} drop-shadow-[0_1px_4px_rgba(6,182,212,0.45)]`}
         fill="none"
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={bgId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+          <radialGradient id={coreId} cx="50%" cy="45%" r="55%">
+            <stop offset="0%" stopColor="#0F172A" />
+            <stop offset="65%" stopColor="#1E1B4B" />
+            <stop offset="100%" stopColor="#0E7490" />
+          </radialGradient>
+          <linearGradient id={ringId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#22D3EE" />
+            <stop offset="50%" stopColor="#38BDF8" />
+            <stop offset="100%" stopColor="#FBBF24" />
+          </linearGradient>
+          <linearGradient id={orbitId} x1="3" y1="16" x2="21" y2="8" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#FDE047" />
-            <stop offset="48%" stopColor="#F59E0B" />
-            <stop offset="100%" stopColor="#7C3AED" />
-          </linearGradient>
-          <linearGradient id={rimId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#FEF08A" />
-            <stop offset="55%" stopColor="#FBBF24" />
-            <stop offset="100%" stopColor="#38BDF8" />
-          </linearGradient>
-          <linearGradient id={starId} x1="6" y1="5" x2="18" y2="19" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#FFFFFF" />
-            <stop offset="100%" stopColor="#E0F2FE" />
+            <stop offset="100%" stopColor="#22D3EE" />
           </linearGradient>
         </defs>
-        <path
-          d="M12 1.6L20.8 6.7V17.3L12 22.4L3.2 17.3V6.7L12 1.6Z"
-          fill={`url(#${bgId})`}
-          stroke={`url(#${rimId})`}
-          strokeWidth="1.5"
-          strokeLinejoin="round"
+        <circle
+          cx="12"
+          cy="12"
+          r="9.8"
+          fill={`url(#${coreId})`}
+          stroke={`url(#${ringId})`}
+          strokeWidth="1.8"
+        />
+        <ellipse
+          cx="12"
+          cy="12"
+          rx="10.4"
+          ry="4"
+          transform="rotate(-24 12 12)"
+          stroke={`url(#${orbitId})`}
+          strokeWidth="1.35"
+          strokeLinecap="round"
         />
         <path
-          d="M12 4.3L18.4 8V16L12 19.7L5.6 16V8L12 4.3Z"
-          stroke="#FFFFFF"
-          strokeOpacity="0.28"
-          strokeWidth="0.9"
+          d="M12 5.3L13.15 9.85L17.4 8.2L14.15 11.45L18.7 12L14.15 12.55L17.4 15.8L13.15 14.15L12 18.7L10.85 14.15L6.6 15.8L9.85 12.55L5.3 12L9.85 11.45L6.6 8.2L10.85 9.85L12 5.3Z"
+          fill="#FEF08A"
         />
-        <path
-          d="M12 5.4L13.7 10.3L18.6 12L13.7 13.7L12 18.6L10.3 13.7L5.4 12L10.3 10.3L12 5.4Z"
-          fill={`url(#${starId})`}
-        />
-        <circle cx="16.3" cy="7.4" r="0.95" fill="#FEF9C3" />
+        <circle cx="12" cy="12" r="1.7" fill="#FFFFFF" />
       </svg>
     </span>
   );

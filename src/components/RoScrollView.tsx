@@ -1188,7 +1188,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     required
                     value={regDisplayName}
                     onChange={(e) => setRegDisplayName(e.target.value)}
-                    placeholder="Məs: Tural Gamer"
+                    placeholder="xxxxxxxx"
                     className="w-full rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-sm text-white outline-none focus:border-rose-500"
                   />
                 </div>
@@ -1199,7 +1199,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <NoSpaceInput
                     value={regHandle}
                     onChange={(v) => setRegHandle(v.replace(/^@+/, '').toLowerCase())}
-                    placeholder="tural_blox"
+                    placeholder="xxxxxxxx"
                   />
                 </div>
               </div>
@@ -1284,7 +1284,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 <NoSpaceInput
                   value={loginHandle}
                   onChange={(v) => setLoginHandle(v.replace(/^@+/, '').toLowerCase())}
-                  placeholder="tural_blox"
+                  placeholder="xxxxxxxx"
                 />
               </div>
               <div>

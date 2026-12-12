@@ -4,23 +4,28 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  Globe,
   Lock,
+  Mail,
   Phone,
-  ShieldCheck,
   Sparkles,
   User,
   UserPlus,
   XCircle,
 } from 'lucide-react';
 import { ASSETS, apiFetch } from '../api';
+import { pickGmailWithGoogle } from '../firebaseClient';
+import { LanguageSwitcher, useT } from '../i18n';
 import { UserMe } from '../types';
 import { NoSpaceInput } from './NoSpaceInput';
+import { PhoneCountryInput } from './PhoneCountryInput';
 
 interface LoginScreenProps {
   onSuccess: (user: UserMe) => void;
 }
 
 const REG_REQ_STORAGE_KEY = 'hichat_reg_req_v1';
+export const TEMP_PASSWORD_STORAGE_KEY = 'hichat_temp_password_v1';
 
 interface SavedRegistrationRequest {
   requestId: string;
@@ -37,20 +42,52 @@ interface RegistrationStatusResponse {
   claimed: boolean;
 }
 
+function GoogleLogo({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.04-4.38 3.04-7.48 0-.72-.06-1.41-.19-2.08H12z"
+      />
+      <path
+        fill="#4285F4"
+        d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.3-2.56c-.91.61-2.08.98-3.32.98-2.55 0-4.71-1.72-5.48-4.04H3.11v2.64C4.76 19.86 8.12 22 12 22z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M6.52 13.96A5.99 5.99 0 0 1 6.2 12c0-.68.12-1.34.32-1.96V7.4H3.11A9.99 9.99 0 0 0 2 12c0 1.61.39 3.13 1.11 4.6l3.41-2.64z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 6c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 3.01 14.69 2 12 2 8.12 2 4.76 4.14 3.11 7.4l3.41 2.64C7.29 7.72 9.45 6 12 6z"
+      />
+    </svg>
+  );
+}
+
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
-  const [mode, setMode] = useState<'username' | 'phone'>('username');
-  const [identifier, setIdentifier] = useState('');
+  const t = useT();
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [loginMode, setLoginMode] = useState<'username' | 'phone' | 'email'>('username');
+
+  const [usernameInput, setUsernameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [googleIdToken, setGoogleIdToken] = useState('');
+  const [googlePickedEmail, setGooglePickedEmail] = useState('');
+  const [pickingGoogle, setPickingGoogle] = useState(false);
+
   const [password, setPassword] = useState('');
-  const [phoneHelper, setPhoneHelper] = useState('');
   const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Registration request state
-  const [regOpen, setRegOpen] = useState(false);
-  const [regName, setRegName] = useState('');
+  // Direct Registration state
+  const [regUsername, setRegUsername] = useState('');
   const [regBusy, setRegBusy] = useState(false);
   const [regError, setRegError] = useState('');
+
+  // Legacy pending approval tracker (only shown if a pending request already exists in localStorage)
   const [savedReq, setSavedReq] = useState<SavedRegistrationRequest | null>(() => {
     try {
       const raw = localStorage.getItem(REG_REQ_STORAGE_KEY);
@@ -80,7 +117,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         if (cancelled) return;
         setRegStatus(res);
       } catch {
-        // Ignore transient network errors during poll
+        // Ignore transient poll errors
       }
     }
 
@@ -96,52 +133,6 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       window.clearInterval(timer);
     };
   }, [savedReq, regStatus?.status]);
-
-  async function handleRegistrationSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setRegError('');
-    if (/\s/.test(regName)) {
-      setRegError('Ad hissəsində boşluq (SPACE) ola bilməz.');
-      return;
-    }
-    const trimmed = regName.trim();
-    if (trimmed.length < 2 || trimmed.length > 40) {
-      setRegError('Ad 2-40 simvol arasında olmalıdır.');
-      return;
-    }
-    setRegBusy(true);
-    try {
-      const res = await apiFetch<{
-        requestId: string;
-        claimToken: string;
-        status: 'pending';
-        requestedName: string;
-      }>('/api/auth/registration-request', {
-        method: 'POST',
-        body: JSON.stringify({ requestedName: trimmed }),
-      });
-      const next: SavedRegistrationRequest = {
-        requestId: res.requestId,
-        claimToken: res.claimToken,
-        requestedName: res.requestedName,
-      };
-      localStorage.setItem(REG_REQ_STORAGE_KEY, JSON.stringify(next));
-      setSavedReq(next);
-      setRegStatus({
-        requestId: res.requestId,
-        status: 'pending',
-        requestedName: res.requestedName,
-        username: null,
-        password: null,
-        claimed: false,
-      });
-      setRegName('');
-    } catch (err: unknown) {
-      setRegError(err instanceof Error ? err.message : 'Müraciət göndərilmədi');
-    } finally {
-      setRegBusy(false);
-    }
-  }
 
   async function handleClaimAccount() {
     if (!savedReq || claiming) return;
@@ -168,47 +159,118 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     }
   }
 
-  function resetRegistrationRequest() {
+  function resetSavedRequest() {
     localStorage.removeItem(REG_REQ_STORAGE_KEY);
     setSavedReq(null);
     setRegStatus(null);
     setRegError('');
-    setRegOpen(true);
   }
 
-  function switchMode(next: 'username' | 'phone') {
-    setMode(next);
-    setIdentifier('');
+  function switchAuthTab(next: 'login' | 'register') {
+    setAuthTab(next);
+    setError('');
+    setRegError('');
+  }
+
+  function switchLoginMode(next: 'username' | 'phone' | 'email') {
+    setLoginMode(next);
     setPassword('');
-    setPhoneHelper('');
     setError('');
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  async function handlePickGoogleGmail() {
+    setError('');
+    setPickingGoogle(true);
+    try {
+      const picked = await pickGmailWithGoogle();
+      setEmailInput(picked.email);
+      setGooglePickedEmail(picked.email);
+      setGoogleIdToken(picked.idToken);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Google hesabı seçilə bilmədi');
+    } finally {
+      setPickingGoogle(false);
+    }
+  }
+
+  async function handleLoginSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+
+    const identifier =
+      loginMode === 'username'
+        ? usernameInput
+        : loginMode === 'phone'
+          ? phoneInput
+          : emailInput;
+
     if (!identifier || !password) {
       setError('Zəhmət olmasa tələb olunan bütün sahələri doldurun.');
       return;
     }
+
     setLoading(true);
     try {
       const res = await apiFetch<{ user: UserMe }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          mode,
+          mode: loginMode,
           identifier,
           password,
-          phone: mode === 'username' ? phoneHelper : identifier,
+          googleIdToken:
+            loginMode === 'email' &&
+            googleIdToken &&
+            googlePickedEmail.toLowerCase() === emailInput.trim().toLowerCase()
+              ? googleIdToken
+              : undefined,
           keepSignedIn,
         }),
       });
       sessionStorage.setItem('rc_tab_alive', '1');
+      sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
       onSuccess(res.user);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Giriş zamanı xəta baş verdi');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleDirectRegisterSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setRegError('');
+    if (/\s/.test(regUsername)) {
+      setRegError('İstifadəçi adında boşluq (SPACE) ola bilməz.');
+      return;
+    }
+    const clean = regUsername.trim();
+    if (clean.length < 2 || clean.length > 32) {
+      setRegError('İstifadəçi adı 2-32 simvol arasında olmalıdır.');
+      return;
+    }
+
+    setRegBusy(true);
+    try {
+      const res = await apiFetch<{
+        user: UserMe;
+        generatedPassword: string;
+        sessionPersistent: boolean;
+      }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: clean,
+          keepSignedIn,
+        }),
+      });
+      sessionStorage.setItem('rc_tab_alive', '1');
+      if (res.generatedPassword) {
+        sessionStorage.setItem(TEMP_PASSWORD_STORAGE_KEY, res.generatedPassword);
+      }
+      onSuccess(res.user);
+    } catch (err: unknown) {
+      setRegError(err instanceof Error ? err.message : 'Qeydiyyat tamamlanmadı');
+    } finally {
+      setRegBusy(false);
     }
   }
 
@@ -221,7 +283,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           animate={{ scale: 1, opacity: 0.88 }}
           transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
           src={ASSETS.loginHero}
-          alt="HiChat sosial dünyası"
+          alt="HiChat"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover"
         />
@@ -246,7 +308,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             transition={{ delay: 0.25, duration: 0.55 }}
             className="font-display text-4xl font-bold leading-tight text-white text-balance"
           >
-            Dostlarınla canlı yazış, səsli zəng et və HiScroll dünyasını paylaş.
+            {t.heroTitle}
           </motion.h1>
           <motion.p
             initial={{ y: 20, opacity: 0 }}
@@ -254,12 +316,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             transition={{ delay: 0.35, duration: 0.55 }}
             className="mt-4 text-base text-slate-300 leading-relaxed max-w-xl"
           >
-            Qalereyadan və kameradan şəkil-video göndər, səsli mesajlar paylaş və qruplarda dostlarınla canlı danış.
+            {t.heroSub}
           </motion.p>
         </div>
       </div>
 
-      {/* Right Login Column */}
+      {/* Right Auth Column */}
       <div className="flex w-full lg:w-5/12 items-center justify-center p-4 sm:p-10">
         <motion.div
           initial={{ opacity: 0, y: 16 }}
@@ -267,327 +329,432 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
           className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 shadow-sm dark:border-slate-800 dark:bg-[#131A26]"
         >
-          <div className="flex items-center gap-3 mb-6 lg:hidden">
+          {/* Top Logo + Language Switcher */}
+          <div className="mb-5 flex items-center justify-between gap-2">
             <img
               src={ASSETS.logo}
               alt="HiChat"
               referrerPolicy="no-referrer"
-              className="h-10 w-auto object-contain"
+              className="h-9 w-auto object-contain lg:hidden"
             />
+            <div className="hidden lg:flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+              <Globe className="h-3.5 w-3.5 text-blue-500" />
+              <span>{t.languageLabel}</span>
+            </div>
+            <LanguageSwitcher />
           </div>
 
-          <div className="mb-6">
-            <h2 className="font-display text-2xl font-bold tracking-tight">
-              Daxil ol
-            </h2>
-            <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-              Mövcud hesab məlumatlarınızla HiChat-ə qoşulun.
-            </p>
-          </div>
-
-          {/* 2 Login Mode Tabs */}
-          <div className="mb-6 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+          {/* Primary 2 Choice Tabs: Giriş et / Qeydiyyatdan keç */}
+          <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
             <button
               type="button"
-              onClick={() => switchMode('username')}
-              className={`relative rounded-lg px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
-                mode === 'username'
+              onClick={() => switchAuthTab('login')}
+              className={`relative rounded-lg px-3 py-2.5 text-xs font-bold transition-colors ${
+                authTab === 'login'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              {mode === 'username' && (
+              {authTab === 'login' && (
                 <motion.span
-                  layoutId="login-tab-pill"
+                  layoutId="auth-main-pill"
                   transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                   className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
                 />
               )}
               <span className="relative z-10 flex items-center justify-center gap-1.5">
-                <User className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">İstifadəçi adı ilə</span>
+                <Lock className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                <span>{t.signInTab}</span>
               </span>
             </button>
 
             <button
               type="button"
-              onClick={() => switchMode('phone')}
-              className={`relative rounded-lg px-2 sm:px-3 py-2 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
-                mode === 'phone'
+              onClick={() => switchAuthTab('register')}
+              className={`relative rounded-lg px-3 py-2.5 text-xs font-bold transition-colors ${
+                authTab === 'register'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              {mode === 'phone' && (
+              {authTab === 'register' && (
                 <motion.span
-                  layoutId="login-tab-pill"
+                  layoutId="auth-main-pill"
                   transition={{ type: 'spring', stiffness: 380, damping: 30 }}
                   className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
                 />
               )}
               <span className="relative z-10 flex items-center justify-center gap-1.5">
-                <Phone className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Nömrə ilə</span>
+                <UserPlus className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                <span>{t.registerTab}</span>
               </span>
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <AnimatePresence mode="wait">
-              {mode === 'username' ? (
-                <motion.div
-                  key="mode-username"
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 10 }}
-                  transition={{ duration: 0.2 }}
-                  className="space-y-4"
-                >
-                  <NoSpaceInput
-                    id="login-username"
-                    label="İstifadəçi adı"
-                    value={identifier}
-                    onChange={setIdentifier}
-                    placeholder="Məsələn: TOFİQ"
-                    autoComplete="username"
-                    icon={<User className="h-4 w-4" />}
-                  />
-                  <NoSpaceInput
-                    id="login-password-u"
-                    label="Şifrə"
-                    type="password"
-                    value={password}
-                    onChange={setPassword}
-                    placeholder="Şifrənizi daxil edin"
-                    autoComplete="current-password"
-                    icon={<Lock className="h-4 w-4" />}
-                  />
-                  <NoSpaceInput
-                    id="login-phone-opt"
-                    label="Əlaqə nömrəsi"
-                    type="tel"
-                    value={phoneHelper}
-                    onChange={setPhoneHelper}
-                    placeholder="60-200-30-30"
-                    autoComplete="tel"
-                    icon={<Phone className="h-4 w-4" />}
-                    helperText="Telefon nömrəsinin doğru və ya yanlış olduğunu yoxlamırıq, ancaq bu sizə digər girişlərdə və şifrəni unutduqda və ya hesabınızın bərpası üçün kömək edəcəkdir."
-                  />
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="mode-phone"
-                  initial={{ opacity: 0, x: 10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -10 }}
-                  transition={{ duration: 0.2 }}
-                  className="space-y-4"
-                >
-                  <NoSpaceInput
-                    id="login-phone-main"
-                    label="Əlaqə nömrəsi"
-                    type="tel"
-                    value={identifier}
-                    onChange={setIdentifier}
-                    placeholder="60-200-30-30"
-                    autoComplete="tel"
-                    icon={<Phone className="h-4 w-4" />}
-                    helperText="Telefon nömrəsinin doğru və ya yanlış olduğunu yoxlamırıq, ancaq bu sizə digər girişlərdə və şifrəni unutduqda və ya hesabınızın bərpası üçün kömək edəcəkdir."
-                  />
-                  <NoSpaceInput
-                    id="login-password-p"
-                    label="Şifrə"
-                    type="password"
-                    value={password}
-                    onChange={setPassword}
-                    placeholder="Şifrənizi daxil edin"
-                    autoComplete="current-password"
-                    icon={<Lock className="h-4 w-4" />}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-800/70">
-              <input
-                type="checkbox"
-                checked={keepSignedIn}
-                onChange={(e) => setKeepSignedIn(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-              <div>
-                <div className="font-semibold text-slate-800 dark:text-slate-100">
-                  Profili açıq tut
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  İşarələsəniz bu cihazda saytdan çıxıb yenidən daxil olduqda hesabınız açıq qalacaq.
-                </div>
+          {authTab === 'login' ? (
+            <>
+              <div className="mb-4">
+                <h2 className="font-display text-2xl font-bold tracking-tight">
+                  {t.signInTitle}
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                  {t.signInSub}
+                </p>
               </div>
-            </label>
 
-            {error && (
-              <motion.div
-                initial={{ opacity: 0, y: -4 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-              >
-                {error}
-              </motion.div>
-            )}
+              {/* 3 Login Sub-Modes: Username / Phone / Gmail */}
+              <div className="mb-5 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => switchLoginMode('username')}
+                  className={`relative rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+                    loginMode === 'username'
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {loginMode === 'username' && (
+                    <motion.span
+                      layoutId="login-sub-pill"
+                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                      className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center justify-center gap-1 truncate">
+                    <User className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{t.byUsername}</span>
+                  </span>
+                </button>
 
-            <motion.button
-              whileHover={{ scale: 1.01 }}
-              whileTap={{ scale: 0.985 }}
-              type="submit"
-              disabled={loading}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-60"
-            >
-              <span>{loading ? 'Yoxlanılır...' : 'Daxil ol'}</span>
-              <ArrowRight className="h-4 w-4" />
-            </motion.button>
-          </form>
+                <button
+                  type="button"
+                  onClick={() => switchLoginMode('phone')}
+                  className={`relative rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+                    loginMode === 'phone'
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {loginMode === 'phone' && (
+                    <motion.span
+                      layoutId="login-sub-pill"
+                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                      className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center justify-center gap-1 truncate">
+                    <Phone className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{t.byPhone}</span>
+                  </span>
+                </button>
 
-          <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800 space-y-3">
-            {savedReq && regStatus ? (
-              <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-900/70 space-y-2.5">
-                {regStatus.status === 'pending' && (
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2 text-amber-600 dark:text-amber-400">
-                      <Clock className="mt-0.5 h-4 w-4 shrink-0 animate-pulse" />
-                      <div>
-                        <div className="font-bold">Qeydiyyat müraciətiniz gözləmədədir</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Ad: <span className="font-semibold text-slate-700 dark:text-slate-200">{regStatus.requestedName}</span> · Təsdiqlənəndə hesabınız burada avtomatik açılacaq.
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={resetRegistrationRequest}
-                      className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
+                <button
+                  type="button"
+                  onClick={() => switchLoginMode('email')}
+                  className={`relative rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+                    loginMode === 'email'
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {loginMode === 'email' && (
+                    <motion.span
+                      layoutId="login-sub-pill"
+                      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                      className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center justify-center gap-1 truncate">
+                    <Mail className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{t.byGmail}</span>
+                  </span>
+                </button>
+              </div>
+
+              <form onSubmit={handleLoginSubmit} className="space-y-4">
+                <AnimatePresence mode="wait">
+                  {loginMode === 'username' && (
+                    <motion.div
+                      key="mode-username"
+                      initial={{ opacity: 0, x: -8 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: 8 }}
+                      transition={{ duration: 0.18 }}
+                      className="space-y-4"
                     >
-                      Ləğv et
-                    </button>
-                  </div>
-                )}
+                      <NoSpaceInput
+                        id="login-username"
+                        label={t.usernameLabel}
+                        value={usernameInput}
+                        onChange={setUsernameInput}
+                        placeholder="xxxxxxxx"
+                        autoComplete="username"
+                        icon={<User className="h-4 w-4" />}
+                      />
+                      <NoSpaceInput
+                        id="login-password-u"
+                        label={t.passwordLabel}
+                        type="password"
+                        value={password}
+                        onChange={setPassword}
+                        placeholder="xxxxxxxx"
+                        autoComplete="current-password"
+                        icon={<Lock className="h-4 w-4" />}
+                      />
+                    </motion.div>
+                  )}
 
-                {(regStatus.status === 'approved_manual' || regStatus.status === 'approved_auto') && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-2 font-display text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      <span>Hesabınız açılmışdır!</span>
-                    </div>
-                    {regStatus.username && (
-                      <div className="rounded-xl bg-white px-3 py-2 font-mono-num text-[11px] text-slate-800 shadow-xs dark:bg-slate-950 dark:text-slate-200 space-y-1">
-                        <div>
-                          İstifadəçi adı:{' '}
-                          <span className="font-bold text-blue-600 dark:text-blue-400">
-                            {regStatus.username}
-                          </span>
-                        </div>
-                        {regStatus.password && (
-                          <div>
-                            Şifrə:{' '}
-                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                              {regStatus.password}
+                  {loginMode === 'phone' && (
+                    <motion.div
+                      key="mode-phone"
+                      initial={{ opacity: 0, x: 8 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: -8 }}
+                      transition={{ duration: 0.18 }}
+                      className="space-y-4"
+                    >
+                      <PhoneCountryInput
+                        id="login-phone-main"
+                        label={t.phoneLabel}
+                        value={phoneInput}
+                        onChange={setPhoneInput}
+                        placeholder="xxxxxxxx"
+                        autoComplete="tel"
+                      />
+                      <NoSpaceInput
+                        id="login-password-p"
+                        label={t.passwordLabel}
+                        type="password"
+                        value={password}
+                        onChange={setPassword}
+                        placeholder="xxxxxxxx"
+                        autoComplete="current-password"
+                        icon={<Lock className="h-4 w-4" />}
+                      />
+                    </motion.div>
+                  )}
+
+                  {loginMode === 'email' && (
+                    <motion.div
+                      key="mode-email"
+                      initial={{ opacity: 0, x: 8 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: -8 }}
+                      transition={{ duration: 0.18 }}
+                      className="space-y-3.5"
+                    >
+                      <button
+                        type="button"
+                        disabled={pickingGoogle}
+                        onClick={handlePickGoogleGmail}
+                        className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-800 shadow-xs transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
+                      >
+                        <GoogleLogo className="h-4 w-4 shrink-0" />
+                        <span>{pickingGoogle ? t.pickingGoogleBtn : t.pickGoogleBtn}</span>
+                      </button>
+
+                      {googlePickedEmail &&
+                        googlePickedEmail.toLowerCase() === emailInput.trim().toLowerCase() && (
+                          <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">
+                              {t.googleSelectedBadge}: {googlePickedEmail}
                             </span>
                           </div>
                         )}
-                      </div>
-                    )}
-                    {regError && (
-                      <div className="text-[11px] font-semibold text-red-500">{regError}</div>
-                    )}
-                    <button
-                      type="button"
-                      disabled={claiming}
-                      onClick={handleClaimAccount}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>{claiming ? 'Daxil olunur...' : 'Hesaba daxil ol və öyrən'}</span>
-                    </button>
+
+                      <NoSpaceInput
+                        id="login-email-main"
+                        label={t.gmailLabel}
+                        type="email"
+                        value={emailInput}
+                        onChange={(v) => {
+                          setEmailInput(v);
+                          if (v.trim().toLowerCase() !== googlePickedEmail.toLowerCase()) {
+                            setGoogleIdToken('');
+                          }
+                        }}
+                        placeholder="xxxxxxxx"
+                        autoComplete="email"
+                        icon={<Mail className="h-4 w-4" />}
+                      />
+
+                      <NoSpaceInput
+                        id="login-password-e"
+                        label={t.passwordLabel}
+                        type="password"
+                        value={password}
+                        onChange={setPassword}
+                        placeholder="xxxxxxxx"
+                        autoComplete="current-password"
+                        icon={<Lock className="h-4 w-4" />}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-800/70">
+                  <input
+                    type="checkbox"
+                    checked={keepSignedIn}
+                    onChange={(e) => setKeepSignedIn(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      {t.keepSignedInTitle}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t.keepSignedInSub}
+                    </div>
                   </div>
+                </label>
+
+                {error && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                  >
+                    {error}
+                  </motion.div>
                 )}
 
-                {regStatus.status === 'rejected' && (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2 font-semibold text-red-600 dark:text-red-400">
-                      <XCircle className="h-4 w-4 shrink-0" />
-                      <span>Qeydiyyat müraciətiniz rədd edildi.</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={resetRegistrationRequest}
-                      className="rounded-xl bg-slate-200 px-3 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-200"
-                    >
-                      Yenidən müraciət et
-                    </button>
-                  </div>
-                )}
+                <motion.button
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.985 }}
+                  type="submit"
+                  disabled={loading}
+                  className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-60"
+                >
+                  <span>{loading ? t.signingInBtn : t.signInBtn}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </motion.button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="mb-4">
+                <h2 className="font-display text-2xl font-bold tracking-tight">
+                  {t.registerTitle}
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                  {t.registerSub}
+                </p>
               </div>
-            ) : regOpen ? (
-              <form
-                onSubmit={handleRegistrationSubmit}
-                className="rounded-2xl border border-blue-200 bg-blue-50/70 p-3.5 dark:border-blue-500/25 dark:bg-blue-950/25 space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-display text-xs font-bold text-slate-800 dark:text-white">
-                    Qeydiyyat üçün müraciət
-                  </span>
+
+              <form onSubmit={handleDirectRegisterSubmit} className="space-y-4">
+                <NoSpaceInput
+                  id="reg-username"
+                  label={t.usernameLabel}
+                  value={regUsername}
+                  onChange={setRegUsername}
+                  placeholder="xxxxxxxx"
+                  autoComplete="username"
+                  icon={<UserPlus className="h-4 w-4" />}
+                  helperText={t.registerHint}
+                />
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-800/70">
+                  <input
+                    type="checkbox"
+                    checked={keepSignedIn}
+                    onChange={(e) => setKeepSignedIn(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      {t.keepSignedInTitle}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t.keepSignedInSub}
+                    </div>
+                  </div>
+                </label>
+
+                {regError && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                  >
+                    {regError}
+                  </motion.div>
+                )}
+
+                <motion.button
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.985 }}
+                  type="submit"
+                  disabled={regBusy}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>{regBusy ? t.registeringBtn : t.registerBtn}</span>
+                </motion.button>
+              </form>
+            </>
+          )}
+
+          {/* Existing Pending Request Resume Box (if an older browser session has one) */}
+          {savedReq && regStatus && (
+            <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-900/70 space-y-2.5">
+              {regStatus.status === 'pending' && (
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 text-amber-600 dark:text-amber-400">
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0 animate-pulse" />
+                    <div>
+                      <div className="font-bold">Əvvəlki müraciət gözləmədədir</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Ad: <span className="font-semibold text-slate-700 dark:text-slate-200">{regStatus.requestedName}</span>
+                      </div>
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setRegOpen(false);
-                      setRegError('');
-                    }}
-                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                    onClick={resetSavedRequest}
+                    className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
+                  >
+                    Sil
+                  </button>
+                </div>
+              )}
+
+              {(regStatus.status === 'approved_manual' || regStatus.status === 'approved_auto') && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 font-display text-sm font-extrabold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>Hesabınız açılmışdır!</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={claiming}
+                    onClick={handleClaimAccount}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{claiming ? 'Daxil olunur...' : 'Hesaba daxil ol'}</span>
+                  </button>
+                </div>
+              )}
+
+              {regStatus.status === 'rejected' && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-red-600 dark:text-red-400">
+                    <XCircle className="h-4 w-4 shrink-0" />
+                    <span>Əvvəlki müraciət rədd edilmişdir.</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetSavedRequest}
+                    className="text-[11px] font-semibold text-slate-400 hover:text-slate-600"
                   >
                     Bağla
                   </button>
                 </div>
-                <input
-                  type="text"
-                  required
-                  value={regName}
-                  onKeyDown={(e) => {
-                    if (e.key === ' ') e.preventDefault();
-                  }}
-                  onChange={(e) => setRegName(e.target.value.replace(/\s+/g, ''))}
-                  placeholder="Adınızı yazın (boşluqsuz, məs: Əli)"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                />
-                {regError && (
-                  <div className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                    {regError}
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  disabled={regBusy}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60"
-                >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  <span>{regBusy ? 'Göndərilir...' : 'Müraciət et'}</span>
-                </button>
-              </form>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                  <span>Hesabınız yoxdur?</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setRegOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
-                >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  <span>Qeydiyyat üçün müraciət et</span>
-                </button>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </motion.div>
       </div>
     </div>
