@@ -77,7 +77,9 @@ export function SpotlightTour({
 
   const tooltipWidth = Math.min(330, Math.max(240, vw - 24));
   const placeBelow = box.top + box.height + 175 < vh;
-  const tooltipTop = placeBelow ? box.top + box.height + 18 : Math.max(16, box.top - 165);
+  const tooltipTop = placeBelow
+    ? Math.min(box.top + box.height + 16, Math.max(12, vh - 190))
+    : Math.max(12, Math.min(box.top - 168, vh - 190));
   const tooltipLeft = Math.max(
     12,
     Math.min(box.left + box.width / 2 - tooltipWidth / 2, vw - tooltipWidth - 12),

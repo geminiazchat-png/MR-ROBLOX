@@ -226,6 +226,33 @@ export interface BorderRequestRecord {
   resolvedAt: number | null;
 }
 
+export type NovaPackId = 'nova_100' | 'nova_450' | 'nova_1650';
+
+export const NOVA_PACK_CATALOG: Record<
+  NovaPackId,
+  { id: NovaPackId; novaAmount: number; priceAzn: number; label: string }
+> = {
+  nova_100: { id: 'nova_100', novaAmount: 100, priceAzn: 2.99, label: '100 NOVA' },
+  nova_450: { id: 'nova_450', novaAmount: 450, priceAzn: 13.99, label: '450 NOVA' },
+  nova_1650: { id: 'nova_1650', novaAmount: 1650, priceAzn: 39.99, label: '1650 NOVA' },
+};
+
+export const NOVA_PACK_IDS: NovaPackId[] = ['nova_100', 'nova_450', 'nova_1650'];
+
+export interface NovaPurchaseRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  packId: NovaPackId;
+  novaAmount: number;
+  priceAzn: number;
+  paymentMethod: PlusPaymentMethod;
+  last4: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 export interface RegistrationRequestRecord {
   id: string;
   requestedName: string;
@@ -557,6 +584,14 @@ export interface ChatStore {
     resolvedAt: number,
   ): Promise<BorderRequestRecord | null>;
 
+  getNovaRequests(): Promise<NovaPurchaseRequestRecord[]>;
+  createNovaRequest(req: NovaPurchaseRequestRecord): Promise<void>;
+  resolveNovaRequest(
+    requestId: string,
+    decision: 'approved' | 'rejected',
+    resolvedAt: number,
+  ): Promise<NovaPurchaseRequestRecord | null>;
+
   getRegistrationRequests(): Promise<RegistrationRequestRecord[]>;
   getRegistrationRequestById(id: string): Promise<RegistrationRequestRecord | null>;
   createRegistrationRequest(req: RegistrationRequestRecord): Promise<void>;
@@ -573,14 +608,28 @@ export interface ChatStore {
 }
 
 export const NOVA_TIME_MILESTONES = [
-  { minutes: 5, ms: 5 * 60_000, reward: 1, label: '5 dəq' },
-  { minutes: 10, ms: 10 * 60_000, reward: 2, label: '10 dəq' },
-  { minutes: 20, ms: 20 * 60_000, reward: 5, label: '20 dəq' },
-  { minutes: 40, ms: 40 * 60_000, reward: 10, label: '40 dəq' },
-  { minutes: 60, ms: 60 * 60_000, reward: 15, label: '1 saat' },
+  { minutes: 10, ms: 10 * 60_000, reward: 1, label: '10 dəq' },
+  { minutes: 20, ms: 20 * 60_000, reward: 2, label: '20 dəq' },
+  { minutes: 40, ms: 40 * 60_000, reward: 5, label: '40 dəq' },
 ] as const;
 
-export const NOVA_CYCLE_DURATION_MS = 60 * 60_000;
+export const NOVA_CYCLE_DURATION_MS = 40 * 60_000;
+export const NOVA_DAILY_MAX_EARN = 8;
+
+export function getBakuDateKey(now = Date.now()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Baku',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(now));
+  } catch {
+    // Fallback to UTC+4 (Asia/Baku)
+    const bakuMs = now + 4 * 60 * 60 * 1000;
+    return new Date(bakuMs).toISOString().slice(0, 10);
+  }
+}
 
 export interface UserNovaRecord {
   balance: number;
@@ -588,6 +637,8 @@ export interface UserNovaRecord {
   claimedTierIndex: number;
   lastTickAt: number;
   totalActiveMs: number;
+  dailyDateKey?: string;
+  dailyEarnedNova?: number;
   updatedAt: number;
 }
 
@@ -598,6 +649,8 @@ export function createEmptyNovaRecord(now = Date.now()): UserNovaRecord {
     claimedTierIndex: -1,
     lastTickAt: 0,
     totalActiveMs: 0,
+    dailyDateKey: getBakuDateKey(now),
+    dailyEarnedNova: 0,
     updatedAt: now,
   };
 }
@@ -874,6 +927,20 @@ export function sanitizeUser(
   const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus', priceOverrides);
   const borderInfo = resolveUserBorders(u.id, bordersMap, isUltraPlus);
   const novaRec = novaMap?.[u.id];
+  const todayKey = getBakuDateKey();
+  const isSameDay = novaRec?.dailyDateKey === todayKey;
+  const effectiveCycleActiveMs = isSameDay
+    ? Math.min(NOVA_CYCLE_DURATION_MS, Math.max(0, Number(novaRec?.cycleActiveMs || 0)))
+    : 0;
+  const effectiveClaimedIdx = isSameDay
+    ? Math.min(
+        NOVA_TIME_MILESTONES.length - 1,
+        typeof novaRec?.claimedTierIndex === 'number' ? novaRec.claimedTierIndex : -1,
+      )
+    : -1;
+  const effectiveDailyEarned = isSameDay
+    ? Math.min(NOVA_DAILY_MAX_EARN, Math.max(0, Math.floor(Number(novaRec?.dailyEarnedNova || 0))))
+    : 0;
   return {
     id: u.id,
     username: u.username,
@@ -895,10 +962,10 @@ export function sanitizeUser(
     isPlus,
     plusTier,
     novaBalance: Math.max(0, Math.floor(Number(novaRec?.balance || 0))),
-    novaCycleActiveMs: Math.max(0, Number(novaRec?.cycleActiveMs || 0)),
-    novaClaimedTierIndex:
-      typeof novaRec?.claimedTierIndex === 'number' ? novaRec.claimedTierIndex : -1,
+    novaCycleActiveMs: effectiveCycleActiveMs,
+    novaClaimedTierIndex: effectiveClaimedIdx,
     novaTotalActiveMs: Math.max(0, Number(novaRec?.totalActiveMs || 0)),
+    novaDailyEarned: effectiveDailyEarned,
     plusInfo: {
       active: isPlus,
       tier: plusTier,

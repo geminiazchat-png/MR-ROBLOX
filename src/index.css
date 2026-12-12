@@ -10,10 +10,22 @@
 
   html {
     background-color: #f6f7fb;
+    color-scheme: light;
   }
 
   html.dark {
     background-color: #0b0f17;
+    color-scheme: dark;
+  }
+
+  html:not(.dark) select option {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  html.dark select option {
+    background-color: #0f172a;
+    color: #f8fafc;
   }
 
   html,

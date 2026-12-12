@@ -35,6 +35,10 @@ import {
   LOCKED_MSG_THEME_IDS,
   LockedBorderId,
   makeDmRoomKey,
+  NOVA_PACK_CATALOG,
+  NOVA_PACK_IDS,
+  NovaPackId,
+  NovaPurchaseRequestRecord,
   PLUS_DURATION_MS,
   PLUS_INTRO_MONTHS,
   PLUS_INTRO_PRICE_AZN,
@@ -187,6 +191,77 @@ function asyncRoute(
 export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.Express {
   const app = express();
   app.set('trust proxy', 1);
+
+  let firebaseAuthProxyHost = 'ai-studio-applet-webapp-c7253.firebaseapp.com';
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof parsed?.authDomain === 'string' && parsed.authDomain.trim()) {
+        firebaseAuthProxyHost = parsed.authDomain.trim();
+      }
+    }
+  } catch {
+    // Use default Firebase authDomain
+  }
+
+  app.use('/__/auth', async (req, res) => {
+    try {
+      const targetUrl = `https://${firebaseAuthProxyHost}${req.originalUrl}`;
+      const fwdHeaders: Record<string, string> = {};
+      for (const h of ['accept', 'accept-language', 'content-type', 'cookie']) {
+        const val = req.headers[h];
+        if (typeof val === 'string' && val) fwdHeaders[h] = val;
+      }
+
+      let rawBody: Buffer | undefined;
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        rawBody = await new Promise<Buffer>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          req.on('data', (c: Buffer) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          req.on('end', () => resolve(Buffer.concat(chunks)));
+          req.on('error', reject);
+        });
+      }
+
+      const upstream = await fetch(targetUrl, {
+        method: req.method,
+        headers: fwdHeaders,
+        body: rawBody && rawBody.length > 0 ? new Uint8Array(rawBody) : undefined,
+        redirect: 'manual',
+      });
+
+      res.status(upstream.status);
+      const getSetCookie = (upstream.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+      const cookies = typeof getSetCookie === 'function' ? getSetCookie.call(upstream.headers) : [];
+      if (cookies.length > 0) {
+        res.setHeader(
+          'set-cookie',
+          cookies.map((c) => c.replace(/;\s*Domain=[^;]+/gi, '')),
+        );
+      }
+
+      upstream.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (
+          lower === 'set-cookie' ||
+          lower === 'content-encoding' ||
+          lower === 'content-length' ||
+          lower === 'transfer-encoding' ||
+          lower === 'x-frame-options'
+        ) {
+          return;
+        }
+        res.setHeader(key, value);
+      });
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.send(buf);
+    } catch {
+      res.status(502).send('Auth proxy unavailable');
+    }
+  });
+
   app.use(express.json({ limit: '10mb' }));
 
   const foregroundActiveAtMap = new Map<string, number>();
@@ -268,7 +343,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       {
         itemKey: string;
         label: string;
-        category: 'plus' | 'theme' | 'border';
+        category: 'plus' | 'theme' | 'border' | 'nova';
         defaultPriceAzn: number;
         permanentPriceAzn: number;
         regularPriceAzn: number;
@@ -288,7 +363,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     const defs: Array<{
       itemKey: string;
       label: string;
-      category: 'plus' | 'theme' | 'border';
+      category: 'plus' | 'theme' | 'border' | 'nova';
       defaultPriceAzn: number;
     }> = [
       {
@@ -330,6 +405,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         label: `Profil Kənarlığı: ${BORDER_CATALOG[bid].label}`,
         category: 'border',
         defaultPriceAzn: BORDER_CATALOG[bid].priceAzn,
+      });
+    }
+    for (const pid of NOVA_PACK_IDS) {
+      defs.push({
+        itemKey: `nova:${pid}`,
+        label: `NOVA Paketi: ${NOVA_PACK_CATALOG[pid].label}`,
+        category: 'nova',
+        defaultPriceAzn: NOVA_PACK_CATALOG[pid].priceAzn,
       });
     }
     for (const d of defs) {
@@ -996,6 +1079,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         novaCycleActiveMs: novaTick.record.cycleActiveMs,
         novaClaimedTierIndex: novaTick.record.claimedTierIndex,
         novaTotalActiveMs: novaTick.record.totalActiveMs,
+        novaDailyEarned: novaTick.record.dailyEarnedNova ?? 0,
         awardedNova: novaTick.awardedNova,
         awardedMilestones: novaTick.awardedMilestones,
       });
@@ -1536,6 +1620,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         plusReqs,
         themeReqs,
         borderReqs,
+        novaReqs,
         regReqs,
         allReadsMap,
         deliveredMapRaw,
@@ -1553,6 +1638,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getPlusRequests(),
         store.getThemeRequests(),
         store.getBorderRequests(),
+        store.getNovaRequests(),
         store.getRegistrationRequests(),
         store.getAllRoomReadsMap(),
         store.getRoomDeliveredMap(),
@@ -1651,6 +1737,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const pendingPlusReqsCount = plusReqs.filter((r) => r.status === 'pending').length;
       const pendingThemeReqsCount = themeReqs.filter((r) => r.status === 'pending').length;
       const pendingBorderReqsCount = borderReqs.filter((r) => r.status === 'pending').length;
+      const pendingNovaReqsCount = novaReqs.filter((r) => r.status === 'pending').length;
       const pendingRegReqsCount = regReqs.filter((r) => r.status === 'pending').length;
       const adminPendingRequestsCount =
         authUser.role === 'admin'
@@ -1658,6 +1745,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             pendingPlusReqsCount +
             pendingThemeReqsCount +
             pendingBorderReqsCount +
+            pendingNovaReqsCount +
             pendingRegReqsCount
           : 0;
 
@@ -2074,6 +2162,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         plusRequests,
         themeRequests,
         borderRequests,
+        novaRequests,
         registrationRequests,
         groups,
         phoneRequests,
@@ -2085,6 +2174,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getPlusRequests(),
         store.getThemeRequests(),
         store.getBorderRequests(),
+        store.getNovaRequests(),
         store.getRegistrationRequests(),
         store.getAllGroups(),
         store.getAllPhoneRequestsWithUsers(),
@@ -2116,6 +2206,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         plusRequests,
         themeRequests,
         borderRequests,
+        novaRequests,
         registrationRequests: registrationRequests.map((r) => ({
           id: r.id,
           requestedName: r.requestedName,
@@ -4624,6 +4715,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         'plus:ultra_regular',
         ...GAMING_MSG_THEME_IDS.map((t) => `theme:${t}`),
         ...LOCKED_BORDER_IDS.map((b) => `border:${b}`),
+        ...NOVA_PACK_IDS.map((p) => `nova:${p}`),
       ]);
       if (!validKeys.has(itemKey)) {
         res.status(400).json({ error: 'Naməlum qiymət kateqoriyası' });
@@ -4640,6 +4732,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         if (itemKey.startsWith('theme:')) {
           const tid = itemKey.slice('theme:'.length) as GamingMsgTheme;
           return GAMING_THEME_CATALOG[tid]?.priceAzn ?? 1.99;
+        }
+        if (itemKey.startsWith('nova:')) {
+          const pid = itemKey.slice('nova:'.length) as NovaPackId;
+          return NOVA_PACK_CATALOG[pid]?.priceAzn ?? 2.99;
         }
         const bid = itemKey.slice('border:'.length) as LockedBorderId;
         return BORDER_CATALOG[bid]?.priceAzn ?? 5.99;
@@ -5180,6 +5276,197 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       res.status(400).json({ error: 'Məhsul növü yanlışdır' });
+    }),
+  );
+
+  // --- NOVA PACKAGE PURCHASE REQUESTS & ADMIN APPROVAL ---
+  app.get(
+    '/api/nova/status',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const list = await store.getNovaRequests();
+      const pendingRequests = list.filter(
+        (r) => r.userId === authUser.id && r.status === 'pending',
+      );
+      res.json({ pendingRequests });
+    }),
+  );
+
+  app.post(
+    '/api/nova/request',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const packIdRaw = typeof req.body?.packId === 'string' ? req.body.packId : '';
+      if (!NOVA_PACK_IDS.includes(packIdRaw as NovaPackId)) {
+        res.status(400).json({ error: 'Keçərli NOVA paketi seçilməyib' });
+        return;
+      }
+      const packId = packIdRaw as NovaPackId;
+      const packMeta = NOVA_PACK_CATALOG[packId];
+
+      const [novaRequests, priceOverrides] = await Promise.all([
+        store.getNovaRequests(),
+        store.getPriceOverrides(),
+      ]);
+      if (
+        novaRequests.some(
+          (r) => r.userId === authUser.id && r.packId === packId && r.status === 'pending',
+        )
+      ) {
+        res.status(409).json({
+          error: 'Bu NOVA paketi üçün artıq yoxlamada olan sifarişiniz var. Yoxlamadan sonra balansınıza əlavə ediləcək.',
+        });
+        return;
+      }
+
+      const paymentMethodRaw = req.body?.paymentMethod;
+      if (paymentMethodRaw !== 'm10' && paymentMethodRaw !== 'card') {
+        res.status(400).json({ error: 'Ödəniş üsulunu seçin (m10 və ya Bank kartı)' });
+        return;
+      }
+      const paymentMethod: PlusPaymentMethod = paymentMethodRaw;
+      const last4Raw = typeof req.body?.last4 === 'string' ? req.body.last4 : '';
+      if (!/^\d{4}$/.test(last4Raw)) {
+        res.status(400).json({
+          error:
+            paymentMethod === 'm10'
+              ? 'Nömrənizin son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)'
+              : 'Göndərən kartın son 4 rəqəmini düzgün daxil edin (yalnız 4 rəqəm, boşluqsuz)',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const effectivePrice = getEffectivePrice(
+        `nova:${packId}`,
+        packMeta.priceAzn,
+        priceOverrides,
+        now,
+      ).priceAzn;
+      const reqRecord: NovaPurchaseRequestRecord = {
+        id: `nreq-${crypto.randomUUID()}`,
+        userId: authUser.id,
+        username: authUser.username,
+        packId,
+        novaAmount: packMeta.novaAmount,
+        priceAzn: effectivePrice,
+        paymentMethod,
+        last4: last4Raw,
+        status: 'pending',
+        createdAt: now,
+        resolvedAt: null,
+      };
+      await store.createNovaRequest(reqRecord);
+
+      const admins = await store.getAdmins();
+      const methodLabel = paymentMethod === 'm10' ? 'm10' : 'Bank kartı';
+      for (const adm of admins) {
+        const notifId = `notif-${crypto.randomUUID()}`;
+        const title = `NOVA Paketi Sifarişi: ${packMeta.label}`;
+        const body = `${authUser.username} ${packMeta.label} (${effectivePrice.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) almaq üçün sorğu göndərdi.`;
+        await store.createNotification({
+          id: notifId,
+          user_id: adm.id,
+          title,
+          body,
+          type: 'nova_request',
+          is_read: 0,
+          created_at: now,
+        });
+        bgBroadcast(
+          realtime.sendToUser(adm.id, {
+            type: 'admin:phone-request',
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: 'nova_request',
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
+      }
+
+      res.json({ ok: true, request: reqRecord });
+    }),
+  );
+
+  app.post(
+    '/api/admin/nova-requests/:id/resolve',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const decision = req.body?.decision;
+      if (decision !== 'approved' && decision !== 'rejected') {
+        res.status(400).json({ error: 'Qərar yanlışdır' });
+        return;
+      }
+      const now = Date.now();
+      const nr = await store.resolveNovaRequest(req.params.id, decision, now);
+      if (!nr) {
+        res.status(404).json({ error: 'NOVA sifarişi tapılmadı' });
+        return;
+      }
+
+      if (decision === 'approved') {
+        await store.adjustUserNova(nr.userId, nr.novaAmount, false);
+      }
+
+      const notifId = `notif-${crypto.randomUUID()}`;
+      const title =
+        decision === 'approved'
+          ? `+${nr.novaAmount} NOVA Balansınıza Əlavə Edildi!`
+          : `${nr.novaAmount} NOVA Sifarişi Təsdiqlənmədi`;
+      const body =
+        decision === 'approved'
+          ? `Təbriklər! Yoxlama tamamlandı — ${nr.novaAmount} NOVA hesabınıza köçürüldü.`
+          : 'Ödəniş yoxlaması təsdiqlənmədi.';
+      await store.createNotification({
+        id: notifId,
+        user_id: nr.userId,
+        title,
+        body,
+        type: `nova_${decision}`,
+        is_read: 0,
+        created_at: now,
+      });
+
+      const [updatedUser, enrich] = await Promise.all([
+        store.getUserById(nr.userId),
+        getUserEnrichmentMaps(),
+      ]);
+      if (updatedUser) {
+        const sanitized = sanitizeUser(
+          updatedUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+          enrich.emailsMap,
+          enrich.novaMap,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(
+          realtime.sendToUser(nr.userId, {
+            type: 'me:updated',
+            user: sanitized,
+            notification: {
+              id: notifId,
+              title,
+              body,
+              type: `nova_${decision}`,
+              isRead: false,
+              createdAt: now,
+            },
+          }),
+        );
+      }
+      res.json({ ok: true, decision, request: nr });
     }),
   );
 

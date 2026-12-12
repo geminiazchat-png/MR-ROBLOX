@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
-import { pickGmailWithGoogle } from '../firebaseClient';
+import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
 import { LanguageSwitcher, useT } from '../i18n';
 import {
   DEVICE_META,
@@ -53,7 +53,11 @@ import {
   MSG_GAMING_THEME_CATALOG,
   MsgTheme,
   NOVA_CYCLE_DURATION_MS,
+  NOVA_DAILY_MAX_EARN,
+  NOVA_PACK_CATALOG,
   NOVA_TIME_MILESTONES,
+  NovaPackId,
+  NovaPurchaseRequestRecord,
   PlusPaymentMethod,
   PlusPlan,
   PlusRequestRecord,
@@ -186,6 +190,14 @@ export function ProfileModal({
   const [borderPayBusy, setBorderPayBusy] = useState(false);
   const borderCheckoutRef = useRef<HTMLDivElement>(null);
 
+  // NOVA Packages Purchase State
+  const [pendingNovaReqs, setPendingNovaReqs] = useState<NovaPurchaseRequestRecord[]>([]);
+  const [checkoutNovaPackId, setCheckoutNovaPackId] = useState<NovaPackId | null>(null);
+  const [novaPayMethod, setNovaPayMethod] = useState<PlusPaymentMethod | null>(null);
+  const [novaLast4, setNovaLast4] = useState('');
+  const [novaPayBusy, setNovaPayBusy] = useState(false);
+  const novaCheckoutRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (initialSection === 'nova') {
       const id = window.setTimeout(() => {
@@ -238,6 +250,10 @@ export function ProfileModal({
       .then((res) => setPendingBorderReqs(res.pendingRequests || []))
       .catch(() => {});
 
+    apiFetch<{ pendingRequests: NovaPurchaseRequestRecord[] }>('/api/nova/status')
+      .then((res) => setPendingNovaReqs(res.pendingRequests || []))
+      .catch(() => {});
+
     if (!initialPricing || Object.keys(initialPricing).length === 0) {
       apiFetch<{ pricing: PricingMap }>('/api/pricing')
         .then((res) => {
@@ -252,6 +268,7 @@ export function ProfileModal({
     me.plusInfo?.ultraMonthsPurchased,
     me.unlockedThemes.length,
     me.unlockedBorders?.length,
+    me.novaBalance,
     initialPricing,
   ]);
 
@@ -314,15 +331,30 @@ export function ProfileModal({
     }
   }
 
+  useEffect(() => {
+    let cancelled = false;
+    consumeGoogleRedirectResult('profile').then((picked) => {
+      if (cancelled || !picked) return;
+      setEmail(picked.email);
+      setSuccess(`Google hesabınızdan seçildi: ${picked.email}`);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   async function handlePickGoogleForProfile() {
     setError('');
     setPickingGoogleEmail(true);
     try {
-      const picked = await pickGmailWithGoogle();
+      const picked = await pickGmailWithGoogle('profile');
+      if ('redirected' in picked) {
+        return;
+      }
       setEmail(picked.email);
+      setPickingGoogleEmail(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Google hesabı seçilə bilmədi');
-    } finally {
       setPickingGoogleEmail(false);
     }
   }
@@ -604,6 +636,61 @@ export function ProfileModal({
       setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
     } finally {
       setBorderPayBusy(false);
+    }
+  }
+
+  function handleStartNovaPackPurchase(packId: NovaPackId) {
+    setError('');
+    setSuccess('');
+    setCheckoutNovaPackId(packId);
+    setNovaPayMethod(null);
+    setNovaLast4('');
+    window.setTimeout(() => {
+      novaCheckoutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }
+
+  async function handleSubmitNovaRequest() {
+    if (!checkoutNovaPackId) return;
+    if (!novaPayMethod) {
+      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      return;
+    }
+    if (!/^\d{4}$/.test(novaLast4)) {
+      setError(
+        novaPayMethod === 'm10'
+          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
+          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+      );
+      return;
+    }
+    setNovaPayBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const res = await apiFetch<{ ok: boolean; request: NovaPurchaseRequestRecord }>(
+        '/api/nova/request',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            packId: checkoutNovaPackId,
+            paymentMethod: novaPayMethod,
+            last4: novaLast4,
+          }),
+        },
+      );
+      setPendingNovaReqs((prev) => [res.request, ...prev]);
+      const packMeta = NOVA_PACK_CATALOG.find((p) => p.id === checkoutNovaPackId);
+      setCheckoutNovaPackId(null);
+      setNovaPayMethod(null);
+      setNovaLast4('');
+      setSuccess(
+        `Sifarişiniz qeydə alındı! Yoxlamadan sonra ${packMeta?.label || 'NOVA'} balansınıza əlavə ediləcək.`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+    } finally {
+      setNovaPayBusy(false);
     }
   }
 
@@ -1101,24 +1188,34 @@ export function ProfileModal({
             </div>
           </div>
 
-          {/* NOVA Currency Wallet & Time Milestone Rewards */}
+          {/* NOVA Currency Wallet, Daily Milestones & Purchase Packages */}
           {(() => {
             const myNova = Math.max(0, Math.floor(me.novaBalance ?? 0));
             const cycleActiveMs = Math.max(0, Number(me.novaCycleActiveMs ?? 0));
             const claimedIdx =
               typeof me.novaClaimedTierIndex === 'number' ? me.novaClaimedTierIndex : -1;
+            const dailyEarned = Math.min(
+              NOVA_DAILY_MAX_EARN,
+              Math.max(
+                0,
+                Math.floor(
+                  me.novaDailyEarned ??
+                    (claimedIdx >= NOVA_TIME_MILESTONES.length - 1 ? NOVA_DAILY_MAX_EARN : 0),
+                ),
+              ),
+            );
+            const dailyLimitReached =
+              dailyEarned >= NOVA_DAILY_MAX_EARN ||
+              claimedIdx >= NOVA_TIME_MILESTONES.length - 1;
             const cycleProgressPct = Math.min(
               100,
               Math.round((cycleActiveMs / NOVA_CYCLE_DURATION_MS) * 100),
             );
-            const activeMinutes = Math.floor(cycleActiveMs / 60_000);
-            const nextMilestone =
-              NOVA_TIME_MILESTONES.find((_, idx) => idx > claimedIdx) ||
-              NOVA_TIME_MILESTONES[0];
-            const remainingToNextMin = Math.max(
-              0,
-              Math.ceil((nextMilestone.ms - cycleActiveMs) / 60_000),
-            );
+            const activeMinutes = Math.min(40, Math.floor(cycleActiveMs / 60_000));
+            const nextMilestone = NOVA_TIME_MILESTONES.find((_, idx) => idx > claimedIdx) || null;
+            const remainingToNextMin = nextMilestone
+              ? Math.max(0, Math.ceil((nextMilestone.ms - cycleActiveMs) / 60_000))
+              : 0;
 
             return (
               <div
@@ -1135,11 +1232,11 @@ export function ProfileModal({
                         <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
                           <span>NOVA Balansım</span>
                           <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                            Həmişəlik qalır
+                            Gündə max {NOVA_DAILY_MAX_EARN} NOVA
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                          Saytda vaxt keçirərək və manatla alışlardan NOVA qazanın
+                          40 dəq aktiv vaxtda gündə maksimum {NOVA_DAILY_MAX_EARN} NOVA qazanın və ya NOVA paketi alın
                         </p>
                       </div>
                     </div>
@@ -1156,12 +1253,21 @@ export function ProfileModal({
 
                   {/* Active Time Cycle Progress Bar */}
                   <div className="mt-3 space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      <span>Aktiv vaxt (cari 1 saatlıq dövr): {activeMinutes} / 60 dəq</span>
-                      <span className="text-amber-700 dark:text-amber-300">
-                        Növbəti: {nextMilestone.label} (+{nextMilestone.reward} NOVA
-                        {remainingToNextMin > 0 ? ` · ~${remainingToNextMin} dəq` : ''})
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span>
+                        Bugünkü aktiv vaxt: {activeMinutes} / 40 dəq · Limit: {dailyEarned} /{' '}
+                        {NOVA_DAILY_MAX_EARN} NOVA
                       </span>
+                      {dailyLimitReached || !nextMilestone ? (
+                        <span className="font-bold text-emerald-600 dark:text-emerald-300">
+                          Bugünkü limit doldu · 00:00-da yenilənir
+                        </span>
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-300">
+                          Növbəti: {nextMilestone.label} (+{nextMilestone.reward} NOVA
+                          {remainingToNextMin > 0 ? ` · ~${remainingToNextMin} dəq` : ''})
+                        </span>
+                      )}
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
                       <div
@@ -1171,22 +1277,25 @@ export function ProfileModal({
                     </div>
                   </div>
 
-                  {/* 5 Time Reward Milestones */}
-                  <div className="mt-3 grid grid-cols-5 gap-1.5">
+                  {/* 3 Daily Time Reward Milestones (10m +1, +10m +2, +20m +5 = 8/day) */}
+                  <div className="mt-3 grid grid-cols-3 gap-2">
                     {NOVA_TIME_MILESTONES.map((m, idx) => {
-                      const claimed = idx <= claimedIdx;
+                      const claimed = idx <= claimedIdx || dailyEarned >= NOVA_DAILY_MAX_EARN;
                       return (
                         <div
                           key={m.minutes}
-                          className={`flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition ${
+                          className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition ${
                             claimed
                               ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                               : 'border-slate-200/80 bg-white/75 text-slate-700 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-200'
                           }`}
                         >
-                          <span className="text-[10px] font-bold">{m.label}</span>
-                          <span className="mt-0.5 inline-flex items-center gap-0.5 font-mono-num text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
-                            <NovaIcon sizeClass="h-3 w-3" />+{m.reward}
+                          <span className="text-[11px] font-bold">{m.label}</span>
+                          <span className="text-[9px] font-semibold text-slate-500 dark:text-slate-400">
+                            {m.stepLabel}
+                          </span>
+                          <span className="mt-0.5 inline-flex items-center gap-0.5 font-mono-num text-xs font-extrabold text-amber-600 dark:text-amber-300">
+                            <NovaIcon sizeClass="h-3.5 w-3.5" />+{m.reward}
                           </span>
                           {claimed && (
                             <span className="mt-0.5 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
@@ -1199,9 +1308,261 @@ export function ProfileModal({
                   </div>
 
                   <div className="mt-2.5 rounded-xl border border-amber-400/25 bg-white/65 px-3 py-2 text-[11px] text-slate-600 dark:bg-slate-900/65 dark:text-slate-300">
-                    Manatla alınan məhsullarda yuvarlaq qiymətin <strong>5 qatı</strong> qədər NOVA
-                    qazanırsınız, <strong>15 qatı</strong> NOVA (və ya xüsusi qiymət) ilə isə istənilən
-                    məhsulu dərhal ala bilərsiniz. {t.novaActiveHint}.
+                    10 dəq keçdikdə +1, əlavə 10 dəq (20 dəq) +2, əlavə 20 dəq (40 dəq) +5 NOVA
+                    olmaqla gündə max <strong>8 NOVA</strong> qazana bilərsiniz (gecə saat 00:00-dan
+                    sonra yenilənir). {t.novaActiveHint}.
+                  </div>
+
+                  {/* NOVA Purchase Packages */}
+                  <div className="mt-3.5 space-y-2.5 border-t border-amber-400/25 pt-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        NOVA Al (Paketlər)
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Balansınızı dərhal artırın
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {NOVA_PACK_CATALOG.map((pack) => {
+                        const livePack = getLivePrice(`nova:${pack.id}`, pack.priceAzn);
+                        const pendingPackReq = pendingNovaReqs.find((r) => r.packId === pack.id);
+                        return (
+                          <div
+                            key={pack.id}
+                            className={`flex flex-col justify-between gap-2 rounded-xl border p-3 transition ${
+                              pendingPackReq
+                                ? 'border-amber-400/60 bg-amber-50/70 dark:border-amber-500/40 dark:bg-amber-950/30'
+                                : 'border-amber-300/60 bg-white/85 hover:border-amber-400 dark:border-amber-500/30 dark:bg-slate-900/80'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <NovaIcon sizeClass="h-5 w-5" />
+                                <div>
+                                  <div className="font-mono-num text-sm font-extrabold text-slate-900 dark:text-white">
+                                    {pack.novaAmount}
+                                  </div>
+                                  <div className="text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                                    NOVA
+                                  </div>
+                                </div>
+                              </div>
+                              {pack.badge && (
+                                <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-700 dark:text-amber-300">
+                                  {pack.badge}
+                                </span>
+                              )}
+                            </div>
+
+                            {pendingPackReq ? (
+                              <span className="rounded-lg bg-amber-500/20 px-2 py-1.5 text-center text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                                Yoxlanılır...
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleStartNovaPackPurchase(pack.id)}
+                                className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-2.5 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-105"
+                              >
+                                <CreditCard className="h-3.5 w-3.5" />
+                                {livePack.isPromoActive && (
+                                  <span className="text-[10px] line-through opacity-75">
+                                    {livePack.regularPriceAzn.toFixed(2)}
+                                  </span>
+                                )}
+                                <span>{livePack.priceAzn.toFixed(2)} ₼</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {pendingNovaReqs.length > 0 && (
+                      <div className="space-y-1.5">
+                        {pendingNovaReqs.map((nr) => (
+                          <div
+                            key={nr.id}
+                            className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+                          >
+                            <strong>{nr.novaAmount} NOVA</strong> paketi üçün ödəniş sorğunuz (
+                            {nr.priceAzn.toFixed(2)} ₼ ·{' '}
+                            {nr.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · son 4: {nr.last4}
+                            ) qeydə alınıb. Yoxlamadan sonra balansınıza əlavə ediləcək.
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {checkoutNovaPackId &&
+                      (() => {
+                        const selectedPackMeta = NOVA_PACK_CATALOG.find(
+                          (p) => p.id === checkoutNovaPackId,
+                        );
+                        if (!selectedPackMeta) return null;
+                        const livePack = getLivePrice(
+                          `nova:${selectedPackMeta.id}`,
+                          selectedPackMeta.priceAzn,
+                        );
+                        return (
+                          <div
+                            ref={novaCheckoutRef}
+                            className="space-y-3 rounded-2xl border border-amber-400/70 bg-slate-50/95 p-3.5 text-xs dark:border-amber-500/40 dark:bg-slate-900/95"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {selectedPackMeta.label} paketi — ödəniş üsulunu seçin (
+                                {livePack.priceAzn.toFixed(2)} ₼)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCheckoutNovaPackId(null);
+                                  setNovaPayMethod(null);
+                                  setNovaLast4('');
+                                }}
+                                className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                              >
+                                Bağla
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNovaPayMethod('m10');
+                                  setNovaLast4('');
+                                  setError('');
+                                }}
+                                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                                  novaPayMethod === 'm10'
+                                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                }`}
+                              >
+                                <Wallet className="h-4 w-4 text-emerald-500" />
+                                <span>m10</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNovaPayMethod('card');
+                                  setNovaLast4('');
+                                  setError('');
+                                }}
+                                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                                  novaPayMethod === 'card'
+                                    ? 'border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-blue-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                                }`}
+                              >
+                                <CreditCard className="h-4 w-4 text-blue-500" />
+                                <span>Bank kartı</span>
+                              </button>
+                            </div>
+
+                            {novaPayMethod && (
+                              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
+                                <div>
+                                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                    Ödənişi bu hesaba göndərin ({livePack.priceAzn.toFixed(2)} ₼):
+                                  </div>
+                                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
+                                    <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
+                                      {novaPayMethod === 'm10'
+                                        ? M10_TARGET_NUMBER
+                                        : BANK_CARD_TARGET_NUMBER}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCopyRequisite(
+                                          novaPayMethod,
+                                          novaPayMethod === 'm10'
+                                            ? M10_TARGET_NUMBER
+                                            : BANK_CARD_TARGET_NUMBER,
+                                        )
+                                      }
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                                    >
+                                      {copiedRequisite === novaPayMethod ? (
+                                        <>
+                                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                                          <span>Kopyalandı</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="h-3.5 w-3.5" />
+                                          <span>Kopyala</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  <label
+                                    htmlFor="nova-sender-last4"
+                                    className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                                  >
+                                    {novaPayMethod === 'm10'
+                                      ? 'Nömrənizin son 4 rəqəmini qeyd edin'
+                                      : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                                  </label>
+                                  <input
+                                    id="nova-sender-last4"
+                                    type="text"
+                                    inputMode="numeric"
+                                    pattern="[0-9]*"
+                                    maxLength={4}
+                                    value={novaLast4}
+                                    onKeyDown={(e) => {
+                                      if (e.key === ' ') e.preventDefault();
+                                    }}
+                                    onChange={(e) =>
+                                      setNovaLast4(e.target.value.replace(/\D/g, '').slice(0, 4))
+                                    }
+                                    placeholder="xxxx"
+                                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono-num text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                                  />
+                                </div>
+
+                                <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                  Yoxlamadan sonra {selectedPackMeta.novaAmount} NOVA balansınıza əlavə
+                                  ediləcək.
+                                </div>
+
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCheckoutNovaPackId(null);
+                                      setNovaPayMethod(null);
+                                      setNovaLast4('');
+                                    }}
+                                    className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                  >
+                                    Ləğv et
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={novaPayBusy || novaLast4.length !== 4}
+                                    onClick={handleSubmitNovaRequest}
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                    {novaPayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                   </div>
                 </div>
               </div>

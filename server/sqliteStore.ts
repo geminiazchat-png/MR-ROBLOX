@@ -12,11 +12,14 @@ import {
   DbUser,
   GroupRecord,
   createEmptyNovaRecord,
+  getBakuDateKey,
   LOCKED_BORDER_IDS,
   LockedBorderId,
   MessageRow,
   NOVA_CYCLE_DURATION_MS,
+  NOVA_DAILY_MAX_EARN,
   NOVA_TIME_MILESTONES,
+  NovaPurchaseRequestRecord,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
@@ -36,7 +39,16 @@ export function createSqliteStore(): ChatStore {
   return {
     mode: 'sqlite',
     async ensureSeeded() {
-      // Seeded synchronously in server/db.ts
+      const epochRow = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('onboarding_epoch_v3_done') as { value: string } | undefined;
+      if (epochRow?.value !== '1') {
+        db.prepare('UPDATE users SET first_login_completed = 0').run();
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'onboarding_epoch_v3_done',
+          '1',
+        );
+      }
     },
     async getVaultKey() {
       return vaultKey;
@@ -1348,6 +1360,8 @@ export function createSqliteStore(): ChatStore {
               typeof v.claimedTierIndex === 'number' ? Math.trunc(v.claimedTierIndex) : -1,
             lastTickAt: Math.max(0, Number(v.lastTickAt) || 0),
             totalActiveMs: Math.max(0, Number(v.totalActiveMs) || 0),
+            dailyDateKey: typeof v.dailyDateKey === 'string' ? v.dailyDateKey : undefined,
+            dailyEarnedNova: Math.max(0, Math.floor(Number(v.dailyEarnedNova) || 0)),
             updatedAt: Math.max(0, Number(v.updatedAt) || 0),
           };
         }
@@ -1360,12 +1374,28 @@ export function createSqliteStore(): ChatStore {
     async tickUserNovaActivity(userId, isForeground, now = Date.now()) {
       const map = await this.getUserNovaMap();
       const prev = map[userId] || createEmptyNovaRecord(now);
+      const todayKey = getBakuDateKey(now);
+      const isSameDay = prev.dailyDateKey === todayKey;
       const awardedMilestones: Array<{ minutes: number; reward: number; label: string }> = [];
       let awardedNova = 0;
+
+      const baseCycleMs = isSameDay ? Math.max(0, prev.cycleActiveMs) : 0;
+      const baseClaimedIdx = isSameDay
+        ? Math.min(NOVA_TIME_MILESTONES.length - 1, prev.claimedTierIndex)
+        : -1;
+      let dailyEarnedNova = isSameDay
+        ? Math.min(NOVA_DAILY_MAX_EARN, Math.max(0, Math.floor(Number(prev.dailyEarnedNova || 0))))
+        : 0;
+      const balanceStart = Math.max(0, Math.floor(prev.balance));
 
       if (!isForeground) {
         const next: UserNovaRecord = {
           ...prev,
+          balance: balanceStart,
+          cycleActiveMs: Math.min(NOVA_CYCLE_DURATION_MS, baseCycleMs),
+          claimedTierIndex: baseClaimedIdx,
+          dailyDateKey: todayKey,
+          dailyEarnedNova,
           lastTickAt: 0,
           updatedAt: now,
         };
@@ -1377,29 +1407,31 @@ export function createSqliteStore(): ChatStore {
         return { record: next, awardedNova: 0, awardedMilestones: [] };
       }
 
-      const gap = prev.lastTickAt > 0 ? now - prev.lastTickAt : 0;
+      const gap = isSameDay && prev.lastTickAt > 0 ? now - prev.lastTickAt : 0;
       const delta = gap > 0 && gap <= 90_000 ? gap : 0;
-      let cycleActiveMs = Math.max(0, prev.cycleActiveMs) + delta;
       const totalActiveMs = Math.max(0, prev.totalActiveMs) + delta;
-      let claimedTierIndex = prev.claimedTierIndex;
-      let balance = Math.max(0, Math.floor(prev.balance));
+      let cycleActiveMs = Math.min(NOVA_CYCLE_DURATION_MS, baseCycleMs + delta);
+      let claimedTierIndex = baseClaimedIdx;
+      let balance = balanceStart;
 
-      for (let i = 0; i < NOVA_TIME_MILESTONES.length; i += 1) {
-        const m = NOVA_TIME_MILESTONES[i];
-        if (i > claimedTierIndex && cycleActiveMs >= m.ms) {
-          balance += m.reward;
-          awardedNova += m.reward;
-          claimedTierIndex = i;
-          awardedMilestones.push({ minutes: m.minutes, reward: m.reward, label: m.label });
+      if (dailyEarnedNova < NOVA_DAILY_MAX_EARN) {
+        for (let i = 0; i < NOVA_TIME_MILESTONES.length; i += 1) {
+          const m = NOVA_TIME_MILESTONES[i];
+          if (
+            i > claimedTierIndex &&
+            cycleActiveMs >= m.ms &&
+            dailyEarnedNova < NOVA_DAILY_MAX_EARN
+          ) {
+            const grant = Math.min(m.reward, NOVA_DAILY_MAX_EARN - dailyEarnedNova);
+            if (grant > 0) {
+              balance += grant;
+              dailyEarnedNova += grant;
+              awardedNova += grant;
+              awardedMilestones.push({ minutes: m.minutes, reward: grant, label: m.label });
+            }
+            claimedTierIndex = i;
+          }
         }
-      }
-
-      while (
-        cycleActiveMs >= NOVA_CYCLE_DURATION_MS &&
-        claimedTierIndex >= NOVA_TIME_MILESTONES.length - 1
-      ) {
-        cycleActiveMs -= NOVA_CYCLE_DURATION_MS;
-        claimedTierIndex = -1;
       }
 
       const next: UserNovaRecord = {
@@ -1408,6 +1440,8 @@ export function createSqliteStore(): ChatStore {
         claimedTierIndex,
         lastTickAt: now,
         totalActiveMs,
+        dailyDateKey: todayKey,
+        dailyEarnedNova,
         updatedAt: now,
       };
       map[userId] = next;
@@ -1518,6 +1552,45 @@ export function createSqliteStore(): ChatStore {
       list[idx] = updated;
       db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
         'border_requests_v1',
+        JSON.stringify(list),
+      );
+      return updated;
+    },
+
+    async getNovaRequests() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('nova_requests_v1') as { value: string } | undefined;
+      if (!row?.value) return [];
+      try {
+        const parsed = JSON.parse(row.value);
+        return Array.isArray(parsed) ? (parsed as NovaPurchaseRequestRecord[]) : [];
+      } catch {
+        return [];
+      }
+    },
+
+    async createNovaRequest(reqItem) {
+      const list = await this.getNovaRequests();
+      list.unshift(reqItem);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'nova_requests_v1',
+        JSON.stringify(list.slice(0, 300)),
+      );
+    },
+
+    async resolveNovaRequest(requestId, decision, resolvedAt) {
+      const list = await this.getNovaRequests();
+      const idx = list.findIndex((r) => r.id === requestId);
+      if (idx === -1) return null;
+      const updated: NovaPurchaseRequestRecord = {
+        ...list[idx],
+        status: decision,
+        resolvedAt,
+      };
+      list[idx] = updated;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'nova_requests_v1',
         JSON.stringify(list),
       );
       return updated;

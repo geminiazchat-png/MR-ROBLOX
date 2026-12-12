@@ -14,7 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ASSETS, apiFetch } from '../api';
-import { pickGmailWithGoogle } from '../firebaseClient';
+import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
 import { LanguageSwitcher, useT } from '../i18n';
 import { UserMe } from '../types';
 import { NoSpaceInput } from './NoSpaceInput';
@@ -178,17 +178,35 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     setError('');
   }
 
+  useEffect(() => {
+    let cancelled = false;
+    consumeGoogleRedirectResult('login').then((picked) => {
+      if (cancelled || !picked) return;
+      setAuthTab('login');
+      setLoginMode('email');
+      setEmailInput(picked.email);
+      setGooglePickedEmail(picked.email);
+      setGoogleIdToken(picked.idToken);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   async function handlePickGoogleGmail() {
     setError('');
     setPickingGoogle(true);
     try {
-      const picked = await pickGmailWithGoogle();
+      const picked = await pickGmailWithGoogle('login');
+      if ('redirected' in picked) {
+        return;
+      }
       setEmailInput(picked.email);
       setGooglePickedEmail(picked.email);
       setGoogleIdToken(picked.idToken);
+      setPickingGoogle(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Google hesabı seçilə bilmədi');
-    } finally {
       setPickingGoogle(false);
     }
   }

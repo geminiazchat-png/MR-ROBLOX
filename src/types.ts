@@ -379,8 +379,10 @@ export const BORDER_CATALOG: AvatarBorderCatalogItem[] = [
   },
 ];
 
+export type PhoneCountryCode = 'AZ' | 'TR' | 'US' | 'GB' | 'DE' | 'RU' | 'FR' | 'CN' | 'JP' | 'AE';
+
 export interface PhoneCountryOption {
-  code: string;
+  code: PhoneCountryCode;
   dialCode: string;
   flag: string;
 }
@@ -415,7 +417,7 @@ export const SITE_LANGUAGES: Array<{ code: SiteLanguage; label: string; flag: st
 export interface PricingItemInfo {
   itemKey: string;
   label: string;
-  category: 'plus' | 'theme' | 'border';
+  category: 'plus' | 'theme' | 'border' | 'nova';
   defaultPriceAzn: number;
   permanentPriceAzn: number;
   regularPriceAzn: number;
@@ -442,14 +444,27 @@ export interface RoomReceipts {
 }
 
 export const NOVA_TIME_MILESTONES = [
-  { minutes: 5, ms: 5 * 60_000, reward: 1, label: '5 dəq' },
-  { minutes: 10, ms: 10 * 60_000, reward: 2, label: '10 dəq' },
-  { minutes: 20, ms: 20 * 60_000, reward: 5, label: '20 dəq' },
-  { minutes: 40, ms: 40 * 60_000, reward: 10, label: '40 dəq' },
-  { minutes: 60, ms: 60 * 60_000, reward: 15, label: '1 saat' },
+  { minutes: 10, ms: 10 * 60_000, reward: 1, label: '10 dəq', stepLabel: '10 dəq' },
+  { minutes: 20, ms: 20 * 60_000, reward: 2, label: '20 dəq', stepLabel: '+10 dəq' },
+  { minutes: 40, ms: 40 * 60_000, reward: 5, label: '40 dəq', stepLabel: '+20 dəq' },
 ] as const;
 
-export const NOVA_CYCLE_DURATION_MS = 60 * 60_000;
+export const NOVA_CYCLE_DURATION_MS = 40 * 60_000;
+export const NOVA_DAILY_MAX_EARN = 8;
+
+export type NovaPackId = 'nova_100' | 'nova_450' | 'nova_1650';
+
+export const NOVA_PACK_CATALOG: Array<{
+  id: NovaPackId;
+  novaAmount: number;
+  priceAzn: number;
+  label: string;
+  badge?: string;
+}> = [
+  { id: 'nova_100', novaAmount: 100, priceAzn: 2.99, label: '100 NOVA' },
+  { id: 'nova_450', novaAmount: 450, priceAzn: 13.99, label: '450 NOVA', badge: 'Populyar' },
+  { id: 'nova_1650', novaAmount: 1650, priceAzn: 39.99, label: '1650 NOVA', badge: 'Ən sərfəli' },
+];
 
 export function getRoundedAznPrice(priceAzn: number): number {
   if (!Number.isFinite(priceAzn) || priceAzn <= 0) return 0;
@@ -507,6 +522,7 @@ export interface UserMe {
   novaCycleActiveMs?: number;
   novaClaimedTierIndex?: number;
   novaTotalActiveMs?: number;
+  novaDailyEarned?: number;
 }
 
 export interface PublicUser {
@@ -605,6 +621,20 @@ export interface BorderRequestRecord {
   username: string;
   borderId: LockedBorderId;
   borderLabel: string;
+  priceAzn: number;
+  paymentMethod: PlusPaymentMethod;
+  last4: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface NovaPurchaseRequestRecord {
+  id: string;
+  userId: string;
+  username: string;
+  packId: NovaPackId;
+  novaAmount: number;
   priceAzn: number;
   paymentMethod: PlusPaymentMethod;
   last4: string;

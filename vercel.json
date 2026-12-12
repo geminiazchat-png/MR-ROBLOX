@@ -4,11 +4,15 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/__/auth/(.*)",
+      "destination": "/api/index?path=__auth/$1"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index?path=$1"
     },
     {
-      "source": "/((?!api/|assets/|src/|sw\\.js$|manifest\\.webmanifest$|pwa-|apple-touch-icon).*)",
+      "source": "/((?!api/|__/auth/|assets/|src/|sw\\.js$|manifest\\.webmanifest$|pwa-|apple-touch-icon).*)",
       "destination": "/index.html"
     }
   ]

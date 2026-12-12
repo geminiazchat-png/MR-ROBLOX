@@ -88,7 +88,7 @@ import {
   RoomReceipts,
   UserMe,
 } from '../types';
-import { signOutGoogle } from '../firebaseClient';
+import { peekGoogleRedirectContext, signOutGoogle } from '../firebaseClient';
 import { LanguageSwitcher, useT } from '../i18n';
 import { AdminModal } from './AdminModal';
 import { Avatar } from './Avatar';
@@ -260,7 +260,9 @@ export function ChatWorkspace({
   const [friendBusyId, setFriendBusyId] = useState<string | null>(null);
 
   // Modals & Popovers & First-login Spotlight Tour
-  const [showProfile, setShowProfile] = useState(false);
+  const [showProfile, setShowProfile] = useState(
+    () => peekGoogleRedirectContext() === 'profile',
+  );
   const [profileFocusNova, setProfileFocusNova] = useState(false);
   const [tourFieldsReady, setTourFieldsReady] = useState(false);
   const [tourReadyToSave, setTourReadyToSave] = useState(false);
@@ -826,6 +828,7 @@ export function ChatWorkspace({
         novaCycleActiveMs?: number;
         novaClaimedTierIndex?: number;
         novaTotalActiveMs?: number;
+        novaDailyEarned?: number;
         awardedNova?: number;
         awardedMilestones?: Array<{ minutes: number; reward: number; label: string }>;
       }>('/api/presence/heartbeat', {
@@ -841,6 +844,7 @@ export function ChatWorkspace({
               novaClaimedTierIndex:
                 res.novaClaimedTierIndex ?? meRef.current.novaClaimedTierIndex,
               novaTotalActiveMs: res.novaTotalActiveMs ?? meRef.current.novaTotalActiveMs,
+              novaDailyEarned: res.novaDailyEarned ?? meRef.current.novaDailyEarned,
             };
             meRef.current = updated;
             setMe(updated);

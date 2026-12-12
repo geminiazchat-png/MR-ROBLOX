@@ -1,5 +1,7 @@
-import { createElement, useEffect, useState } from 'react';
-import { SITE_LANGUAGES, SiteLanguage } from './types';
+import { createElement, useEffect, useRef, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { PhoneCountryCode, SITE_LANGUAGES, SiteLanguage } from './types';
+import { CountryFlag } from './components/CountryFlag';
 
 export const LANG_STORAGE_KEY = 'hichat_lang_v1';
 const LANG_CHANGE_EVENT = 'hichat-lang-change';
@@ -594,6 +596,18 @@ export function useT(): UiStrings {
   return TRANSLATIONS[lang] || TRANSLATIONS.az;
 }
 
+const LANG_FLAG_CODE: Record<SiteLanguage, PhoneCountryCode> = {
+  az: 'AZ',
+  tr: 'TR',
+  en: 'GB',
+  de: 'DE',
+  ru: 'RU',
+  fr: 'FR',
+  zh: 'CN',
+  ja: 'JP',
+  ar: 'AE',
+};
+
 export function LanguageSwitcher({
   compact = false,
   className = '',
@@ -602,23 +616,92 @@ export function LanguageSwitcher({
   className?: string;
 }) {
   const [lang, setLang] = useLanguage();
+  const [open, setOpen] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const activeMeta = SITE_LANGUAGES.find((l) => l.code === lang) || SITE_LANGUAGES[0];
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
 
   return createElement(
-    'select',
+    'div',
     {
-      'aria-label': 'Language',
-      value: lang,
-      onChange: (e: { target: { value: string } }) => setLang(e.target.value as SiteLanguage),
-      className: `rounded-xl border border-slate-200 bg-white text-slate-800 outline-none transition hover:border-blue-400 focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
-        compact ? 'h-8 px-2 text-xs font-semibold' : 'px-2.5 py-1.5 text-xs font-semibold'
-      } ${className}`,
+      ref: wrapperRef,
+      className: `relative inline-block ${className}`,
     },
-    SITE_LANGUAGES.map((l) =>
+    createElement(
+      'button',
+      {
+        type: 'button',
+        'aria-label': 'Language',
+        'aria-expanded': open,
+        'aria-haspopup': 'listbox',
+        onClick: () => setOpen((v) => !v),
+        className: `inline-flex items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-white text-slate-800 outline-none transition hover:border-blue-400 focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
+          compact ? 'h-8 px-2.5 text-xs font-semibold' : 'w-full px-3 py-2 text-xs font-semibold'
+        }`,
+      },
       createElement(
-        'option',
-        { key: l.code, value: l.code },
-        `${l.flag} ${compact ? l.code.toUpperCase() : l.label}`,
+        'span',
+        { className: 'inline-flex items-center gap-2' },
+        createElement(CountryFlag, { code: LANG_FLAG_CODE[activeMeta.code] }),
+        createElement('span', null, compact ? activeMeta.code.toUpperCase() : activeMeta.label),
       ),
+      createElement(ChevronDown, {
+        className: `h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`,
+      }),
     ),
+    open
+      ? createElement(
+          'ul',
+          {
+            role: 'listbox',
+            'aria-label': 'Languages',
+            className:
+              'absolute right-0 top-full z-50 mt-1.5 max-h-64 min-w-[165px] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-700 dark:bg-slate-900',
+          },
+          SITE_LANGUAGES.map((l) => {
+            const isSelected = l.code === lang;
+            return createElement(
+              'li',
+              { key: l.code, role: 'option', 'aria-selected': isSelected },
+              createElement(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => {
+                    setLang(l.code);
+                    setOpen(false);
+                  },
+                  className: `flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
+                    isSelected
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800'
+                  }`,
+                },
+                createElement(CountryFlag, { code: LANG_FLAG_CODE[l.code] }),
+                createElement('span', null, l.label),
+              ),
+            );
+          }),
+        )
+      : null,
   );
 }

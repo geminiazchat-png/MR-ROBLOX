@@ -26,7 +26,11 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     const subPath = u.searchParams.get('path') || '';
     u.searchParams.delete('path');
     const qs = u.searchParams.toString();
-    req.url = `/api/${subPath.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
+    if (subPath.startsWith('__auth/')) {
+      req.url = `/__/auth/${subPath.slice('__auth/'.length)}${qs ? `?${qs}` : ''}`;
+    } else {
+      req.url = `/api/${subPath.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
+    }
   }
 
   try {
