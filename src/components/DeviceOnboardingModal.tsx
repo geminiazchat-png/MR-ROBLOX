@@ -222,10 +222,10 @@ export function DeviceOnboardingModal({
               >
                 <div className="mb-5 text-center">
                   <h2 className="text-2xl font-extrabold tracking-tight text-white">
-                    Cihazınızı seçin
+                    Cihaz seç
                   </h2>
                   <p className="mt-1 text-sm text-slate-400">
-                    Zənglər, bildirişlər və quraşdırma cihazınıza uyğun tənzimlənəcək
+                    Mobil və ya Kompüter seçin — seçiminiz yadda saxlanılacaq
                   </p>
                 </div>
 

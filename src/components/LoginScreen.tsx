@@ -1,19 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
   Globe,
+  KeyRound,
   Lock,
   Mail,
   Phone,
+  RefreshCw,
+  ShieldCheck,
   Sparkles,
   User,
   UserPlus,
   XCircle,
 } from 'lucide-react';
 import { ASSETS, apiFetch } from '../api';
+import {
+  formatCountdownMmSs,
+  formatOtpExpiryClock,
+  sendRegistrationOtpEmail,
+} from '../emailOtp';
 import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
 import { LanguageSwitcher, useT } from '../i18n';
 import { UserMe } from '../types';
@@ -21,16 +30,33 @@ import { NoSpaceInput } from './NoSpaceInput';
 import { PhoneCountryInput } from './PhoneCountryInput';
 
 interface LoginScreenProps {
-  onSuccess: (user: UserMe) => void;
+  onSuccess: (user: UserMe, opts?: { isNewRegistration?: boolean }) => void;
 }
 
 const REG_REQ_STORAGE_KEY = 'hichat_reg_req_v1';
+const OTP_DRAFT_STORAGE_KEY = 'hichat_otp_reg_draft_v1';
 export const TEMP_PASSWORD_STORAGE_KEY = 'hichat_temp_password_v1';
 
 interface SavedRegistrationRequest {
   requestId: string;
   claimToken: string;
   requestedName: string;
+}
+
+interface SavedOtpDraft {
+  username: string;
+  email: string;
+  challengeId?: string;
+  expiresAt?: number;
+  limitBlockedDateKey?: string;
+}
+
+interface OtpQuotaResponse {
+  dateKey: string;
+  count: number;
+  limit: number;
+  remaining: number;
+  limitReached: boolean;
 }
 
 interface RegistrationStatusResponse {
@@ -41,6 +67,9 @@ interface RegistrationStatusResponse {
   password: string | null;
   claimed: boolean;
 }
+
+const isValidComEmail = (v: string) =>
+  !/\s/.test(v) && /^[^\s@]+@[^\s@]+\.com$/i.test(v);
 
 function GoogleLogo({ className = 'h-4 w-4' }: { className?: string }) {
   return (
@@ -65,6 +94,32 @@ function GoogleLogo({ className = 'h-4 w-4' }: { className?: string }) {
   );
 }
 
+function readOtpDraft(): SavedOtpDraft | null {
+  try {
+    const raw = localStorage.getItem(OTP_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedOtpDraft;
+    if (parsed && typeof parsed.username === 'string' && typeof parsed.email === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function saveOtpDraft(draft: SavedOtpDraft | null) {
+  try {
+    if (!draft) {
+      localStorage.removeItem(OTP_DRAFT_STORAGE_KEY);
+    } else {
+      localStorage.setItem(OTP_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const t = useT();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
@@ -82,10 +137,19 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Direct Registration state
+  // OTP Registration State
   const [regUsername, setRegUsername] = useState('');
-  const [regBusy, setRegBusy] = useState(false);
+  const [regEmail, setRegEmail] = useState('');
+  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
+  const [otpRemainingMs, setOtpRemainingMs] = useState<number>(0);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
   const [regError, setRegError] = useState('');
+  const [regInfo, setRegInfo] = useState('');
+  const [nextDayResumeMsg, setNextDayResumeMsg] = useState('');
+  const [quota, setQuota] = useState<OtpQuotaResponse | null>(null);
 
   // Legacy pending approval tracker (only shown if a pending request already exists in localStorage)
   const [savedReq, setSavedReq] = useState<SavedRegistrationRequest | null>(() => {
@@ -100,6 +164,64 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   });
   const [regStatus, setRegStatus] = useState<RegistrationStatusResponse | null>(null);
   const [claiming, setClaiming] = useState(false);
+
+  const syncQuotaAndDraft = useCallback(async (openTabIfPending = false) => {
+    try {
+      const q = await apiFetch<OtpQuotaResponse>('/api/auth/otp/quota');
+      setQuota(q);
+
+      const draft = readOtpDraft();
+      if (!draft) return;
+
+      if (draft.limitBlockedDateKey) {
+        if (openTabIfPending) setAuthTab('register');
+        setRegUsername((prev) => prev || draft.username);
+        setRegEmail((prev) => prev || draft.email);
+
+        if (q.limitReached && q.dateKey === draft.limitBlockedDateKey) {
+          setNextDayResumeMsg('');
+          setRegError('Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız');
+        } else if (!q.limitReached) {
+          // New day & daily limit reset -> notify user and keep "OTP Göndər" active
+          setRegError('');
+          setNextDayResumeMsg(
+            'Dünən gündəlik limit dolduğu üçün qeydiyyatınız yarımçıq qalmışdı. Bu gün limit yeniləndi — aşağıdakı «OTP Göndər» düyməsinə basaraq doğrulamanı tamamlaya bilərsiniz.',
+          );
+        }
+        return;
+      }
+
+      if (draft.challengeId && draft.expiresAt && openTabIfPending) {
+        setAuthTab('register');
+        setRegUsername((prev) => prev || draft.username);
+        setRegEmail((prev) => prev || draft.email);
+        setOtpChallengeId((prev) => prev || draft.challengeId || null);
+        setOtpExpiresAt((prev) => prev || draft.expiresAt || null);
+        setOtpRemainingMs(Math.max(0, draft.expiresAt - Date.now()));
+      }
+    } catch {
+      // Ignore transient quota check failure
+    }
+  }, []);
+
+  useEffect(() => {
+    syncQuotaAndDraft(true);
+  }, [syncQuotaAndDraft]);
+
+  // Live 15:00 countdown timer while OTP challenge is active
+  useEffect(() => {
+    if (!otpChallengeId || !otpExpiresAt) {
+      setOtpRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, otpExpiresAt - Date.now());
+      setOtpRemainingMs(left);
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [otpChallengeId, otpExpiresAt]);
 
   useEffect(() => {
     if (!savedReq) {
@@ -170,6 +292,9 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     setAuthTab(next);
     setError('');
     setRegError('');
+    if (next === 'register') {
+      syncQuotaAndDraft(false);
+    }
   }
 
   function switchLoginMode(next: 'username' | 'phone' | 'email') {
@@ -254,43 +379,200 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     }
   }
 
-  async function handleDirectRegisterSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSendOtp(e?: React.FormEvent) {
+    if (e) e.preventDefault();
     setRegError('');
+    setRegInfo('');
+
     if (/\s/.test(regUsername)) {
       setRegError('İstifadəçi adında boşluq (SPACE) ola bilməz.');
       return;
     }
-    const clean = regUsername.trim();
-    if (clean.length < 2 || clean.length > 32) {
+    const cleanUsername = regUsername.trim();
+    if (cleanUsername.length < 2 || cleanUsername.length > 32) {
       setRegError('İstifadəçi adı 2-32 simvol arasında olmalıdır.');
       return;
     }
 
-    setRegBusy(true);
+    if (/\s/.test(regEmail)) {
+      setRegError('Gmail ünvanında boşluq (SPACE) ola bilməz.');
+      return;
+    }
+    const cleanEmail = regEmail.trim().toLowerCase();
+    if (!isValidComEmail(cleanEmail)) {
+      setRegError('Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com).');
+      return;
+    }
+
+    // Do not call EmailJS if today's 200 limit is already reached
+    if (quota?.limitReached) {
+      saveOtpDraft({
+        username: cleanUsername,
+        email: cleanEmail,
+        limitBlockedDateKey: quota.dateKey,
+      });
+      setNextDayResumeMsg('');
+      setRegError('Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız');
+      return;
+    }
+
+    setOtpSending(true);
+    try {
+      const res = await fetch('/api/auth/otp/request', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RobloxChat',
+        },
+        body: JSON.stringify({
+          username: cleanUsername,
+          email: cleanEmail,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        limitReached?: boolean;
+        dateKey?: string;
+        count?: number;
+        limit?: number;
+        remaining?: number;
+        challengeId?: string;
+        passcode?: string;
+        expiresAt?: number;
+        timeText?: string;
+        error?: string;
+      };
+
+      if (!res.ok || payload.limitReached) {
+        if (payload.limitReached) {
+          const blockedDate = payload.dateKey || quota?.dateKey || new Date().toISOString().slice(0, 10);
+          setQuota({
+            dateKey: blockedDate,
+            count: payload.count ?? 200,
+            limit: payload.limit ?? 200,
+            remaining: 0,
+            limitReached: true,
+          });
+          saveOtpDraft({
+            username: cleanUsername,
+            email: cleanEmail,
+            limitBlockedDateKey: blockedDate,
+          });
+          setNextDayResumeMsg('');
+          setRegError('Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız');
+          return;
+        }
+        throw new Error(payload.error || 'OTP kodu yaradıla bilmədi');
+      }
+
+      if (!payload.challengeId || !payload.passcode || !payload.expiresAt) {
+        throw new Error('OTP məlumatı tam alınmadı');
+      }
+
+      await sendRegistrationOtpEmail({
+        email: cleanEmail,
+        passcode: payload.passcode,
+        expiresAt: payload.expiresAt,
+        fallbackTimeText: payload.timeText,
+      });
+
+      setQuota({
+        dateKey: payload.dateKey || '',
+        count: payload.count ?? 0,
+        limit: payload.limit ?? 200,
+        remaining: payload.remaining ?? 0,
+        limitReached: (payload.remaining ?? 0) <= 0,
+      });
+      setOtpChallengeId(payload.challengeId);
+      setOtpExpiresAt(payload.expiresAt);
+      setOtpRemainingMs(Math.max(0, payload.expiresAt - Date.now()));
+      setOtpCode('');
+      setNextDayResumeMsg('');
+      setRegInfo(
+        `${cleanEmail} ünvanına 6 rəqəmli təsdiq kodu göndərildi (bitmə saatı: ${formatOtpExpiryClock(payload.expiresAt)}).`,
+      );
+      saveOtpDraft({
+        username: cleanUsername,
+        email: cleanEmail,
+        challengeId: payload.challengeId,
+        expiresAt: payload.expiresAt,
+      });
+    } catch (err: unknown) {
+      setRegError(
+        err instanceof Error
+          ? err.message
+          : 'OTP kodu göndərilə bilmədi. Gmail ünvanınızı yoxlayın.',
+      );
+    } finally {
+      setOtpSending(false);
+    }
+  }
+
+  async function handleVerifyOtpAndRegister(e: React.FormEvent) {
+    e.preventDefault();
+    setRegError('');
+
+    if (!otpChallengeId || !otpExpiresAt) {
+      setRegError('Əvvəlcə Gmail ünvanınıza OTP kodu göndərin.');
+      return;
+    }
+
+    if (Date.now() > otpExpiresAt || otpRemainingMs <= 0) {
+      setRegError(
+        'Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən OTP kodu göndərin.',
+      );
+      return;
+    }
+
+    const cleanOtp = otpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setRegError('6 rəqəmli OTP təsdiq kodunu tam daxil edin.');
+      return;
+    }
+
+    setOtpVerifying(true);
     try {
       const res = await apiFetch<{
         user: UserMe;
         generatedPassword: string;
         sessionPersistent: boolean;
+        isNewRegistration?: boolean;
       }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
-          username: clean,
+          username: regUsername.trim(),
+          email: regEmail.trim().toLowerCase(),
+          challengeId: otpChallengeId,
+          otpCode: cleanOtp,
           keepSignedIn,
         }),
       });
+      saveOtpDraft(null);
       sessionStorage.setItem('rc_tab_alive', '1');
       if (res.generatedPassword) {
         sessionStorage.setItem(TEMP_PASSWORD_STORAGE_KEY, res.generatedPassword);
       }
-      onSuccess(res.user);
+      onSuccess(res.user, { isNewRegistration: true });
     } catch (err: unknown) {
-      setRegError(err instanceof Error ? err.message : 'Qeydiyyat tamamlanmadı');
+      setRegError(err instanceof Error ? err.message : 'OTP doğrulaması uğursuz oldu');
     } finally {
-      setRegBusy(false);
+      setOtpVerifying(false);
     }
   }
+
+  function handleResetOtpFlow() {
+    setOtpChallengeId(null);
+    setOtpExpiresAt(null);
+    setOtpRemainingMs(0);
+    setOtpCode('');
+    setRegInfo('');
+    setRegError('');
+    saveOtpDraft(null);
+  }
+
+  const isOtpStage = Boolean(otpChallengeId && otpExpiresAt);
+  const isOtpExpired = isOtpStage && otpRemainingMs <= 0;
 
   return (
     <div className="min-h-dvh w-full max-w-full overflow-x-hidden bg-[#F6F7FB] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100 flex items-stretch pt-[env(safe-area-inset-top)]">
@@ -652,65 +934,243 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             </>
           ) : (
             <>
-              <div className="mb-4">
-                <h2 className="font-display text-2xl font-bold tracking-tight">
-                  {t.registerTitle}
-                </h2>
-                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                  {t.registerSub}
-                </p>
+              <div className="mb-4 flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-2xl font-bold tracking-tight">
+                    {t.registerTitle}
+                  </h2>
+                  <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                    {t.registerSub}
+                  </p>
+                </div>
+                {quota && (
+                  <span
+                    className={`shrink-0 rounded-lg border px-2 py-1 font-mono-num text-[10px] font-bold ${
+                      quota.limitReached
+                        ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300'
+                        : 'border-emerald-300/70 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    }`}
+                  >
+                    Günlük: {quota.remaining}/{quota.limit}
+                  </span>
+                )}
               </div>
 
-              <form onSubmit={handleDirectRegisterSubmit} className="space-y-4">
-                <NoSpaceInput
-                  id="reg-username"
-                  label={t.usernameLabel}
-                  value={regUsername}
-                  onChange={setRegUsername}
-                  placeholder="xxxxxxxx"
-                  autoComplete="username"
-                  icon={<UserPlus className="h-4 w-4" />}
-                  helperText={t.registerHint}
-                />
+              {nextDayResumeMsg && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                >
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                  <span>{nextDayResumeMsg}</span>
+                </motion.div>
+              )}
 
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-800/70">
-                  <input
-                    type="checkbox"
-                    checked={keepSignedIn}
-                    onChange={(e) => setKeepSignedIn(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              {!isOtpStage ? (
+                <form onSubmit={handleSendOtp} className="space-y-4">
+                  <NoSpaceInput
+                    id="reg-username"
+                    label={t.usernameLabel}
+                    value={regUsername}
+                    onChange={setRegUsername}
+                    placeholder="xxxxxxxx"
+                    autoComplete="username"
+                    icon={<UserPlus className="h-4 w-4" />}
                   />
-                  <div>
-                    <div className="font-semibold text-slate-800 dark:text-slate-100">
-                      {t.keepSignedInTitle}
+
+                  <NoSpaceInput
+                    id="reg-email"
+                    label={t.gmailLabel}
+                    type="email"
+                    value={regEmail}
+                    onChange={setRegEmail}
+                    placeholder="xxxxxxxx@gmail.com"
+                    autoComplete="email"
+                    icon={<Mail className="h-4 w-4" />}
+                    helperText={t.registerHint}
+                  />
+
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:bg-slate-800/70">
+                    <input
+                      type="checkbox"
+                      checked={keepSignedIn}
+                      onChange={(e) => setKeepSignedIn(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                        {t.keepSignedInTitle}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {t.keepSignedInSub}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t.keepSignedInSub}
+                  </label>
+
+                  {(regError || quota?.limitReached) && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        {quota?.limitReached
+                          ? 'Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız'
+                          : regError}
+                      </span>
+                    </motion.div>
+                  )}
+
+                  <motion.button
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.985 }}
+                    type="submit"
+                    disabled={otpSending || Boolean(quota?.limitReached)}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-55"
+                  >
+                    <Mail className="h-4 w-4" />
+                    <span>{otpSending ? t.registeringBtn : 'OTP Göndər'}</span>
+                  </motion.button>
+                </form>
+              ) : (
+                <form onSubmit={handleVerifyOtpAndRegister} className="space-y-4">
+                  {/* Active Countdown Banner */}
+                  <div
+                    className={`rounded-2xl border p-3.5 text-xs ${
+                      isOtpExpired
+                        ? 'border-red-300 bg-red-50/90 text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200'
+                        : 'border-blue-300/70 bg-blue-50/80 text-slate-800 dark:border-blue-500/40 dark:bg-blue-950/35 dark:text-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <ShieldCheck
+                          className={`h-4 w-4 shrink-0 ${
+                            isOtpExpired ? 'text-red-500' : 'text-blue-500'
+                          }`}
+                        />
+                        <span>{isOtpExpired ? 'Kodun müddəti bitdi' : 'OTP Doğrulama'}</span>
+                      </div>
+                      <div
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono-num text-xs font-extrabold ${
+                          isOtpExpired
+                            ? 'bg-red-600 text-white'
+                            : otpRemainingMs <= 60_000
+                              ? 'bg-amber-500 text-white animate-pulse'
+                              : 'bg-blue-600 text-white'
+                        }`}
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>{formatCountdownMmSs(otpRemainingMs)}</span>
+                      </div>
+                    </div>
+
+                    <p className="mt-1.5 text-[11px] leading-relaxed opacity-90">
+                      {isOtpExpired ? (
+                        '15 dəqiqəlik müddət bitdiyi üçün bu kod etibarsızdır. Zəhmət olmasa aşağıdakı düymə ilə yenidən OTP kodu göndərin.'
+                      ) : (
+                        <>
+                          <strong>{regEmail}</strong> ünvanına göndərilən 6 rəqəmli təsdiq kodunu
+                          daxil edin (Hesab: <strong>{regUsername}</strong>).
+                        </>
+                      )}
+                    </p>
+                  </div>
+
+                  {regInfo && !isOtpExpired && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300">
+                      {regInfo}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="reg-otp-code"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      6 rəqəmli OTP kodu
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="reg-otp-code"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={6}
+                        autoComplete="one-time-code"
+                        disabled={isOtpExpired}
+                        value={otpCode}
+                        onKeyDown={(e) => {
+                          if (e.key === ' ') e.preventDefault();
+                        }}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="000000"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-center font-mono-num text-lg font-extrabold tracking-[0.45em] text-slate-900 outline-none focus:border-blue-600 focus:bg-white disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-blue-500"
+                      />
                     </div>
                   </div>
-                </label>
 
-                {regError && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                  >
-                    {regError}
-                  </motion.div>
-                )}
+                  {regError && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      {regError}
+                    </motion.div>
+                  )}
 
-                <motion.button
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.985 }}
-                  type="submit"
-                  disabled={regBusy}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>{regBusy ? t.registeringBtn : t.registerBtn}</span>
-                </motion.button>
-              </form>
+                  {!isOtpExpired ? (
+                    <motion.button
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      type="submit"
+                      disabled={otpVerifying || otpCode.length !== 6}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>
+                        {otpVerifying ? 'Yoxlanılır...' : 'Kodu təsdiqlə və hesab yarat'}
+                      </span>
+                    </motion.button>
+                  ) : (
+                    <motion.button
+                      whileHover={{ scale: 1.01 }}
+                      whileTap={{ scale: 0.985 }}
+                      type="button"
+                      disabled={otpSending || Boolean(quota?.limitReached)}
+                      onClick={() => handleSendOtp()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-55"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${otpSending ? 'animate-spin' : ''}`} />
+                      <span>{otpSending ? 'Göndərilir...' : 'Yenidən OTP Göndər'}</span>
+                    </motion.button>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={handleResetOtpFlow}
+                      className="font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    >
+                      ← Məlumatları dəyiş
+                    </button>
+                    {!isOtpExpired && (
+                      <button
+                        type="button"
+                        disabled={otpSending || Boolean(quota?.limitReached)}
+                        onClick={() => handleSendOtp()}
+                        className="font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                      >
+                        {otpSending ? 'Göndərilir...' : 'Yenidən kod göndər'}
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
             </>
           )}
 
@@ -724,7 +1184,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                     <div>
                       <div className="font-bold">Əvvəlki müraciət gözləmədədir</div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Ad: <span className="font-semibold text-slate-700 dark:text-slate-200">{regStatus.requestedName}</span>
+                        Ad:{' '}
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {regStatus.requestedName}
+                        </span>
                       </div>
                     </div>
                   </div>

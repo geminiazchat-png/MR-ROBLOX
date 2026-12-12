@@ -267,6 +267,33 @@ export interface RegistrationRequestRecord {
   resolvedAt: number | null;
 }
 
+export const OTP_EXPIRY_MS = 15 * 60_000;
+export const OTP_DAILY_LIMIT = 200;
+
+export interface OtpDailyQuotaRecord {
+  dateKey: string;
+  count: number;
+  updatedAt: number;
+}
+
+export interface OtpDailyQuotaStatus {
+  dateKey: string;
+  count: number;
+  limit: number;
+  remaining: number;
+}
+
+export interface OtpChallengeRecord {
+  id: string;
+  username: string;
+  email: string;
+  codeHash: string;
+  expiresAt: number;
+  createdAt: number;
+  attempts: number;
+  used: boolean;
+}
+
 export interface PriceOverrideRecord {
   itemKey: string;
   permanentPriceAzn: number;
@@ -605,6 +632,12 @@ export interface ChatStore {
     itemKey: string,
     record: PriceOverrideRecord,
   ): Promise<Record<string, PriceOverrideRecord>>;
+
+  getOtpDailyQuota(now?: number): Promise<OtpDailyQuotaStatus>;
+  reserveOtpDailySlot(now?: number): Promise<{ allowed: boolean } & OtpDailyQuotaStatus>;
+  getOtpChallenge(id: string): Promise<OtpChallengeRecord | null>;
+  saveOtpChallenge(record: OtpChallengeRecord): Promise<void>;
+  updateOtpChallenge(record: OtpChallengeRecord): Promise<void>;
 }
 
 export const NOVA_TIME_MILESTONES = [

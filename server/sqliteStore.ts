@@ -20,6 +20,9 @@ import {
   NOVA_DAILY_MAX_EARN,
   NOVA_TIME_MILESTONES,
   NovaPurchaseRequestRecord,
+  OTP_DAILY_LIMIT,
+  OtpChallengeRecord,
+  OtpDailyQuotaRecord,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
@@ -1660,6 +1663,133 @@ export function createSqliteStore(): ChatStore {
         JSON.stringify(map),
       );
       return map;
+    },
+
+    async getOtpDailyQuota(now = Date.now()) {
+      const todayKey = getBakuDateKey(now);
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('otp_daily_quota_v1') as { value: string } | undefined;
+      let count = 0;
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value) as Partial<OtpDailyQuotaRecord>;
+          if (parsed?.dateKey === todayKey) {
+            count = Math.max(0, Math.floor(Number(parsed.count || 0)));
+          }
+        } catch {
+          count = 0;
+        }
+      }
+      return {
+        dateKey: todayKey,
+        count,
+        limit: OTP_DAILY_LIMIT,
+        remaining: Math.max(0, OTP_DAILY_LIMIT - count),
+      };
+    },
+
+    async reserveOtpDailySlot(now = Date.now()) {
+      const todayKey = getBakuDateKey(now);
+      const runTx = db.transaction(() => {
+        const row = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('otp_daily_quota_v1') as { value: string } | undefined;
+        let currentCount = 0;
+        if (row?.value) {
+          try {
+            const parsed = JSON.parse(row.value) as Partial<OtpDailyQuotaRecord>;
+            if (parsed?.dateKey === todayKey) {
+              currentCount = Math.max(0, Math.floor(Number(parsed.count || 0)));
+            }
+          } catch {
+            currentCount = 0;
+          }
+        }
+        if (currentCount >= OTP_DAILY_LIMIT) {
+          if (!row?.value) {
+            const resetRec: OtpDailyQuotaRecord = {
+              dateKey: todayKey,
+              count: currentCount,
+              updatedAt: now,
+            };
+            db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+              'otp_daily_quota_v1',
+              JSON.stringify(resetRec),
+            );
+          }
+          return {
+            allowed: false,
+            dateKey: todayKey,
+            count: currentCount,
+            limit: OTP_DAILY_LIMIT,
+            remaining: 0,
+          };
+        }
+        const nextCount = currentCount + 1;
+        const nextRec: OtpDailyQuotaRecord = {
+          dateKey: todayKey,
+          count: nextCount,
+          updatedAt: now,
+        };
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'otp_daily_quota_v1',
+          JSON.stringify(nextRec),
+        );
+        return {
+          allowed: true,
+          dateKey: todayKey,
+          count: nextCount,
+          limit: OTP_DAILY_LIMIT,
+          remaining: Math.max(0, OTP_DAILY_LIMIT - nextCount),
+        };
+      });
+      return runTx();
+    },
+
+    async getOtpChallenge(id) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('otp_challenges_v1') as { value: string } | undefined;
+      if (!row?.value) return null;
+      try {
+        const map = JSON.parse(row.value) as Record<string, OtpChallengeRecord>;
+        return map?.[id] || null;
+      } catch {
+        return null;
+      }
+    },
+
+    async saveOtpChallenge(record) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('otp_challenges_v1') as { value: string } | undefined;
+      let map: Record<string, OtpChallengeRecord> = {};
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            map = parsed as Record<string, OtpChallengeRecord>;
+          }
+        } catch {
+          map = {};
+        }
+      }
+      const cutoff = Date.now() - 2 * 60 * 60_000;
+      for (const [k, v] of Object.entries(map)) {
+        if (!v || (v.expiresAt < cutoff && v.createdAt < cutoff)) {
+          delete map[k];
+        }
+      }
+      map[record.id] = record;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'otp_challenges_v1',
+        JSON.stringify(map),
+      );
+    },
+
+    async updateOtpChallenge(record) {
+      await this.saveOtpChallenge(record);
     },
   };
 }

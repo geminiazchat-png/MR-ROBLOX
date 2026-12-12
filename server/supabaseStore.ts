@@ -23,6 +23,9 @@ import {
   NOVA_DAILY_MAX_EARN,
   NOVA_TIME_MILESTONES,
   NovaPurchaseRequestRecord,
+  OTP_DAILY_LIMIT,
+  OtpChallengeRecord,
+  OtpDailyQuotaRecord,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
@@ -2255,6 +2258,109 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       map[itemKey] = record;
       await setAppSettingRaw('price_overrides_v1', JSON.stringify(map));
       return map;
+    },
+
+    async getOtpDailyQuota(now = Date.now()) {
+      const todayKey = getBakuDateKey(now);
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'otp_daily_quota_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      let count = 0;
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(String(data.value)) as Partial<OtpDailyQuotaRecord>;
+          if (parsed?.dateKey === todayKey) {
+            count = Math.max(0, Math.floor(Number(parsed.count || 0)));
+          }
+        } catch {
+          count = 0;
+        }
+      }
+      return {
+        dateKey: todayKey,
+        count,
+        limit: OTP_DAILY_LIMIT,
+        remaining: Math.max(0, OTP_DAILY_LIMIT - count),
+      };
+    },
+
+    async reserveOtpDailySlot(now = Date.now()) {
+      const todayKey = getBakuDateKey(now);
+      const current = await this.getOtpDailyQuota(now);
+      if (current.count >= OTP_DAILY_LIMIT) {
+        return {
+          allowed: false,
+          dateKey: todayKey,
+          count: current.count,
+          limit: OTP_DAILY_LIMIT,
+          remaining: 0,
+        };
+      }
+      const nextCount = current.count + 1;
+      const nextRec: OtpDailyQuotaRecord = {
+        dateKey: todayKey,
+        count: nextCount,
+        updatedAt: now,
+      };
+      await setAppSettingRaw('otp_daily_quota_v1', JSON.stringify(nextRec));
+      return {
+        allowed: true,
+        dateKey: todayKey,
+        count: nextCount,
+        limit: OTP_DAILY_LIMIT,
+        remaining: Math.max(0, OTP_DAILY_LIMIT - nextCount),
+      };
+    },
+
+    async getOtpChallenge(id) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'otp_challenges_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return null;
+      try {
+        const map = JSON.parse(String(data.value)) as Record<string, OtpChallengeRecord>;
+        return map?.[id] || null;
+      } catch {
+        return null;
+      }
+    },
+
+    async saveOtpChallenge(record) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'otp_challenges_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      let map: Record<string, OtpChallengeRecord> = {};
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(String(data.value));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            map = parsed as Record<string, OtpChallengeRecord>;
+          }
+        } catch {
+          map = {};
+        }
+      }
+      const cutoff = Date.now() - 2 * 60 * 60_000;
+      for (const [k, v] of Object.entries(map)) {
+        if (!v || (v.expiresAt < cutoff && v.createdAt < cutoff)) {
+          delete map[k];
+        }
+      }
+      map[record.id] = record;
+      await setAppSettingRaw('otp_challenges_v1', JSON.stringify(map));
+    },
+
+    async updateOtpChallenge(record) {
+      await this.saveOtpChallenge(record);
     },
   };
 }

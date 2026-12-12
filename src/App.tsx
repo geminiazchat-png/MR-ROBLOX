@@ -8,6 +8,7 @@ import { LoginScreen } from './components/LoginScreen';
 import {
   getSelectedDevice,
   hasCompletedDeviceOnboarding,
+  resetDeviceOnboarding,
 } from './deviceProfile';
 import { registerServiceWorker } from './pushNotifications';
 import { UserMe } from './types';
@@ -91,11 +92,21 @@ export default function App() {
       {me ? (
         <ChatWorkspace
           initialMe={me}
+          pauseTour={deviceModalOpen}
           onMeChange={setMe}
           onLoggedOut={handleLoggedOut}
         />
       ) : (
-        <LoginScreen onSuccess={setMe} />
+        <LoginScreen
+          onSuccess={(user, opts) => {
+            if (opts?.isNewRegistration) {
+              resetDeviceOnboarding();
+              setDeviceModalStep(1);
+              setDeviceModalOpen(true);
+            }
+            setMe(user);
+          }}
+        />
       )}
       <DeviceOnboardingModal
         open={deviceModalOpen}

@@ -39,6 +39,9 @@ import {
   NOVA_PACK_IDS,
   NovaPackId,
   NovaPurchaseRequestRecord,
+  OTP_DAILY_LIMIT,
+  OTP_EXPIRY_MS,
+  OtpChallengeRecord,
   PLUS_DURATION_MS,
   PLUS_INTRO_MONTHS,
   PLUS_INTRO_PRICE_AZN,
@@ -577,11 +580,38 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }
   }
 
+  function isValidRegistrationEmail(email: string): boolean {
+    return !hasWhitespace(email) && /^[^\s@]+@[^\s@]+\.com$/i.test(email);
+  }
+
+  function computeOtpCodeHash(challengeId: string, code: string, vKey: Buffer): string {
+    return crypto.createHmac('sha256', vKey).update(`${challengeId}:${code}`).digest('hex');
+  }
+
+  function timingSafeTextEqual(a: string, b: string): boolean {
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  }
+
   // --- AUTH ROUTES ---
+  app.get(
+    '/api/auth/otp/quota',
+    asyncRoute(async (_req, res) => {
+      const quota = await store.getOtpDailyQuota(Date.now());
+      res.json({
+        dateKey: quota.dateKey,
+        count: quota.count,
+        limit: quota.limit,
+        remaining: quota.remaining,
+        limitReached: quota.remaining <= 0,
+      });
+    }),
+  );
+
   app.post(
-    '/api/auth/register',
+    '/api/auth/otp/request',
     asyncRoute(async (req, res) => {
-      const { username, keepSignedIn } = req.body ?? {};
+      const { username, email } = req.body ?? {};
       if (typeof username !== 'string' || !username.trim()) {
         res.status(400).json({ error: 'İstifadəçi adını daxil edin' });
         return;
@@ -596,7 +626,191 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
-      const [allUsers, vKey] = await Promise.all([store.getAllUsers(), store.getVaultKey()]);
+      if (typeof email !== 'string' || !email.trim()) {
+        res.status(400).json({ error: 'Gmail ünvanını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(email)) {
+        res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidRegistrationEmail(cleanEmail)) {
+        res.status(400).json({
+          error: 'Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com)',
+        });
+        return;
+      }
+
+      const [allUsers, emailsMap, vKey] = await Promise.all([
+        store.getAllUsers(),
+        store.getUserEmailsMap(),
+        store.getVaultKey(),
+      ]);
+      const targetNorm = normalizeUsernameForLookup(cleanUsername);
+      const usernameTaken =
+        allUsers.some(
+          (u) => u.username === cleanUsername || normalizeUsernameForLookup(u.username) === targetNorm,
+        ) || (await store.isUsernameTaken(cleanUsername));
+      if (usernameTaken) {
+        res.status(409).json({ error: 'Bu istifadəçi adı artıq istifadə olunur' });
+        return;
+      }
+
+      const emailTaken = Object.values(emailsMap).some(
+        (em) => typeof em === 'string' && em.trim().toLowerCase() === cleanEmail,
+      );
+      if (emailTaken) {
+        res.status(409).json({ error: 'Bu Gmail ünvanı artıq başqa hesaba bağlıdır' });
+        return;
+      }
+
+      const now = Date.now();
+      const slot = await store.reserveOtpDailySlot(now);
+      if (!slot.allowed) {
+        res.status(429).json({
+          limitReached: true,
+          dateKey: slot.dateKey,
+          count: slot.count,
+          limit: slot.limit,
+          remaining: 0,
+          error: 'Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız',
+        });
+        return;
+      }
+
+      const challengeId = `otp-${crypto.randomUUID()}`;
+      const passcode = String(crypto.randomInt(100_000, 1_000_000));
+      const expiresAt = now + OTP_EXPIRY_MS;
+      const challenge: OtpChallengeRecord = {
+        id: challengeId,
+        username: cleanUsername,
+        email: cleanEmail,
+        codeHash: computeOtpCodeHash(challengeId, passcode, vKey),
+        expiresAt,
+        createdAt: now,
+        attempts: 0,
+        used: false,
+      };
+      await store.saveOtpChallenge(challenge);
+
+      let timeText = '';
+      try {
+        timeText = new Intl.DateTimeFormat('az-AZ', {
+          timeZone: 'Asia/Baku',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(new Date(expiresAt));
+      } catch {
+        timeText = new Date(expiresAt).toISOString().slice(11, 16);
+      }
+
+      res.json({
+        ok: true,
+        challengeId,
+        passcode,
+        expiresAt,
+        timeText,
+        dateKey: slot.dateKey,
+        count: slot.count,
+        limit: OTP_DAILY_LIMIT,
+        remaining: slot.remaining,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/auth/register',
+    asyncRoute(async (req, res) => {
+      const { username, email, challengeId, otpCode, keepSignedIn } = req.body ?? {};
+      if (typeof username !== 'string' || !username.trim()) {
+        res.status(400).json({ error: 'İstifadəçi adını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(username)) {
+        res.status(400).json({ error: 'İstifadəçi adında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanUsername = username.trim();
+      if (cleanUsername.length < 2 || cleanUsername.length > 32) {
+        res.status(400).json({ error: 'İstifadəçi adı 2-32 simvol arasında olmalıdır' });
+        return;
+      }
+
+      if (typeof email !== 'string' || !email.trim()) {
+        res.status(400).json({ error: 'Gmail ünvanını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(email)) {
+        res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidRegistrationEmail(cleanEmail)) {
+        res.status(400).json({ error: 'Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com)' });
+        return;
+      }
+
+      if (typeof challengeId !== 'string' || !challengeId.trim()) {
+        res.status(400).json({ error: 'Əvvəlcə Gmail ünvanınıza OTP kodu göndərin' });
+        return;
+      }
+      const cleanOtp = typeof otpCode === 'string' ? otpCode.trim() : '';
+      if (!/^\d{6}$/.test(cleanOtp)) {
+        res.status(400).json({ error: '6 rəqəmli OTP təsdiq kodunu tam daxil edin' });
+        return;
+      }
+
+      const [challenge, allUsers, existingEmailsMap, vKey] = await Promise.all([
+        store.getOtpChallenge(challengeId.trim()),
+        store.getAllUsers(),
+        store.getUserEmailsMap(),
+        store.getVaultKey(),
+      ]);
+
+      const now = Date.now();
+      if (
+        !challenge ||
+        challenge.used ||
+        challenge.email !== cleanEmail ||
+        normalizeUsernameForLookup(challenge.username) !== normalizeUsernameForLookup(cleanUsername)
+      ) {
+        res.status(400).json({
+          expired: true,
+          error: 'OTP sorğusu tapılmadı və ya etibarsızdır. Zəhmət olmasa yenidən kod göndərin.',
+        });
+        return;
+      }
+
+      if (now > challenge.expiresAt) {
+        res.status(400).json({
+          expired: true,
+          error: 'Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən kod göndərin.',
+        });
+        return;
+      }
+
+      if (challenge.attempts >= 10) {
+        res.status(429).json({
+          expired: true,
+          error: 'Çox sayda səhv cəhd edildi. Zəhmət olmasa yeni OTP kodu göndərin.',
+        });
+        return;
+      }
+
+      const submittedHash = computeOtpCodeHash(challenge.id, cleanOtp, vKey);
+      if (!timingSafeTextEqual(submittedHash, challenge.codeHash)) {
+        await store.updateOtpChallenge({
+          ...challenge,
+          attempts: challenge.attempts + 1,
+        });
+        res.status(400).json({
+          error: 'Daxil etdiyiniz 6 rəqəmli OTP kodu yanlışdır. Zəhmət olmasa yenidən yoxlayın.',
+        });
+        return;
+      }
+
       const targetNorm = normalizeUsernameForLookup(cleanUsername);
       const taken = allUsers.some(
         (u) => u.username === cleanUsername || normalizeUsernameForLookup(u.username) === targetNorm,
@@ -605,6 +819,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(409).json({ error: 'Bu istifadəçi adı artıq istifadə olunur' });
         return;
       }
+
+      const emailTaken = Object.values(existingEmailsMap).some(
+        (em) => typeof em === 'string' && em.trim().toLowerCase() === cleanEmail,
+      );
+      if (emailTaken) {
+        res.status(409).json({ error: 'Bu Gmail ünvanı artıq başqa hesaba bağlıdır' });
+        return;
+      }
+
+      await store.updateOtpChallenge({ ...challenge, used: true });
 
       const existingPasswords = new Set<string>();
       for (const u of allUsers) {
@@ -628,7 +852,6 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         generatedPassword = `user${Date.now().toString().slice(-8)}`;
       }
 
-      const now = Date.now();
       const created = await store.createUser({
         id: `user-${crypto.randomUUID()}`,
         username: cleanUsername,
@@ -644,6 +867,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         can_change_phone: 1,
         created_at: now,
       });
+
+      await store.setUserEmail(created.id, cleanEmail);
 
       const persistent = keepSignedIn !== false;
       const token = crypto.randomBytes(32).toString('hex');
@@ -676,6 +901,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         ),
         generatedPassword,
         sessionPersistent: persistent,
+        isNewRegistration: true,
       });
     }),
   );

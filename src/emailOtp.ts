@@ -1,0 +1,124 @@
+export const EMAILJS_PUBLIC_KEY = 'LD5DPvJ20wrLNuK4q';
+export const EMAILJS_SERVICE_ID = 'service_2zl1igd';
+export const EMAILJS_TEMPLATE_ID = 'template_p0pdt0r';
+export const EMAILJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js';
+
+interface EmailJsGlobal {
+  init: (opts: string | { publicKey: string }) => void;
+  send: (
+    serviceId: string,
+    templateId: string,
+    templateParams: {
+      email: string;
+      passcode: string;
+      time: string;
+    },
+    options?: { publicKey?: string },
+  ) => Promise<{ status: number; text: string }>;
+}
+
+declare global {
+  interface Window {
+    emailjs?: EmailJsGlobal;
+  }
+}
+
+let sdkLoadPromise: Promise<EmailJsGlobal> | null = null;
+
+async function ensureEmailJsSdk(): Promise<EmailJsGlobal> {
+  if (typeof window === 'undefined') {
+    throw new Error('EmailJS yalnız brauzerdə işləyir');
+  }
+  if (window.emailjs && typeof window.emailjs.send === 'function') {
+    try {
+      window.emailjs.init({ publicKey: EMAILJS_PUBLIC_KEY });
+    } catch {
+      // Ignore re-init if already initialized
+    }
+    return window.emailjs;
+  }
+
+  if (!sdkLoadPromise) {
+    sdkLoadPromise = new Promise<EmailJsGlobal>((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>(
+        `script[src*="emailjs/browser"]`,
+      );
+      if (existing) {
+        existing.addEventListener('load', () => {
+          if (window.emailjs) {
+            window.emailjs.init({ publicKey: EMAILJS_PUBLIC_KEY });
+            resolve(window.emailjs);
+          } else {
+            reject(new Error('EmailJS yüklənə bilmədi'));
+          }
+        });
+        existing.addEventListener('error', () => {
+          reject(new Error('EmailJS skripti yüklənə bilmədi'));
+        });
+        return;
+      }
+
+      const script = document.createElement('script');
+      script.src = EMAILJS_CDN_URL;
+      script.async = true;
+      script.onload = () => {
+        if (window.emailjs) {
+          window.emailjs.init({ publicKey: EMAILJS_PUBLIC_KEY });
+          resolve(window.emailjs);
+        } else {
+          reject(new Error('EmailJS yüklənə bilmədi'));
+        }
+      };
+      script.onerror = () => reject(new Error('EmailJS skripti yüklənə bilmədi'));
+      document.head.appendChild(script);
+    }).catch((err) => {
+      sdkLoadPromise = null;
+      throw err;
+    });
+  }
+
+  return sdkLoadPromise;
+}
+
+export function formatOtpExpiryClock(expiresAt: number): string {
+  try {
+    return new Intl.DateTimeFormat('az-AZ', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(expiresAt));
+  } catch {
+    const d = new Date(expiresAt);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+}
+
+export function formatCountdownMmSs(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export async function sendRegistrationOtpEmail(params: {
+  email: string;
+  passcode: string;
+  expiresAt: number;
+  fallbackTimeText?: string;
+}): Promise<{ timeText: string }> {
+  const sdk = await ensureEmailJsSdk();
+  const timeText = formatOtpExpiryClock(params.expiresAt) || params.fallbackTimeText || '';
+  await sdk.send(
+    EMAILJS_SERVICE_ID,
+    EMAILJS_TEMPLATE_ID,
+    {
+      email: params.email,
+      passcode: params.passcode,
+      time: timeText,
+    },
+    { publicKey: EMAILJS_PUBLIC_KEY },
+  );
+  return { timeText };
+}

@@ -103,6 +103,7 @@ import { NovaIcon, VerifiedBadges } from './VerifiedBadge';
 
 interface ChatWorkspaceProps {
   initialMe: UserMe;
+  pauseTour?: boolean;
   onMeChange: (user: UserMe) => void;
   onLoggedOut: () => void;
 }
@@ -196,6 +197,7 @@ function markDismissedAnnouncement(id: string) {
 
 export function ChatWorkspace({
   initialMe,
+  pauseTour = false,
   onMeChange,
   onLoggedOut,
 }: ChatWorkspaceProps) {
@@ -4625,7 +4627,7 @@ export function ChatWorkspace({
       </AnimatePresence>
 
       {/* First-Login Step-by-Step Spotlight Arrow Walkthrough */}
-      {!me.firstLoginCompleted && (
+      {!me.firstLoginCompleted && !pauseTour && (
         <SpotlightTour
           step={!showProfile ? 1 : !tourReadyToSave ? 2 : 3}
           tourFieldsReady={tourFieldsReady}

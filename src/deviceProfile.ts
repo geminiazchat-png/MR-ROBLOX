@@ -99,6 +99,15 @@ export function markDeviceOnboardingCompleted(): void {
   }
 }
 
+export function resetDeviceOnboarding(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(ONBOARDING_DONE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
 export function openDeviceOnboardingModal(step: 1 | 3 = 1): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent('rc-open-device-onboarding', { detail: { step } }));
