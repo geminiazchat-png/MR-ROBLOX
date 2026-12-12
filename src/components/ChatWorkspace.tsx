@@ -96,7 +96,7 @@ import { ChatMessageBubble } from './ChatMessageBubble';
 import { ProfileModal } from './ProfileModal';
 import { RoScrollView } from './RoScrollView';
 import { SpotlightTour } from './SpotlightTour';
-import { VerifiedBadges } from './VerifiedBadge';
+import { NovaIcon, VerifiedBadges } from './VerifiedBadge';
 
 interface ChatWorkspaceProps {
   initialMe: UserMe;
@@ -258,6 +258,7 @@ export function ChatWorkspace({
 
   // Modals & Popovers & First-login Spotlight Tour
   const [showProfile, setShowProfile] = useState(false);
+  const [profileFocusNova, setProfileFocusNova] = useState(false);
   const [tourFieldsReady, setTourFieldsReady] = useState(false);
   const [tourReadyToSave, setTourReadyToSave] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
@@ -742,10 +743,42 @@ export function ChatWorkspace({
         }).catch(() => {});
         return;
       }
-      apiFetch<{ ok: boolean; lastSeenAt?: number }>('/api/presence/heartbeat', {
+      apiFetch<{
+        ok: boolean;
+        lastSeenAt?: number;
+        novaBalance?: number;
+        novaCycleActiveMs?: number;
+        novaClaimedTierIndex?: number;
+        novaTotalActiveMs?: number;
+        awardedNova?: number;
+        awardedMilestones?: Array<{ minutes: number; reward: number; label: string }>;
+      }>('/api/presence/heartbeat', {
         method: 'POST',
         body,
-      }).catch(() => {});
+      })
+        .then((res) => {
+          if (typeof res?.novaBalance === 'number') {
+            const updated: UserMe = {
+              ...meRef.current,
+              novaBalance: res.novaBalance,
+              novaCycleActiveMs: res.novaCycleActiveMs ?? meRef.current.novaCycleActiveMs,
+              novaClaimedTierIndex:
+                res.novaClaimedTierIndex ?? meRef.current.novaClaimedTierIndex,
+              novaTotalActiveMs: res.novaTotalActiveMs ?? meRef.current.novaTotalActiveMs,
+            };
+            meRef.current = updated;
+            setMe(updated);
+            onMeChangeRef.current(updated);
+          }
+          if (res?.awardedNova && res.awardedNova > 0 && res.awardedMilestones?.length) {
+            const labels = res.awardedMilestones.map((m) => m.label).join(', ');
+            showToast(
+              `+${res.awardedNova} NOVA qazandınız!`,
+              `Saytda keçirdiyiniz aktiv vaxt (${labels}) üçün balansınıza əlavə edildi.`,
+            );
+          }
+        })
+        .catch(() => {});
     };
 
     const setGoneOffline = () => {
@@ -775,7 +808,7 @@ export function ChatWorkspace({
       if (document.visibilityState === 'visible') {
         pingHeartbeat(true, false);
       }
-    }, 30000);
+    }, 20000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -799,7 +832,7 @@ export function ChatWorkspace({
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
     };
-  }, [markRoomAsRead]);
+  }, [markRoomAsRead, showToast]);
 
   // Open target chat room or call screen immediately when user taps a phone push notification
   useEffect(() => {
@@ -3246,12 +3279,29 @@ export function ChatWorkspace({
             </button>
           </nav>
 
-          {/* Zone 3: Actions (Notifications + Profile + Admin İDARƏ + Logout) */}
+          {/* Zone 3: Actions (NOVA + Profile + Notifications + Admin İDARƏ + Logout) */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                setProfileFocusNova(true);
+                setShowProfile(true);
+              }}
+              aria-label="NOVA Balansı"
+              title="NOVA Balansım və Mağaza"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-violet-500/10 to-cyan-500/12 px-2.5 text-xs font-extrabold text-amber-700 shadow-sm transition hover:brightness-105 dark:border-amber-400/35 dark:text-amber-300 whitespace-nowrap shrink-0"
+            >
+              <NovaIcon sizeClass="h-4 w-4" />
+              <span className="font-mono-num">{me.novaBalance ?? 0}</span>
+              <span className="hidden sm:inline text-[10px] tracking-wide opacity-85">NOVA</span>
+            </button>
+            <button
+              type="button"
               data-tour="profile-btn"
-              onClick={() => setShowProfile(true)}
+              onClick={() => {
+                setProfileFocusNova(false);
+                setShowProfile(true);
+              }}
               aria-label="Profil"
               title="Profil"
               className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
@@ -4504,6 +4554,7 @@ export function ChatWorkspace({
             me={me}
             pricing={pricing}
             pendingPhoneRequest={pendingPhoneRequest}
+            initialSection={profileFocusNova ? 'nova' : undefined}
             isTourActive={!me.firstLoginCompleted}
             onTourFieldsReadyChange={(ready) => {
               setTourFieldsReady(ready);
@@ -4511,6 +4562,7 @@ export function ChatWorkspace({
             }}
             onClose={() => {
               setShowProfile(false);
+              setProfileFocusNova(false);
               setTourReadyToSave(false);
               setTourFieldsReady(false);
             }}

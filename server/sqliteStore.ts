@@ -11,9 +11,12 @@ import {
   ChatStore,
   DbUser,
   GroupRecord,
+  createEmptyNovaRecord,
   LOCKED_BORDER_IDS,
   LockedBorderId,
   MessageRow,
+  NOVA_CYCLE_DURATION_MS,
+  NOVA_TIME_MILESTONES,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
@@ -25,6 +28,7 @@ import {
   RoScrollPostRow,
   ThemeRequestRecord,
   UserBordersRecord,
+  UserNovaRecord,
   UserPlusRecord,
 } from './store.ts';
 
@@ -1313,6 +1317,115 @@ export function createSqliteStore(): ChatStore {
         JSON.stringify(map),
       );
       return clean;
+    },
+
+    async getUserNovaMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_nova_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, Partial<UserNovaRecord>>;
+        const out: Record<string, UserNovaRecord> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (!v || typeof v !== 'object') continue;
+          out[k] = {
+            balance: Math.max(0, Math.floor(Number(v.balance) || 0)),
+            cycleActiveMs: Math.max(0, Number(v.cycleActiveMs) || 0),
+            claimedTierIndex:
+              typeof v.claimedTierIndex === 'number' ? Math.trunc(v.claimedTierIndex) : -1,
+            lastTickAt: Math.max(0, Number(v.lastTickAt) || 0),
+            totalActiveMs: Math.max(0, Number(v.totalActiveMs) || 0),
+            updatedAt: Math.max(0, Number(v.updatedAt) || 0),
+          };
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async tickUserNovaActivity(userId, isForeground, now = Date.now()) {
+      const map = await this.getUserNovaMap();
+      const prev = map[userId] || createEmptyNovaRecord(now);
+      const awardedMilestones: Array<{ minutes: number; reward: number; label: string }> = [];
+      let awardedNova = 0;
+
+      if (!isForeground) {
+        const next: UserNovaRecord = {
+          ...prev,
+          lastTickAt: 0,
+          updatedAt: now,
+        };
+        map[userId] = next;
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'user_nova_v1',
+          JSON.stringify(map),
+        );
+        return { record: next, awardedNova: 0, awardedMilestones: [] };
+      }
+
+      const gap = prev.lastTickAt > 0 ? now - prev.lastTickAt : 0;
+      const delta = gap > 0 && gap <= 90_000 ? gap : 0;
+      let cycleActiveMs = Math.max(0, prev.cycleActiveMs) + delta;
+      const totalActiveMs = Math.max(0, prev.totalActiveMs) + delta;
+      let claimedTierIndex = prev.claimedTierIndex;
+      let balance = Math.max(0, Math.floor(prev.balance));
+
+      for (let i = 0; i < NOVA_TIME_MILESTONES.length; i += 1) {
+        const m = NOVA_TIME_MILESTONES[i];
+        if (i > claimedTierIndex && cycleActiveMs >= m.ms) {
+          balance += m.reward;
+          awardedNova += m.reward;
+          claimedTierIndex = i;
+          awardedMilestones.push({ minutes: m.minutes, reward: m.reward, label: m.label });
+        }
+      }
+
+      while (
+        cycleActiveMs >= NOVA_CYCLE_DURATION_MS &&
+        claimedTierIndex >= NOVA_TIME_MILESTONES.length - 1
+      ) {
+        cycleActiveMs -= NOVA_CYCLE_DURATION_MS;
+        claimedTierIndex = -1;
+      }
+
+      const next: UserNovaRecord = {
+        balance,
+        cycleActiveMs,
+        claimedTierIndex,
+        lastTickAt: now,
+        totalActiveMs,
+        updatedAt: now,
+      };
+      map[userId] = next;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_nova_v1',
+        JSON.stringify(map),
+      );
+      return { record: next, awardedNova, awardedMilestones };
+    },
+
+    async adjustUserNova(userId, delta, requireSufficient = false) {
+      const map = await this.getUserNovaMap();
+      const now = Date.now();
+      const prev = map[userId] || createEmptyNovaRecord(now);
+      const cleanDelta = Math.trunc(Number(delta) || 0);
+      const nextBalance = Math.floor(prev.balance) + cleanDelta;
+      if (requireSufficient && nextBalance < 0) {
+        return { ok: false, record: prev };
+      }
+      const next: UserNovaRecord = {
+        ...prev,
+        balance: Math.max(0, nextBalance),
+        updatedAt: now,
+      };
+      map[userId] = next;
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'user_nova_v1',
+        JSON.stringify(map),
+      );
+      return { ok: true, record: next };
     },
 
     async getUserBordersMap() {

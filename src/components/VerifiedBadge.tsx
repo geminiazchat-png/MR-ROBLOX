@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { BADGE_CATALOG, BadgeType, PlusTier } from '../types';
 
 export function isVerifiedAccount(username?: string | null, userId?: string | null): boolean {
@@ -182,3 +183,67 @@ export function VerifiedBadges({
     </span>
   );
 }
+
+export function NovaIcon({
+  className = '',
+  sizeClass = 'h-4 w-4',
+}: {
+  className?: string;
+  sizeClass?: string;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const bgId = `nova-bg-${uid}`;
+  const rimId = `nova-rim-${uid}`;
+  const starId = `nova-star-${uid}`;
+
+  return (
+    <span
+      title="NOVA — HiChat Valyutası"
+      aria-label="NOVA"
+      className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        className={`${sizeClass} drop-shadow-[0_1px_4px_rgba(245,158,11,0.5)]`}
+        fill="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id={bgId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FDE047" />
+            <stop offset="48%" stopColor="#F59E0B" />
+            <stop offset="100%" stopColor="#7C3AED" />
+          </linearGradient>
+          <linearGradient id={rimId} x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FEF08A" />
+            <stop offset="55%" stopColor="#FBBF24" />
+            <stop offset="100%" stopColor="#38BDF8" />
+          </linearGradient>
+          <linearGradient id={starId} x1="6" y1="5" x2="18" y2="19" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFFFFF" />
+            <stop offset="100%" stopColor="#E0F2FE" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M12 1.6L20.8 6.7V17.3L12 22.4L3.2 17.3V6.7L12 1.6Z"
+          fill={`url(#${bgId})`}
+          stroke={`url(#${rimId})`}
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M12 4.3L18.4 8V16L12 19.7L5.6 16V8L12 4.3Z"
+          stroke="#FFFFFF"
+          strokeOpacity="0.28"
+          strokeWidth="0.9"
+        />
+        <path
+          d="M12 5.4L13.7 10.3L18.6 12L13.7 13.7L12 18.6L10.3 13.7L5.4 12L10.3 10.3L12 5.4Z"
+          fill={`url(#${starId})`}
+        />
+        <circle cx="16.3" cy="7.4" r="0.95" fill="#FEF9C3" />
+      </svg>
+    </span>
+  );
+}
+

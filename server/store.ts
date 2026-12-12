@@ -473,6 +473,22 @@ export interface ChatStore {
   getUserEmailsMap(): Promise<Record<string, string>>;
   setUserEmail(userId: string, email: string): Promise<string>;
 
+  getUserNovaMap(): Promise<Record<string, UserNovaRecord>>;
+  tickUserNovaActivity(
+    userId: string,
+    isForeground: boolean,
+    now?: number,
+  ): Promise<{
+    record: UserNovaRecord;
+    awardedNova: number;
+    awardedMilestones: Array<{ minutes: number; reward: number; label: string }>;
+  }>;
+  adjustUserNova(
+    userId: string,
+    delta: number,
+    requireSufficient?: boolean,
+  ): Promise<{ ok: boolean; record: UserNovaRecord }>;
+
   getUserBordersMap(): Promise<Record<string, UserBordersRecord>>;
   setUserBorders(
     userId: string,
@@ -502,6 +518,49 @@ export interface ChatStore {
   ): Promise<Record<string, PriceOverrideRecord>>;
 }
 
+export const NOVA_TIME_MILESTONES = [
+  { minutes: 5, ms: 5 * 60_000, reward: 1, label: '5 dəq' },
+  { minutes: 10, ms: 10 * 60_000, reward: 2, label: '10 dəq' },
+  { minutes: 20, ms: 20 * 60_000, reward: 5, label: '20 dəq' },
+  { minutes: 40, ms: 40 * 60_000, reward: 10, label: '40 dəq' },
+  { minutes: 60, ms: 60 * 60_000, reward: 15, label: '1 saat' },
+] as const;
+
+export const NOVA_CYCLE_DURATION_MS = 60 * 60_000;
+
+export interface UserNovaRecord {
+  balance: number;
+  cycleActiveMs: number;
+  claimedTierIndex: number;
+  lastTickAt: number;
+  totalActiveMs: number;
+  updatedAt: number;
+}
+
+export function createEmptyNovaRecord(now = Date.now()): UserNovaRecord {
+  return {
+    balance: 0,
+    cycleActiveMs: 0,
+    claimedTierIndex: -1,
+    lastTickAt: 0,
+    totalActiveMs: 0,
+    updatedAt: now,
+  };
+}
+
+export function getRoundedAznPrice(priceAzn: number): number {
+  if (!Number.isFinite(priceAzn) || priceAzn <= 0) return 0;
+  return Math.max(1, Math.round(priceAzn));
+}
+
+export function getNovaCashbackForAzn(priceAzn: number): number {
+  return getRoundedAznPrice(priceAzn) * 5;
+}
+
+export function getNovaCostForAzn(priceAzn: number): number {
+  return getRoundedAznPrice(priceAzn) * 10;
+}
+
 export type PlusPlan = 'plus' | 'ultraplus';
 export type PlusTier = 'none' | PlusPlan;
 export type PlusPaymentMethod = 'm10' | 'card';
@@ -520,7 +579,7 @@ export interface UserPlusRecord {
   expiresAt: number;
   monthsPurchased: number;
   ultraMonthsPurchased?: number;
-  provider: 'stripe' | 'manual' | 'admin';
+  provider: 'stripe' | 'manual' | 'admin' | 'nova';
   lastPaidAzn: number;
   updatedAt: number;
 }
@@ -742,6 +801,7 @@ export function sanitizeUser(
   bordersMap?: Record<string, UserBordersRecord>,
   priceOverrides?: Record<string, PriceOverrideRecord>,
   emailsMap?: Record<string, string>,
+  novaMap?: Record<string, UserNovaRecord>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -759,6 +819,7 @@ export function sanitizeUser(
   const nextPricing = getNextPlanPriceInfo(plusRec, 'plus', priceOverrides);
   const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus', priceOverrides);
   const borderInfo = resolveUserBorders(u.id, bordersMap, isUltraPlus);
+  const novaRec = novaMap?.[u.id];
   return {
     id: u.id,
     username: u.username,
@@ -779,6 +840,11 @@ export function sanitizeUser(
     badges: resolveUserBadges(u, badgesMap),
     isPlus,
     plusTier,
+    novaBalance: Math.max(0, Math.floor(Number(novaRec?.balance || 0))),
+    novaCycleActiveMs: Math.max(0, Number(novaRec?.cycleActiveMs || 0)),
+    novaClaimedTierIndex:
+      typeof novaRec?.claimedTierIndex === 'number' ? novaRec.claimedTierIndex : -1,
+    novaTotalActiveMs: Math.max(0, Number(novaRec?.totalActiveMs || 0)),
     plusInfo: {
       active: isPlus,
       tier: plusTier,

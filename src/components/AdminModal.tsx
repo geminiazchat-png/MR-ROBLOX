@@ -59,6 +59,7 @@ import {
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
 import {
+  NovaIcon,
   PlusBadge,
   resolveAccountBadges,
   UltraPlusBadge,
@@ -489,6 +490,22 @@ export function AdminModal({
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Profil kənarlığı yenilənmədi');
+    }
+  }
+
+  async function adjustUserNova(u: AdminUserRecord, delta: number) {
+    try {
+      await apiFetch(`/api/admin/users/${u.id}/nova`, {
+        method: 'POST',
+        body: JSON.stringify({ delta }),
+      });
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus(
+        `${u.username} üçün NOVA balansı ${delta > 0 ? `+${delta}` : delta} dəyişdirildi.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'NOVA balansı dəyişdirilmədi');
     }
   }
 
@@ -1348,6 +1365,35 @@ export function AdminModal({
                                       {new Date(u.plusInfo.expiresAt).toLocaleDateString('az-AZ')}
                                     </span>
                                   )}
+                                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                                      <NovaIcon sizeClass="h-3 w-3" />
+                                      {u.novaBalance ?? 0} NOVA
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustUserNova(u, 10)}
+                                      className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-bold text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-300"
+                                    >
+                                      +10
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => adjustUserNova(u, 50)}
+                                      className="rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[9px] font-bold text-indigo-600 hover:bg-indigo-500/20 dark:text-indigo-300"
+                                    >
+                                      +50
+                                    </button>
+                                    {(u.novaBalance ?? 0) > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => adjustUserNova(u, -10)}
+                                        className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+                                      >
+                                        -10
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </td>
                               <td className="px-4 py-3">

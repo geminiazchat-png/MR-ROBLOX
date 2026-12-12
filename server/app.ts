@@ -24,6 +24,8 @@ import {
   GamingMsgTheme,
   getEffectivePrice,
   getNextPlanPriceInfo,
+  getNovaCashbackForAzn,
+  getNovaCostForAzn,
   getPublicUser,
   getUserPlusTier,
   isUserPlusActive,
@@ -232,7 +234,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function getUserEnrichmentMaps() {
-    const [badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap] =
+    const [badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap] =
       await Promise.all([
         store.getUserBadgesMap(),
         store.getUserPlusMap(),
@@ -241,8 +243,18 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getUserBordersMap(),
         store.getPriceOverrides(),
         store.getUserEmailsMap(),
+        store.getUserNovaMap(),
       ]);
-    return { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap };
+    return {
+      badgesMap,
+      plusMap,
+      lastSeenMap,
+      biosMap,
+      bordersMap,
+      priceOverrides,
+      emailsMap,
+      novaMap,
+    };
   }
 
   function buildPricingSnapshot(
@@ -498,7 +510,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
         await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
       }
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap }, lastSeenMap] =
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap }, lastSeenMap] =
         await Promise.all([
           getUserEnrichmentMaps(),
           store.updateUserLastSeen(matchedUser.id, loginNow),
@@ -513,6 +525,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           bordersMap,
           priceOverrides,
           emailsMap,
+          novaMap,
         ),
         sessionPersistent: persistent,
       });
@@ -554,7 +567,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap } =
+      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap } =
         await getUserEnrichmentMaps();
       res.json({
         user: sanitizeUser(
@@ -566,6 +579,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           bordersMap,
           priceOverrides,
           emailsMap,
+          novaMap,
         ),
         sessionPersistent: session.isPersistent,
       });
@@ -735,7 +749,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       markUserForeground(user.id, true, now);
       await store.updateRegistrationRequest(rec.id, { claimed: true });
       await store.markRoomRead(user.id, '__baseline__', user.created_at || now).catch(() => {});
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap }, lastSeenMap] =
+      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap }, lastSeenMap] =
         await Promise.all([
           getUserEnrichmentMaps(),
           store.updateUserLastSeen(user.id, now),
@@ -751,6 +765,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           bordersMap,
           priceOverrides,
           emailsMap,
+          novaMap,
         ),
         sessionPersistent: true,
       });
@@ -765,7 +780,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const now = Date.now();
       const isForeground = req.body?.foreground !== false;
       markUserForeground(authUser.id, isForeground, now);
-      const lastSeenMap = await store.updateUserLastSeen(authUser.id, now);
+      const [lastSeenMap, novaTick] = await Promise.all([
+        store.updateUserLastSeen(authUser.id, now),
+        store.tickUserNovaActivity(authUser.id, isForeground, now),
+      ]);
       const onlineUserIds = computeOnlineUserIds(now);
       bgBroadcast(
         realtime.broadcastAll({
@@ -781,7 +799,33 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           lastSeenAt: now,
         }),
       );
-      res.json({ ok: true, lastSeenAt: now, foreground: isForeground, onlineUserIds });
+      if (novaTick.awardedNova > 0) {
+        const enrich = await getUserEnrichmentMaps();
+        const sanitized = sanitizeUser(
+          authUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+          enrich.emailsMap,
+          enrich.novaMap,
+        );
+        bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+      }
+      res.json({
+        ok: true,
+        lastSeenAt: now,
+        foreground: isForeground,
+        onlineUserIds,
+        novaBalance: novaTick.record.balance,
+        novaCycleActiveMs: novaTick.record.cycleActiveMs,
+        novaClaimedTierIndex: novaTick.record.claimedTierIndex,
+        novaTotalActiveMs: novaTick.record.totalActiveMs,
+        awardedNova: novaTick.awardedNova,
+        awardedMilestones: novaTick.awardedMilestones,
+      });
     }),
   );
 
@@ -1006,7 +1050,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         first_login_completed: nextOnboarding,
       });
 
-      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap } =
+      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap } =
         await getUserEnrichmentMaps();
       const sanitizedMe = sanitizeUser(
         updated,
@@ -1017,6 +1061,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         bordersMap,
         priceOverrides,
         emailsMap,
+        novaMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe }));
@@ -1331,6 +1376,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         bordersMap,
         priceOverrides,
         emailsMap,
+        novaMap,
       ] = await Promise.all([
         store.getAllUsers(),
         store.getUserBadgesMap(),
@@ -1347,6 +1393,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getUserBordersMap(),
         store.getPriceOverrides(),
         store.getUserEmailsMap(),
+        store.getUserNovaMap(),
       ]);
       const readMap = allReadsMap[authUser.id] || {};
       let fallbackBaseline = readMap.__baseline__;
@@ -1456,6 +1503,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           bordersMap,
           priceOverrides,
           emailsMap,
+          novaMap,
         ),
         users: allUsers,
         friendIds,
@@ -1884,6 +1932,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.bordersMap,
           enrich.priceOverrides,
           enrich.emailsMap,
+          enrich.novaMap,
         ),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
@@ -2337,6 +2386,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             enrich.bordersMap,
             enrich.priceOverrides,
             enrich.emailsMap,
+            enrich.novaMap,
           ),
           passwordPlain: password,
         },
@@ -2435,6 +2485,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             enrich.bordersMap,
             enrich.priceOverrides,
             enrich.emailsMap,
+            enrich.novaMap,
           ),
           passwordPlain: password,
         },
@@ -2603,6 +2654,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.bordersMap,
         enrich.priceOverrides,
         enrich.emailsMap,
+        enrich.novaMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated }));
@@ -2818,6 +2870,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
               enrich.bordersMap,
               enrich.priceOverrides,
               enrich.emailsMap,
+              enrich.novaMap,
             ),
             notification: {
               id: notifId,
@@ -3595,7 +3648,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   async function grantPlusMonthsForUser(
     userId: string,
     monthsToAdd: number,
-    provider: 'stripe' | 'manual' | 'admin',
+    provider: 'stripe' | 'manual' | 'admin' | 'nova',
     paidAzn: number,
     plan: PlusPlan = 'plus',
   ): Promise<UserPlusRecord> {
@@ -3726,6 +3779,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.bordersMap,
         enrich.priceOverrides,
         enrich.emailsMap,
+        enrich.novaMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
@@ -3839,6 +3893,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             enrich.bordersMap,
             enrich.priceOverrides,
             enrich.emailsMap,
+            enrich.novaMap,
           ),
         });
         return;
@@ -3869,6 +3924,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const paidAzn = Number(((sessionObj.amount_total || 99) / 100).toFixed(2));
       const plan: PlusPlan = sessionObj.metadata?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
       await grantPlusMonthsForUser(authUser.id, 1, 'stripe', paidAzn, plan);
+      const cashbackNova = getNovaCashbackForAzn(paidAzn);
+      if (cashbackNova > 0) {
+        await store.adjustUserNova(authUser.id, cashbackNova);
+      }
 
       const [freshUser, enrich] = await Promise.all([
         store.getUserById(authUser.id),
@@ -3883,11 +3942,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.bordersMap,
         enrich.priceOverrides,
         enrich.emailsMap,
+        enrich.novaMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
       bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
-      res.json({ ok: true, user: sanitized });
+      res.json({ ok: true, user: sanitized, cashbackNova });
     }),
   );
 
@@ -4004,8 +4064,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       const plan: PlusPlan = pr.plan === 'ultraplus' ? 'ultraplus' : 'plus';
       const planLabel = plan === 'ultraplus' ? 'UltraPlus' : 'Plus';
+      let cashbackNova = 0;
       if (decision === 'approved') {
         await grantPlusMonthsForUser(pr.userId, 1, 'manual', pr.priceAzn, plan);
+        cashbackNova = getNovaCashbackForAzn(pr.priceAzn);
+        if (cashbackNova > 0) {
+          await store.adjustUserNova(pr.userId, cashbackNova);
+        }
       }
 
       const notifId = `notif-${crypto.randomUUID()}`;
@@ -4013,11 +4078,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         decision === 'approved'
           ? `HiChat ${planLabel} Aktiv Edildi!`
           : `HiChat ${planLabel} Sorğusu Təsdiqlənmədi`;
+      const novaSuffix = cashbackNova > 0 ? ` (+${cashbackNova} NOVA qazandınız!)` : '';
       const body =
         decision === 'approved'
           ? plan === 'ultraplus'
-            ? 'Təbriklər! Yoxlama tamamlandı — HiChat UltraPlus abunəliyiniz və bütün mesaj rəngləri aktiv edildi.'
-            : 'Təbriklər! Yoxlama tamamlandı — HiChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.'
+            ? `Təbriklər! Yoxlama tamamlandı — HiChat UltraPlus abunəliyiniz və bütün mesaj rəngləri aktiv edildi.${novaSuffix}`
+            : `Təbriklər! Yoxlama tamamlandı — HiChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.${novaSuffix}`
           : 'Ödəniş yoxlaması təsdiqlənmədi.';
       await store.createNotification({
         id: notifId,
@@ -4043,6 +4109,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.bordersMap,
           enrich.priceOverrides,
           enrich.emailsMap,
+          enrich.novaMap,
         );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(
@@ -4119,6 +4186,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.bordersMap,
         enrich.priceOverrides,
         enrich.emailsMap,
+        enrich.novaMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
@@ -4269,6 +4337,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      let cashbackNova = 0;
       if (decision === 'approved') {
         const target = await store.getUserById(tr.userId);
         if (target) {
@@ -4283,6 +4352,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             unlocked_themes: JSON.stringify(nextUnlocked),
             active_msg_theme: tr.themeId,
           });
+          cashbackNova = getNovaCashbackForAzn(tr.priceAzn);
+          if (cashbackNova > 0) {
+            await store.adjustUserNova(tr.userId, cashbackNova);
+          }
         }
       }
 
@@ -4291,9 +4364,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         decision === 'approved'
           ? `${tr.themeLabel} Teması Aktiv Edildi!`
           : `${tr.themeLabel} Sifarişi Təsdiqlənmədi`;
+      const novaSuffix = cashbackNova > 0 ? ` (+${cashbackNova} NOVA qazandınız!)` : '';
       const body =
         decision === 'approved'
-          ? `Təbriklər! Yoxlama tamamlandı — "${tr.themeLabel}" mesaj teması aktivləşdirildi.`
+          ? `Təbriklər! Yoxlama tamamlandı — "${tr.themeLabel}" mesaj teması aktivləşdirildi.${novaSuffix}`
           : 'Ödəniş yoxlaması təsdiqlənmədi.';
       await store.createNotification({
         id: notifId,
@@ -4319,6 +4393,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.bordersMap,
           enrich.priceOverrides,
           enrich.emailsMap,
+          enrich.novaMap,
         );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(
@@ -4573,6 +4648,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      let cashbackNova = 0;
       if (decision === 'approved') {
         const bordersMap = await store.getUserBordersMap();
         const current = resolveUserBorders(br.userId, bordersMap);
@@ -4581,6 +4657,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           active: br.borderId,
           unlocked: nextUnlocked,
         });
+        cashbackNova = getNovaCashbackForAzn(br.priceAzn);
+        if (cashbackNova > 0) {
+          await store.adjustUserNova(br.userId, cashbackNova);
+        }
       }
 
       const notifId = `notif-${crypto.randomUUID()}`;
@@ -4588,9 +4668,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         decision === 'approved'
           ? `${br.borderLabel} Kənarlığı Aktiv Edildi!`
           : `${br.borderLabel} Sifarişi Təsdiqlənmədi`;
+      const novaSuffix = cashbackNova > 0 ? ` (+${cashbackNova} NOVA qazandınız!)` : '';
       const body =
         decision === 'approved'
-          ? `Təbriklər! Yoxlama tamamlandı — "${br.borderLabel}" profil kənarlığı aktivləşdirildi.`
+          ? `Təbriklər! Yoxlama tamamlandı — "${br.borderLabel}" profil kənarlığı aktivləşdirildi.${novaSuffix}`
           : 'Ödəniş yoxlaması təsdiqlənmədi.';
       await store.createNotification({
         id: notifId,
@@ -4616,6 +4697,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.bordersMap,
           enrich.priceOverrides,
           enrich.emailsMap,
+          enrich.novaMap,
         );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(
@@ -4684,11 +4766,215 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.bordersMap,
         enrich.priceOverrides,
         enrich.emailsMap,
+        enrich.novaMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
       bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       res.json({ user: sanitized });
+    }),
+  );
+
+  // --- NOVA STORE PURCHASES & ADMIN BALANCE MANAGEMENT ---
+  app.post(
+    '/api/nova/purchase',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const kind = req.body?.kind;
+      const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId : '';
+      const now = Date.now();
+
+      const [plusMap, priceOverrides, bordersMap] = await Promise.all([
+        store.getUserPlusMap(),
+        store.getPriceOverrides(),
+        store.getUserBordersMap(),
+      ]);
+
+      if (kind === 'plus' || kind === 'ultraplus') {
+        const plan: PlusPlan = kind;
+        const pricing = getNextPlanPriceInfo(plusMap[authUser.id], plan, priceOverrides);
+        const novaCost = getNovaCostForAzn(pricing.priceAzn);
+        const adj = await store.adjustUserNova(authUser.id, -novaCost, true);
+        if (!adj.ok) {
+          res.status(400).json({
+            error: `Kifayət qədər NOVA yoxdur (${novaCost} NOVA lazımdır, balansınız: ${adj.record.balance} NOVA)`,
+          });
+          return;
+        }
+        await grantPlusMonthsForUser(authUser.id, 1, 'nova', pricing.priceAzn, plan);
+        const [freshUser, enrich] = await Promise.all([
+          store.getUserById(authUser.id),
+          getUserEnrichmentMaps(),
+        ]);
+        const sanitized = sanitizeUser(
+          freshUser || authUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+          enrich.emailsMap,
+          enrich.novaMap,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+        res.json({ ok: true, user: sanitized, spentNova: novaCost });
+        return;
+      }
+
+      if (kind === 'theme') {
+        if (!GAMING_MSG_THEME_IDS.includes(itemId as GamingMsgTheme)) {
+          res.status(400).json({ error: 'Keçərli mesaj teması seçilməyib' });
+          return;
+        }
+        const themeId = itemId as GamingMsgTheme;
+        let unlocked: string[] = [];
+        try {
+          unlocked = JSON.parse(authUser.unlocked_themes || '[]');
+        } catch {
+          unlocked = [];
+        }
+        if (unlocked.includes(themeId)) {
+          res.status(409).json({ error: 'Bu mesaj teması artıq sizdə açıqdır' });
+          return;
+        }
+        const themeMeta = GAMING_THEME_CATALOG[themeId];
+        const effectivePrice = getEffectivePrice(
+          `theme:${themeId}`,
+          themeMeta.priceAzn,
+          priceOverrides,
+          now,
+        ).priceAzn;
+        const novaCost = getNovaCostForAzn(effectivePrice);
+        const adj = await store.adjustUserNova(authUser.id, -novaCost, true);
+        if (!adj.ok) {
+          res.status(400).json({
+            error: `Kifayət qədər NOVA yoxdur (${novaCost} NOVA lazımdır, balansınız: ${adj.record.balance} NOVA)`,
+          });
+          return;
+        }
+        const nextUnlocked = Array.from(new Set([...unlocked, themeId]));
+        const updated = await store.updateUser(authUser.id, {
+          unlocked_themes: JSON.stringify(nextUnlocked),
+          active_msg_theme: themeId,
+        });
+        const enrich = await getUserEnrichmentMaps();
+        const sanitized = sanitizeUser(
+          updated,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+          enrich.emailsMap,
+          enrich.novaMap,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+        res.json({ ok: true, user: sanitized, spentNova: novaCost });
+        return;
+      }
+
+      if (kind === 'border') {
+        if (!LOCKED_BORDER_IDS.includes(itemId as LockedBorderId)) {
+          res.status(400).json({ error: 'Keçərli profil kənarlığı seçilməyib' });
+          return;
+        }
+        const borderId = itemId as LockedBorderId;
+        const userHasUltraPlus = getUserPlusTier(plusMap[authUser.id], now) === 'ultraplus';
+        const currentBorders = resolveUserBorders(authUser.id, bordersMap, userHasUltraPlus);
+        if (currentBorders.unlocked.includes(borderId)) {
+          res.status(409).json({ error: 'Bu profil kənarlığı artıq sizdə açıqdır' });
+          return;
+        }
+        const borderMeta = BORDER_CATALOG[borderId];
+        const effectivePrice = getEffectivePrice(
+          `border:${borderId}`,
+          borderMeta.priceAzn,
+          priceOverrides,
+          now,
+        ).priceAzn;
+        const novaCost = getNovaCostForAzn(effectivePrice);
+        const adj = await store.adjustUserNova(authUser.id, -novaCost, true);
+        if (!adj.ok) {
+          res.status(400).json({
+            error: `Kifayət qədər NOVA yoxdur (${novaCost} NOVA lazımdır, balansınız: ${adj.record.balance} NOVA)`,
+          });
+          return;
+        }
+        const rawBorderRec = bordersMap[authUser.id];
+        const baseUnlocked = Array.isArray(rawBorderRec?.unlocked)
+          ? rawBorderRec.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
+          : [];
+        const nextUnlocked = Array.from(new Set([...baseUnlocked, borderId]));
+        await store.setUserBorders(authUser.id, {
+          active: borderId,
+          unlocked: nextUnlocked,
+        });
+        const [freshUser, enrich] = await Promise.all([
+          store.getUserById(authUser.id),
+          getUserEnrichmentMaps(),
+        ]);
+        const sanitized = sanitizeUser(
+          freshUser || authUser,
+          enrich.badgesMap,
+          enrich.plusMap,
+          enrich.lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+          enrich.emailsMap,
+          enrich.novaMap,
+        );
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+        res.json({ ok: true, user: sanitized, spentNova: novaCost });
+        return;
+      }
+
+      res.status(400).json({ error: 'Məhsul növü yanlışdır' });
+    }),
+  );
+
+  app.post(
+    '/api/admin/users/:id/nova',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = req.params.id;
+      const target = await store.getUserById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+      const rawDelta = req.body?.delta;
+      const deltaNum = Number(rawDelta);
+      if (!Number.isFinite(deltaNum) || Math.trunc(deltaNum) === 0) {
+        res.status(400).json({ error: 'Düzgün NOVA miqdarı daxil edin' });
+        return;
+      }
+      await store.adjustUserNova(targetId, Math.trunc(deltaNum), false);
+      const enrich = await getUserEnrichmentMaps();
+      const sanitized = sanitizeUser(
+        target,
+        enrich.badgesMap,
+        enrich.plusMap,
+        enrich.lastSeenMap,
+        enrich.biosMap,
+        enrich.bordersMap,
+        enrich.priceOverrides,
+        enrich.emailsMap,
+        enrich.novaMap,
+      );
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
+      res.json({ ok: true, user: sanitized });
     }),
   );
 

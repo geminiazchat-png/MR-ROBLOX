@@ -43,10 +43,14 @@ import {
   BorderId,
   BorderRequestRecord,
   GamingMsgTheme,
+  getNovaCashbackForAzn,
+  getNovaCostForAzn,
   LockedBorderId,
   MSG_COLOR_CATALOG,
   MSG_GAMING_THEME_CATALOG,
   MsgTheme,
+  NOVA_CYCLE_DURATION_MS,
+  NOVA_TIME_MILESTONES,
   PlusPaymentMethod,
   PlusPlan,
   PlusRequestRecord,
@@ -60,6 +64,7 @@ import { Avatar } from './Avatar';
 import { MessageThemeFrame } from './MessageThemeFrame';
 import { NoSpaceInput } from './NoSpaceInput';
 import {
+  NovaIcon,
   PlusBadge,
   resolveAccountBadges,
   UltraPlusBadge,
@@ -74,6 +79,7 @@ interface ProfileModalProps {
   me: UserMe;
   pendingPhoneRequest: boolean;
   pricing?: PricingMap;
+  initialSection?: 'nova';
   onClose: () => void;
   onUpdated: (user: UserMe) => void;
   onPhoneRequested: () => void;
@@ -90,6 +96,7 @@ export function ProfileModal({
   me,
   pendingPhoneRequest,
   pricing: initialPricing,
+  initialSection,
   onClose,
   onUpdated,
   onPhoneRequested,
@@ -124,6 +131,8 @@ export function ProfileModal({
   const myBadges = resolveAccountBadges(me.badges, me.username, me.id);
   const fileRef = useRef<HTMLInputElement>(null);
   const plusSectionRef = useRef<HTMLDivElement>(null);
+  const novaSectionRef = useRef<HTMLDivElement>(null);
+  const [novaBusyKey, setNovaBusyKey] = useState<string | null>(null);
 
   const [plusStatus, setPlusStatus] = useState<{
     stripeConfigured: boolean;
@@ -162,6 +171,15 @@ export function ProfileModal({
   const [borderLast4, setBorderLast4] = useState('');
   const [borderPayBusy, setBorderPayBusy] = useState(false);
   const borderCheckoutRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (initialSection === 'nova') {
+      const id = window.setTimeout(() => {
+        novaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+      return () => window.clearTimeout(id);
+    }
+  }, [initialSection]);
 
   useEffect(() => {
     if (initialPricing && Object.keys(initialPricing).length > 0) {
@@ -547,6 +565,52 @@ export function ProfileModal({
     }
   }
 
+  async function handlePurchaseWithNova(
+    kind: 'plus' | 'ultraplus' | 'theme' | 'border',
+    itemId: string | undefined,
+    label: string,
+    novaCost: number,
+  ) {
+    const myBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
+    if (myBalance < novaCost) {
+      setSuccess('');
+      setError(
+        `Kifayət qədər NOVA yoxdur (${novaCost} NOVA lazımdır, balansınız: ${myBalance} NOVA).`,
+      );
+      novaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    const busyKey = `${kind}:${itemId || kind}`;
+    setNovaBusyKey(busyKey);
+    setError('');
+    setSuccess('');
+    try {
+      const res = await apiFetch<{ ok: boolean; user: UserMe; spentNova: number }>(
+        '/api/nova/purchase',
+        {
+          method: 'POST',
+          body: JSON.stringify({ kind, itemId }),
+        },
+      );
+      onUpdated(res.user);
+      if (kind === 'theme') {
+        setActiveMsgTheme(res.user.activeMsgTheme);
+        if (checkoutThemeId === itemId) setCheckoutThemeId(null);
+      } else if (kind === 'border') {
+        setActiveAvatarBorder(res.user.activeAvatarBorder || 'none');
+        if (checkoutBorderId === itemId) setCheckoutBorderId(null);
+      } else if (checkoutPlan === kind) {
+        setCheckoutPlan(null);
+      }
+      setSuccess(`"${label}" ${res.spentNova} NOVA ilə dərhal aktiv edildi!`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'NOVA ilə alış tamamlana bilmədi');
+    } finally {
+      setNovaBusyKey(null);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
       <motion.div
@@ -902,9 +966,117 @@ export function ProfileModal({
             </div>
           </div>
 
+          {/* NOVA Currency Wallet & Time Milestone Rewards */}
+          {(() => {
+            const myNova = Math.max(0, Math.floor(me.novaBalance ?? 0));
+            const cycleActiveMs = Math.max(0, Number(me.novaCycleActiveMs ?? 0));
+            const claimedIdx =
+              typeof me.novaClaimedTierIndex === 'number' ? me.novaClaimedTierIndex : -1;
+            const cycleProgressPct = Math.min(
+              100,
+              Math.round((cycleActiveMs / NOVA_CYCLE_DURATION_MS) * 100),
+            );
+            const activeMinutes = Math.floor(cycleActiveMs / 60_000);
+            const nextMilestone =
+              NOVA_TIME_MILESTONES.find((_, idx) => idx > claimedIdx) ||
+              NOVA_TIME_MILESTONES[0];
+            const remainingToNextMin = Math.max(
+              0,
+              Math.ceil((nextMilestone.ms - cycleActiveMs) / 60_000),
+            );
+
+            return (
+              <div
+                ref={novaSectionRef}
+                className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800"
+              >
+                <div className="relative overflow-hidden rounded-2xl border border-amber-400/45 bg-gradient-to-br from-amber-500/12 via-violet-500/10 to-cyan-500/12 p-4 dark:border-amber-400/35">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-amber-400/40 bg-white/80 shadow-sm dark:bg-slate-900/80">
+                        <NovaIcon sizeClass="h-7 w-7" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
+                          <span>NOVA Balansım</span>
+                          <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                            Həmişəlik qalır
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                          Saytda vaxt keçirərək və manatla alışlardan NOVA qazanın
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 rounded-xl border border-amber-400/45 bg-white/90 px-3 py-1.5 shadow-sm dark:bg-slate-900/90">
+                      <NovaIcon sizeClass="h-5 w-5" />
+                      <span className="font-mono-num text-lg font-extrabold text-amber-600 dark:text-amber-300">
+                        {myNova}
+                      </span>
+                      <span className="text-[11px] font-extrabold tracking-wide text-slate-500 dark:text-slate-300">
+                        NOVA
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Active Time Cycle Progress Bar */}
+                  <div className="mt-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Aktiv vaxt (cari 1 saatlıq dövr): {activeMinutes} / 60 dəq</span>
+                      <span className="text-amber-700 dark:text-amber-300">
+                        Növbəti: {nextMilestone.label} (+{nextMilestone.reward} NOVA
+                        {remainingToNextMin > 0 ? ` · ~${remainingToNextMin} dəq` : ''})
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-amber-400 via-violet-500 to-cyan-400 transition-all duration-500"
+                        style={{ width: `${cycleProgressPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 5 Time Reward Milestones */}
+                  <div className="mt-3 grid grid-cols-5 gap-1.5">
+                    {NOVA_TIME_MILESTONES.map((m, idx) => {
+                      const claimed = idx <= claimedIdx;
+                      return (
+                        <div
+                          key={m.minutes}
+                          className={`flex flex-col items-center justify-center rounded-xl border px-1.5 py-2 text-center transition ${
+                            claimed
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'border-slate-200/80 bg-white/75 text-slate-700 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-200'
+                          }`}
+                        >
+                          <span className="text-[10px] font-bold">{m.label}</span>
+                          <span className="mt-0.5 inline-flex items-center gap-0.5 font-mono-num text-[11px] font-extrabold text-amber-600 dark:text-amber-300">
+                            <NovaIcon sizeClass="h-3 w-3" />+{m.reward}
+                          </span>
+                          {claimed && (
+                            <span className="mt-0.5 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
+                              ✓ Alındı
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-2.5 rounded-xl border border-amber-400/25 bg-white/65 px-3 py-2 text-[11px] text-slate-600 dark:bg-slate-900/65 dark:text-slate-300">
+                    Manatla alınan məhsullarda yuvarlaq qiymətin <strong>5 qatı</strong> qədər NOVA
+                    qazanırsınız, <strong>10 qatı</strong> NOVA ilə isə istənilən məhsulu dərhal ala
+                    bilərsiniz.
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* HiChat Plus & UltraPlus Subscription Storefront */}
           {(() => {
             const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
+            const myNovaBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
             const plusIsIntro =
               plusStatus?.isIntroPrice ?? me.plusInfo?.isIntroPrice ?? true;
             const plusIntroLeft =
@@ -916,6 +1088,8 @@ export function ProfileModal({
               plusStatus?.nextPriceAzn ?? me.plusInfo?.nextPriceAzn ?? (plusIsIntro ? 0.99 : 2.99),
             );
             const plusNextPrice = plusLive.priceAzn;
+            const plusCashback = getNovaCashbackForAzn(plusNextPrice);
+            const plusNovaCost = getNovaCostForAzn(plusNextPrice);
 
             const ultraIsIntro =
               plusStatus?.ultraIsIntroPrice ?? me.plusInfo?.ultraIsIntroPrice ?? true;
@@ -930,6 +1104,8 @@ export function ProfileModal({
                 (ultraIsIntro ? 4.99 : 9.99),
             );
             const ultraNextPrice = ultraLive.priceAzn;
+            const ultraCashback = getNovaCashbackForAzn(ultraNextPrice);
+            const ultraNovaCost = getNovaCostForAzn(ultraNextPrice);
 
             const selectedPrice =
               checkoutPlan === 'ultraplus' ? ultraNextPrice : plusNextPrice;
@@ -998,6 +1174,11 @@ export function ProfileModal({
                         </div>
                       </div>
 
+                      <div className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                        <NovaIcon sizeClass="h-3.5 w-3.5" />
+                        <span>Manatla alışda +{plusCashback} NOVA qazandırır</span>
+                      </div>
+
                       <ul className="mt-2.5 space-y-1 text-[11px] text-slate-700 dark:text-slate-200">
                         <li className="flex items-center gap-1.5">
                           <PlusBadge sizeClass="h-3.5 w-3.5" />
@@ -1010,19 +1191,40 @@ export function ProfileModal({
                       </ul>
                     </div>
 
-                    {!plusStatus?.pendingRequest && (
+                    <div className="mt-3 space-y-1.5">
+                      {!plusStatus?.pendingRequest && (
+                        <button
+                          type="button"
+                          disabled={plusBusy}
+                          onClick={() => handleStartPlanPurchase('plus')}
+                          className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 via-pink-500 to-violet-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                        >
+                          <CreditCard className="h-3.5 w-3.5" />
+                          {myTier === 'plus'
+                            ? `Plus uzat (${plusNextPrice.toFixed(2)} ₼)`
+                            : `HiChat Plus al (${plusNextPrice.toFixed(2)} ₼)`}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={plusBusy}
-                        onClick={() => handleStartPlanPurchase('plus')}
-                        className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 via-pink-500 to-violet-600 px-3 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                        disabled={novaBusyKey === 'plus:plus'}
+                        onClick={() =>
+                          handlePurchaseWithNova('plus', undefined, 'HiChat Plus', plusNovaCost)
+                        }
+                        className={`inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-extrabold transition ${
+                          myNovaBalance >= plusNovaCost
+                            ? 'border-amber-400/60 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                            : 'border-slate-300/80 bg-white/60 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-400'
+                        }`}
                       >
-                        <CreditCard className="h-3.5 w-3.5" />
-                        {myTier === 'plus'
-                          ? `Plus uzat (${plusNextPrice.toFixed(2)} ₼)`
-                          : `HiChat Plus al (${plusNextPrice.toFixed(2)} ₼)`}
+                        <NovaIcon sizeClass="h-3.5 w-3.5" />
+                        <span>
+                          {novaBusyKey === 'plus:plus'
+                            ? 'Alınır...'
+                            : `${plusNovaCost} NOVA ilə al`}
+                        </span>
                       </button>
-                    )}
+                    </div>
                   </div>
 
                   {/* UltraPlus */}
@@ -1065,6 +1267,11 @@ export function ProfileModal({
                         </div>
                       </div>
 
+                      <div className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                        <NovaIcon sizeClass="h-3.5 w-3.5" />
+                        <span>Manatla alışda +{ultraCashback} NOVA qazandırır</span>
+                      </div>
+
                       <ul className="mt-2.5 space-y-1 text-[11px] text-slate-700 dark:text-slate-200">
                         <li className="flex items-center gap-1.5">
                           <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
@@ -1079,19 +1286,45 @@ export function ProfileModal({
                       </ul>
                     </div>
 
-                    {!plusStatus?.pendingRequest && (
+                    <div className="mt-3 space-y-1.5">
+                      {!plusStatus?.pendingRequest && (
+                        <button
+                          type="button"
+                          disabled={plusBusy}
+                          onClick={() => handleStartPlanPurchase('ultraplus')}
+                          className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-amber-500 px-3 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                        >
+                          <Crown className="h-3.5 w-3.5" />
+                          {myTier === 'ultraplus'
+                            ? `UltraPlus uzat (${ultraNextPrice.toFixed(2)} ₼)`
+                            : `UltraPlus al (${ultraNextPrice.toFixed(2)} ₼)`}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={plusBusy}
-                        onClick={() => handleStartPlanPurchase('ultraplus')}
-                        className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-500 to-amber-500 px-3 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-110 disabled:opacity-60"
+                        disabled={novaBusyKey === 'ultraplus:ultraplus'}
+                        onClick={() =>
+                          handlePurchaseWithNova(
+                            'ultraplus',
+                            undefined,
+                            'HiChat UltraPlus',
+                            ultraNovaCost,
+                          )
+                        }
+                        className={`inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-extrabold transition ${
+                          myNovaBalance >= ultraNovaCost
+                            ? 'border-amber-400/60 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                            : 'border-slate-300/80 bg-white/60 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-400'
+                        }`}
                       >
-                        <Crown className="h-3.5 w-3.5" />
-                        {myTier === 'ultraplus'
-                          ? `UltraPlus uzat (${ultraNextPrice.toFixed(2)} ₼)`
-                          : `UltraPlus al (${ultraNextPrice.toFixed(2)} ₼)`}
+                        <NovaIcon sizeClass="h-3.5 w-3.5" />
+                        <span>
+                          {novaBusyKey === 'ultraplus:ultraplus'
+                            ? 'Alınır...'
+                            : `${ultraNovaCost} NOVA ilə al`}
+                        </span>
                       </button>
-                    )}
+                    </div>
                   </div>
                 </div>
 
@@ -1402,23 +1635,22 @@ export function ProfileModal({
                 const pendingReq = pendingThemeReqs.find((r) => r.themeId === gTheme.id);
                 const selected = activeMsgTheme === gTheme.id;
                 const live = getLivePrice(`theme:${gTheme.id}`, gTheme.priceAzn);
+                const cashbackNova = getNovaCashbackForAzn(live.priceAzn);
+                const costNova = getNovaCostForAzn(live.priceAzn);
+                const myNovaBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
+                const themeBusy = novaBusyKey === `theme:${gTheme.id}`;
                 return (
-                  <button
+                  <div
                     key={gTheme.id}
-                    type="button"
                     onClick={() => {
                       if (unlocked) {
                         setActiveMsgTheme(gTheme.id);
-                        return;
-                      }
-                      if (pendingReq) {
+                      } else if (pendingReq) {
                         setError('');
                         setSuccess(
                           `"${gTheme.label}" sifarişiniz yoxlamadadır. Yoxlamadan sonra tema aktivləşdiriləcək.`,
                         );
-                        return;
                       }
-                      handleStartThemePurchase(gTheme.id);
                     }}
                     className={`flex flex-col justify-between gap-2 rounded-2xl border p-3 text-left transition-all ${
                       selected
@@ -1426,7 +1658,7 @@ export function ProfileModal({
                         : pendingReq
                           ? 'border-amber-400/60 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
                           : unlocked
-                            ? 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
+                            ? 'cursor-pointer border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
                             : 'border-slate-200/90 bg-slate-50/80 hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-indigo-500/50'
                     }`}
                   >
@@ -1468,15 +1700,43 @@ export function ProfileModal({
                       </MessageThemeFrame>
                     </div>
 
-                    <div className="flex w-full items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                    <div className="flex w-full flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
                       <span>{gTheme.preview}</span>
-                      {!unlocked && !pendingReq && (
-                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                          {live.isPromoActive ? 'Kampaniya · Al' : 'Almaq üçün toxun'}
+                      {!unlocked && (
+                        <span className="inline-flex items-center gap-1 font-bold text-amber-600 dark:text-amber-300">
+                          <NovaIcon sizeClass="h-3 w-3" />+{cashbackNova} NOVA qazandırır
                         </span>
                       )}
                     </div>
-                  </button>
+
+                    {!unlocked && !pendingReq && (
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleStartThemePurchase(gTheme.id)}
+                          className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+                        >
+                          <CreditCard className="h-3 w-3" />
+                          <span>{live.priceAzn.toFixed(2)} ₼</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={themeBusy}
+                          onClick={() =>
+                            handlePurchaseWithNova('theme', gTheme.id, gTheme.label, costNova)
+                          }
+                          className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[10px] font-extrabold transition ${
+                            myNovaBalance >= costNova
+                              ? 'border-amber-400/60 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                              : 'border-slate-300/80 bg-white/70 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-400'
+                          }`}
+                        >
+                          <NovaIcon sizeClass="h-3 w-3" />
+                          <span>{themeBusy ? 'Alınır...' : `${costNova} NOVA`}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1694,89 +1954,124 @@ export function ProfileModal({
                 const pendingReq = pendingBorderReqs.find((r) => r.borderId === bItem.id);
                 const selected = activeAvatarBorder === bItem.id;
                 const live = getLivePrice(`border:${bItem.id}`, bItem.priceAzn);
+                const cashbackNova = getNovaCashbackForAzn(live.priceAzn);
+                const costNova = getNovaCostForAzn(live.priceAzn);
+                const myNovaBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
+                const borderBusy = novaBusyKey === `border:${bItem.id}`;
                 return (
-                  <button
+                  <div
                     key={bItem.id}
-                    type="button"
                     onClick={() => {
                       if (unlocked) {
                         setActiveAvatarBorder(selected ? 'none' : bItem.id);
-                        return;
-                      }
-                      if (pendingReq) {
+                      } else if (pendingReq) {
                         setError('');
                         setSuccess(
                           `"${bItem.label}" sifarişiniz yoxlamadadır. Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.`,
                         );
-                        return;
                       }
-                      handleStartBorderPurchase(bItem.id);
                     }}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 pl-4 text-left transition-all ${
+                    className={`flex flex-col justify-between gap-2.5 rounded-2xl border p-3.5 pl-4 text-left transition-all ${
                       selected
                         ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-500/30 dark:border-blue-500 dark:bg-blue-950/30'
                         : pendingReq
                           ? 'border-amber-400/60 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
                           : unlocked
-                            ? 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
+                            ? 'cursor-pointer border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
                             : bItem.isDeluxeLive
                               ? 'border-indigo-300/60 bg-gradient-to-br from-indigo-50/60 to-cyan-50/40 hover:border-indigo-400 dark:border-indigo-500/30 dark:from-indigo-950/30 dark:to-cyan-950/20 dark:hover:border-indigo-400/60'
                               : 'border-slate-200/90 bg-slate-50/80 hover:border-indigo-400 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:border-indigo-500/50'
                     }`}
                   >
-                    <div className="flex min-w-0 items-center gap-3.5">
-                      <Avatar
-                        src={avatarUrl}
-                        name={username}
-                        size="lg"
-                        borderId={bItem.id}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 truncate text-xs font-extrabold text-slate-900 dark:text-white">
-                          <span className="truncate">{bItem.label}</span>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3.5">
+                        <Avatar
+                          src={avatarUrl}
+                          name={username}
+                          size="lg"
+                          borderId={bItem.id}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 truncate text-xs font-extrabold text-slate-900 dark:text-white">
+                            <span className="truncate">{bItem.label}</span>
+                          </div>
+                          <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                            {bItem.preview}
+                          </div>
+                          {!unlocked && (
+                            <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                              <NovaIcon sizeClass="h-3 w-3" />
+                              <span>Alışda +{cashbackNova} NOVA</span>
+                            </div>
+                          )}
                         </div>
-                        <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                          {bItem.preview}
-                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {unlocked ? (
+                          selected ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                              <Check className="h-3 w-3" />
+                              Aktiv
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                              Tax
+                            </span>
+                          )
+                        ) : pendingReq ? (
+                          <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                            Yoxlanılır
+                          </span>
+                        ) : (
+                          <div className="flex flex-col items-end">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white dark:bg-indigo-600">
+                              <Lock className="h-2.5 w-2.5" />
+                              {live.isPromoActive && (
+                                <span className="line-through opacity-60 text-[9px]">
+                                  {live.regularPriceAzn.toFixed(2)}
+                                </span>
+                              )}
+                              <span>{live.priceAzn.toFixed(2)} ₼</span>
+                            </span>
+                            {live.isPromoActive && (
+                              <span className="mt-0.5 text-[9px] font-extrabold text-rose-500">
+                                Kampaniya
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <div className="shrink-0">
-                      {unlocked ? (
-                        selected ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                            <Check className="h-3 w-3" />
-                            Aktiv
-                          </span>
-                        ) : (
-                          <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                            Tax
-                          </span>
-                        )
-                      ) : pendingReq ? (
-                        <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                          Yoxlanılır
-                        </span>
-                      ) : (
-                        <div className="flex flex-col items-end">
-                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white dark:bg-indigo-600">
-                            <Lock className="h-2.5 w-2.5" />
-                            {live.isPromoActive && (
-                              <span className="line-through opacity-60 text-[9px]">
-                                {live.regularPriceAzn.toFixed(2)}
-                              </span>
-                            )}
-                            <span>{live.priceAzn.toFixed(2)} ₼</span>
-                          </span>
-                          {live.isPromoActive && (
-                            <span className="mt-0.5 text-[9px] font-extrabold text-rose-500">
-                              Kampaniya
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </button>
+                    {!unlocked && !pendingReq && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleStartBorderPurchase(bItem.id)}
+                          className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white transition hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+                        >
+                          <CreditCard className="h-3 w-3" />
+                          <span>{live.priceAzn.toFixed(2)} ₼</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={borderBusy}
+                          onClick={() =>
+                            handlePurchaseWithNova('border', bItem.id, bItem.label, costNova)
+                          }
+                          className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-[10px] font-extrabold transition ${
+                            myNovaBalance >= costNova
+                              ? 'border-amber-400/60 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                              : 'border-slate-300/80 bg-white/70 text-slate-500 hover:border-amber-400/50 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-400'
+                          }`}
+                        >
+                          <NovaIcon sizeClass="h-3 w-3" />
+                          <span>{borderBusy ? 'Alınır...' : `${costNova} NOVA`}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>

@@ -401,6 +401,29 @@ export interface RoomReceipts {
   readByUser: Record<string, number>;
 }
 
+export const NOVA_TIME_MILESTONES = [
+  { minutes: 5, ms: 5 * 60_000, reward: 1, label: '5 dəq' },
+  { minutes: 10, ms: 10 * 60_000, reward: 2, label: '10 dəq' },
+  { minutes: 20, ms: 20 * 60_000, reward: 5, label: '20 dəq' },
+  { minutes: 40, ms: 40 * 60_000, reward: 10, label: '40 dəq' },
+  { minutes: 60, ms: 60 * 60_000, reward: 15, label: '1 saat' },
+] as const;
+
+export const NOVA_CYCLE_DURATION_MS = 60 * 60_000;
+
+export function getRoundedAznPrice(priceAzn: number): number {
+  if (!Number.isFinite(priceAzn) || priceAzn <= 0) return 0;
+  return Math.max(1, Math.round(priceAzn));
+}
+
+export function getNovaCashbackForAzn(priceAzn: number): number {
+  return getRoundedAznPrice(priceAzn) * 5;
+}
+
+export function getNovaCostForAzn(priceAzn: number): number {
+  return getRoundedAznPrice(priceAzn) * 10;
+}
+
 export type PlusPlan = 'plus' | 'ultraplus';
 export type PlusTier = 'none' | PlusPlan;
 export type PlusPaymentMethod = 'm10' | 'card';
@@ -440,6 +463,10 @@ export interface UserMe {
   isPlus?: boolean;
   plusTier?: PlusTier;
   plusInfo?: UserPlusInfo;
+  novaBalance?: number;
+  novaCycleActiveMs?: number;
+  novaClaimedTierIndex?: number;
+  novaTotalActiveMs?: number;
 }
 
 export interface PublicUser {
