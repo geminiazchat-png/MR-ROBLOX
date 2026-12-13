@@ -230,6 +230,7 @@ export function ProfileModal({
   const isProfileOtpExpired = hasActiveOtpForTypedEmail && otpRemainingMs <= 0;
 
   useEffect(() => {
+    if (me.isGuest) return;
     if (initialSection === 'nova') {
       const id = window.setTimeout(() => {
         novaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -242,9 +243,10 @@ export function ProfileModal({
       }, 120);
       return () => window.clearTimeout(id);
     }
-  }, [initialSection]);
+  }, [initialSection, me.isGuest]);
 
   useEffect(() => {
+    if (me.isGuest) return;
     const devId = getOrCreateOtpDeviceId();
     apiFetch<{ nextAllowedAt?: number; cooldownRemainingMs?: number }>(
       `/api/auth/otp/quota?deviceId=${encodeURIComponent(devId)}`,
@@ -325,6 +327,7 @@ export function ProfileModal({
   ]);
 
   useEffect(() => {
+    if (me.isGuest) return;
     apiFetch<{
       stripeConfigured: boolean;
       active: boolean;
@@ -363,6 +366,7 @@ export function ProfileModal({
         .catch(() => {});
     }
   }, [
+    me.isGuest,
     me.isPlus,
     me.plusTier,
     me.plusInfo?.monthsPurchased,
@@ -578,6 +582,25 @@ export function ProfileModal({
     setError('');
     setOtpError('');
     setSuccess('');
+
+    if (me.isGuest) {
+      setSaving(true);
+      try {
+        const res = await apiFetch<{ user: UserMe }>('/api/profile/update', {
+          method: 'POST',
+          body: JSON.stringify({
+            themeMode,
+          }),
+        });
+        onUpdated(res.user);
+        setSuccess('Ayarlar yadda saxlanıldı!');
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Yeniləmə alınmadı');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
 
     if (!email.trim()) {
       setError('Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com).');
@@ -1017,50 +1040,54 @@ export function ProfileModal({
           {/* Avatar Section */}
           <div className="flex flex-wrap items-center gap-4">
             <Avatar
-              src={avatarUrl}
-              name={username}
+              src={me.isGuest ? null : avatarUrl}
+              name={me.isGuest ? me.username : username}
               size="xl"
-              borderId={activeAvatarBorder}
+              borderId={me.isGuest ? 'none' : activeAvatarBorder}
             />
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold">
-                <span>{username}</span>
-                <VerifiedBadges
-                  badges={me.badges}
-                  username={me.username}
-                  userId={me.id}
-                  isPlus={me.isPlus}
-                  plusTier={me.plusTier}
-                />
+                <span>{me.isGuest ? me.username : username}</span>
+                {!me.isGuest && (
+                  <VerifiedBadges
+                    badges={me.badges}
+                    username={me.username}
+                    userId={me.id}
+                    isPlus={me.isPlus}
+                    plusTier={me.plusTier}
+                  />
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleAvatarUpload}
-                />
-                <button
-                  type="button"
-                  disabled={uploadingAvatar}
-                  onClick={() => fileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  {uploadingAvatar ? 'Yüklənir...' : 'Qalereyadan seç'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenCameraForAvatar((capturedUrl) => setAvatarUrl(capturedUrl))
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
-                  <Camera className="h-3.5 w-3.5" />
-                  Kamera ilə çək
-                </button>
-              </div>
+              {!me.isGuest && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleAvatarUpload}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingAvatar}
+                    onClick={() => fileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    {uploadingAvatar ? 'Yüklənir...' : 'Qalereyadan seç'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCameraForAvatar((capturedUrl) => setAvatarUrl(capturedUrl))
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    Kamera ilə çək
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1107,7 +1134,7 @@ export function ProfileModal({
             </div>
           </div>
 
-          {tempPassword && !me.firstLoginCompleted && (
+          {!me.isGuest && tempPassword && !me.firstLoginCompleted && (
             <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs dark:border-amber-600/40 dark:bg-amber-950/30">
               <div className="font-bold text-amber-800 dark:text-amber-300">
                 {t.tempPasswordTitle}: <span className="font-mono-num select-all">{tempPassword}</span>
@@ -1118,21 +1145,43 @@ export function ProfileModal({
             </div>
           )}
 
+          {me.isGuest && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2.5 text-xs font-medium text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200">
+              Tək istifadəlik hesab aktivdir — hesabdan çıxdıqda bütün məlumatlarınız avtomatik silinəcək.
+            </div>
+          )}
+
           {/* Account Credentials */}
           <div className="space-y-4">
-            <NoSpaceInput
-              id="prof-username"
-              label={t.usernameLabel}
-              value={username}
-              onChange={setUsername}
-              placeholder="xxxxxxxx"
-              icon={<User className="h-4 w-4" />}
-            />
+            {me.isGuest ? (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  {t.usernameLabel}
+                </label>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 text-sm font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-200">
+                  <span className="inline-flex items-center gap-2">
+                    <User className="h-4 w-4 text-slate-400" />
+                    <span className="font-mono-num">{me.username}</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-400">Sabit</span>
+                </div>
+              </div>
+            ) : (
+              <NoSpaceInput
+                id="prof-username"
+                label={t.usernameLabel}
+                value={username}
+                onChange={setUsername}
+                placeholder="xxxxxxxx"
+                icon={<User className="h-4 w-4" />}
+              />
+            )}
 
-            <div
-              data-tour="profile-onboarding-fields"
-              className="space-y-4 rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3.5 dark:border-slate-800 dark:bg-slate-900/35"
-            >
+            {!me.isGuest && (
+              <div
+                data-tour="profile-onboarding-fields"
+                className="space-y-4 rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3.5 dark:border-slate-800 dark:bg-slate-900/35"
+              >
               <div data-tour="profile-password" className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label
@@ -1381,101 +1430,106 @@ export function ProfileModal({
                   </div>
                 )}
               </div>
-            </div>
-          </div>
-
-          {/* Bio Field */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="prof-bio"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                Biyografi (özünüz haqqında)
-              </label>
-              <span className="font-mono-num text-[10px] text-slate-400">
-                {bio.length}/220
-              </span>
-            </div>
-            <textarea
-              id="prof-bio"
-              rows={2}
-              maxLength={220}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="xxxxxxxx"
-              className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-white"
-            />
-          </div>
-
-          {/* Phone Push Notifications & PWA Install */}
-          <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                <Bell className="h-3.5 w-3.5 text-blue-500" />
-                Telefon Bildirişləri (iPhone və Android)
-              </span>
-              {pushStatus === 'granted' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                  <Check className="h-3 w-3" />
-                  Aktivdir
-                </span>
-              )}
-            </div>
-
-            {pushStatus === 'ios-needs-install' ? (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-slate-200 space-y-1.5">
-                <div className="font-bold text-blue-700 dark:text-blue-300">
-                  iPhone-da bildiriş almaq üçün 2 addım:
-                </div>
-                <p className="leading-relaxed">
-                  1. Safari-də aşağıdakı <strong className="inline-flex items-center gap-1"><Share className="inline h-3 w-3" /> Paylaş</strong> düyməsinə toxunun və <strong>"Ana Ekrana Əlavə Et"</strong> seçin.
-                </p>
-                <p className="leading-relaxed">
-                  2. Ana ekranda yaranan <strong>WChat</strong> ikonundan açın və bildirişlərə icazə verin.
-                </p>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
-                <span className="text-xs text-slate-600 dark:text-slate-400">
-                  {pushStatus === 'granted'
-                    ? 'Yeni mesaj və zənglər telefonunuza profil şəkli ilə gələcək.'
-                    : pushStatus === 'denied'
-                      ? 'Bildiriş bloklanıb — telefon/brauzer ayarlarından açın.'
-                      : pushStatus === 'unsupported'
-                        ? 'Bu brauzerdə bildiriş dəstəyi yoxdur.'
-                        : 'Mesaj, səs, şəkil, video və zənglər telefona bildiriş kimi gəlsin.'}
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {(pushStatus === 'default' || pushStatus === 'granted') && (
-                    <button
-                      type="button"
-                      disabled={enablingPush}
-                      onClick={handleEnablePhonePush}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
-                    >
-                      <BellRing className="h-3.5 w-3.5" />
-                      {enablingPush
-                        ? 'Aktiv edilir...'
-                        : pushStatus === 'granted'
-                          ? 'Cihazı yenilə'
-                          : 'Bildirişləri aktiv et'}
-                    </button>
-                  )}
-                  {canInstall && !isInstalled && (
-                    <button
-                      type="button"
-                      onClick={() => promptInstall()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Tətbiqi yüklə
-                    </button>
-                  )}
-                </div>
               </div>
             )}
           </div>
+
+          {!me.isGuest && (
+            <>
+              {/* Bio Field */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="prof-bio"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Biyografi (özünüz haqqında)
+                  </label>
+                  <span className="font-mono-num text-[10px] text-slate-400">
+                    {bio.length}/220
+                  </span>
+                </div>
+                <textarea
+                  id="prof-bio"
+                  rows={2}
+                  maxLength={220}
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  placeholder="xxxxxxxx"
+                  className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Phone Push Notifications & PWA Install */}
+              <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <Bell className="h-3.5 w-3.5 text-blue-500" />
+                    Telefon Bildirişləri (iPhone və Android)
+                  </span>
+                  {pushStatus === 'granted' && (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                      <Check className="h-3 w-3" />
+                      Aktivdir
+                    </span>
+                  )}
+                </div>
+
+                {pushStatus === 'ios-needs-install' ? (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-slate-200 space-y-1.5">
+                    <div className="font-bold text-blue-700 dark:text-blue-300">
+                      iPhone-da bildiriş almaq üçün 2 addım:
+                    </div>
+                    <p className="leading-relaxed">
+                      1. Safari-də aşağıdakı <strong className="inline-flex items-center gap-1"><Share className="inline h-3 w-3" /> Paylaş</strong> düyməsinə toxunun və <strong>"Ana Ekrana Əlavə Et"</strong> seçin.
+                    </p>
+                    <p className="leading-relaxed">
+                      2. Ana ekranda yaranan <strong>WChat</strong> ikonundan açın və bildirişlərə icazə verin.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
+                    <span className="text-xs text-slate-600 dark:text-slate-400">
+                      {pushStatus === 'granted'
+                        ? 'Yeni mesaj və zənglər telefonunuza profil şəkli ilə gələcək.'
+                        : pushStatus === 'denied'
+                          ? 'Bildiriş bloklanıb — telefon/brauzer ayarlarından açın.'
+                          : pushStatus === 'unsupported'
+                            ? 'Bu brauzerdə bildiriş dəstəyi yoxdur.'
+                            : 'Mesaj, səs, şəkil, video və zənglər telefona bildiriş kimi gəlsin.'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(pushStatus === 'default' || pushStatus === 'granted') && (
+                        <button
+                          type="button"
+                          disabled={enablingPush}
+                          onClick={handleEnablePhonePush}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          <BellRing className="h-3.5 w-3.5" />
+                          {enablingPush
+                            ? 'Aktiv edilir...'
+                            : pushStatus === 'granted'
+                              ? 'Cihazı yenilə'
+                              : 'Bildirişləri aktiv et'}
+                        </button>
+                      )}
+                      {canInstall && !isInstalled && (
+                        <button
+                          type="button"
+                          onClick={() => promptInstall()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Tətbiqi yüklə
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           {/* Selected Device & Add to Home Screen */}
           <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
@@ -1494,6 +1548,16 @@ export function ProfileModal({
                 {DEVICE_META[selectedDevice].subtitle}
               </span>
               <div className="flex flex-wrap items-center gap-2">
+                {canInstall && !isInstalled && (
+                  <button
+                    type="button"
+                    onClick={() => promptInstall()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Tətbiqi yüklə
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openDeviceOnboardingModal(1)}
@@ -1513,8 +1577,10 @@ export function ProfileModal({
             </div>
           </div>
 
-          {/* 3-Color Verification Ticks Legend */}
-          <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+          {!me.isGuest && (
+            <>
+              {/* 3-Color Verification Ticks Legend */}
+              <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Hesab Tikləri və Mənaları
@@ -3121,6 +3187,8 @@ export function ProfileModal({
               );
             })()}
           </div>
+            </>
+          )}
 
           {success && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">

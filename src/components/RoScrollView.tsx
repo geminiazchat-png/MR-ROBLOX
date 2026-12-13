@@ -273,6 +273,7 @@ function RoScrollFeedSlide({
   const [progressPct, setProgressPct] = useState(0);
   const viewSentRef = useRef(false);
 
+  const isGuest = Boolean(currentChatUser.isGuest);
   const isOwnPost = Boolean(
     (myAccount && post.authorId === myAccount.id) ||
       (post.authorChatUserId && post.authorChatUserId === currentChatUser.id),
@@ -424,7 +425,7 @@ function RoScrollFeedSlide({
             />
           </button>
           <span className="text-xs text-white/70">· {post.authorDisplayName}</span>
-          {!isOwnPost && myAccount && (
+          {!isGuest && !isOwnPost && myAccount && (
             <button
               type="button"
               onClick={() => onToggleFollow(post.authorId)}
@@ -475,7 +476,7 @@ function RoScrollFeedSlide({
               borderId={post.authorAvatarBorder}
             />
           </button>
-          {!isOwnPost && myAccount && !post.followedByMe && (
+          {!isGuest && !isOwnPost && myAccount && !post.followedByMe && (
             <button
               type="button"
               onClick={() => onToggleFollow(post.authorId)}
@@ -487,24 +488,35 @@ function RoScrollFeedSlide({
           )}
         </div>
 
-        {/* Like */}
-        <button
-          type="button"
-          onClick={() => onToggleLike(post.id)}
-          aria-label="Bəyən"
-          className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1"
-        >
-          <div
-            className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${
-              post.likedByMe ? 'bg-rose-600/25 text-rose-500' : 'bg-black/45 text-white'
-            }`}
-          >
-            <Heart className={`h-6 w-6 ${post.likedByMe ? 'fill-rose-500 text-rose-500' : ''}`} />
+        {/* Like (interactive for normal accounts, read-only count for guest) */}
+        {isGuest ? (
+          <div className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 opacity-80">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md">
+              <Heart className="h-6 w-6" />
+            </div>
+            <span className="font-mono-num text-[11px] font-bold drop-shadow">
+              {formatCompactCount(post.likesCount)}
+            </span>
           </div>
-          <span className="font-mono-num text-[11px] font-bold drop-shadow">
-            {formatCompactCount(post.likesCount)}
-          </span>
-        </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onToggleLike(post.id)}
+            aria-label="Bəyən"
+            className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1"
+          >
+            <div
+              className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${
+                post.likedByMe ? 'bg-rose-600/25 text-rose-500' : 'bg-black/45 text-white'
+              }`}
+            >
+              <Heart className={`h-6 w-6 ${post.likedByMe ? 'fill-rose-500 text-rose-500' : ''}`} />
+            </div>
+            <span className="font-mono-num text-[11px] font-bold drop-shadow">
+              {formatCompactCount(post.likesCount)}
+            </span>
+          </button>
+        )}
 
         {/* Comments */}
         <button
@@ -542,7 +554,7 @@ function RoScrollFeedSlide({
         </button>
 
         {/* Delete (Author or Admin) */}
-        {canDelete && (
+        {!isGuest && canDelete && (
           <button
             type="button"
             onClick={() => onDeletePost(post.id)}
@@ -641,6 +653,8 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   const customMusicFileRef = useRef<HTMLInputElement>(null);
   const feedContainerRef = useRef<HTMLDivElement>(null);
 
+  const isGuest = Boolean(currentChatUser.isGuest);
+
   function flashToast(msg: string) {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg((cur) => (cur === msg ? '' : cur)), 3200);
@@ -663,7 +677,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
     try {
       const data = await apiFetch<RoScrollSnapshotResponse>('/api/roscroll/bootstrap');
       applySnapshot(data);
-      if (!data.myAccount) {
+      if (!data.myAccount && !currentChatUser.isGuest) {
         const seenKey = `rs_tour_seen_${currentChatUser.id}`;
         if (!localStorage.getItem(seenKey)) {
           setTourStep(1);
@@ -676,18 +690,25 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
     } finally {
       setLoading(false);
     }
-  }, [applySnapshot, currentChatUser.id]);
+  }, [applySnapshot, currentChatUser.id, currentChatUser.isGuest]);
 
   useEffect(() => {
     loadBootstrap();
   }, [loadBootstrap, refreshTrigger]);
 
+  useEffect(() => {
+    if (isGuest) {
+      if (tab === 'upload') setTab('feed');
+      if (feedFilter !== 'all') setFeedFilter('all');
+    }
+  }, [isGuest, tab, feedFilter]);
+
   const visiblePosts = useMemo(() => {
-    if (feedFilter === 'following' && myAccount) {
+    if (!isGuest && feedFilter === 'following' && myAccount) {
       return posts.filter((p) => p.followedByMe || p.authorId === myAccount.id);
     }
     return posts;
-  }, [posts, feedFilter, myAccount]);
+  }, [posts, feedFilter, myAccount, isGuest]);
 
   // Track active slide via scroll position
   function handleFeedScroll() {
@@ -888,24 +909,29 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
     }
   }
 
-  const handleToggleLike = useCallback(async (postId: string) => {
-    try {
-      const res = await apiFetch<{ liked: boolean; likesCount: number }>(
-        `/api/roscroll/posts/${postId}/like`,
-        { method: 'POST' },
-      );
-      setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p,
-        ),
-      );
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Bəyənmək mümkün olmadı');
-    }
-  }, []);
+  const handleToggleLike = useCallback(
+    async (postId: string) => {
+      if (isGuest) return;
+      try {
+        const res = await apiFetch<{ liked: boolean; likesCount: number }>(
+          `/api/roscroll/posts/${postId}/like`,
+          { method: 'POST' },
+        );
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p,
+          ),
+        );
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : 'Bəyənmək mümkün olmadı');
+      }
+    },
+    [isGuest],
+  );
 
   const handleToggleFollow = useCallback(
     async (targetAccountId: string) => {
+      if (isGuest) return;
       if (myAccount && targetAccountId === myAccount.id) {
         flashToast('Özünüzü takib edə bilməzsiniz');
         return;
@@ -948,7 +974,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         flashToast(err instanceof Error ? err.message : 'Takib edilmədi');
       }
     },
-    [myAccount],
+    [myAccount, isGuest],
   );
 
   const handleCountView = useCallback(async (postId: string) => {
@@ -967,6 +993,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
   const handleDeletePost = useCallback(
     async (postId: string) => {
+      if (isGuest) return;
       try {
         const snap = await apiFetch<RoScrollSnapshotResponse>(`/api/roscroll/posts/${postId}`, {
           method: 'DELETE',
@@ -977,7 +1004,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         setErrorMsg(err instanceof Error ? err.message : 'Silinmədi');
       }
     },
-    [applySnapshot],
+    [applySnapshot, isGuest],
   );
 
   const openComments = useCallback(async (post: RoScrollPost) => {
@@ -998,7 +1025,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
   async function handleSendComment(e: React.FormEvent) {
     e.preventDefault();
-    if (!commentPost || !commentInput.trim()) return;
+    if (isGuest || !commentPost || !commentInput.trim()) return;
     setSendingComment(true);
     try {
       const res = await apiFetch<{ comment: RoScrollComment }>(
@@ -1023,7 +1050,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   }
 
   async function handleDeleteComment(commentId: string) {
-    if (!commentPost) return;
+    if (isGuest || !commentPost) return;
     try {
       await apiFetch(`/api/roscroll/comments/${commentId}`, { method: 'DELETE' });
       setComments((prev) => prev.filter((c) => c.id !== commentId));
@@ -1098,7 +1125,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   }
 
   // ONBOARDING / ACCOUNT GATE (Mandatory WScroll Account + Interactive Spotlight Tutorial)
-  if (!myAccount) {
+  if (!myAccount && !isGuest) {
     return (
       <div className="relative flex flex-1 flex-col items-center justify-center overflow-y-auto bg-[#07090F] p-4 text-white">
         {tourStep && (
@@ -1352,21 +1379,25 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               <div className="flex w-full items-center justify-between gap-2">
                 <div className="w-9 shrink-0" />
                 <div className="flex items-center justify-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFeedFilter('following');
-                      setActiveIndex(0);
-                    }}
-                    className={`pointer-events-auto pb-1 text-sm font-extrabold transition-colors drop-shadow ${
-                      feedFilter === 'following'
-                        ? 'border-b-2 border-white text-white'
-                        : 'text-white/60 hover:text-white'
-                    }`}
-                  >
-                    İzlədiklərim
-                  </button>
-                  <span className="text-white/30">·</span>
+                  {!isGuest && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFeedFilter('following');
+                          setActiveIndex(0);
+                        }}
+                        className={`pointer-events-auto pb-1 text-sm font-extrabold transition-colors drop-shadow ${
+                          feedFilter === 'following'
+                            ? 'border-b-2 border-white text-white'
+                            : 'text-white/60 hover:text-white'
+                        }`}
+                      >
+                        İzlədiklərim
+                      </button>
+                      <span className="text-white/30">·</span>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1462,7 +1493,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                                 </div>
                               </div>
 
-                              {acc.id !== myAccount.id && (
+                              {!isGuest && myAccount && acc.id !== myAccount.id && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -1499,17 +1530,21 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     : 'Hələ WScroll videosu yoxdur'}
                 </h3>
                 <p className="mt-2 max-w-xs text-xs text-slate-400">
-                  {feedFilter === 'following'
-                    ? '«Kəşf et» bölməsinə keçib digər oyunçuları takib edə bilərsiniz.'
-                    : 'İlk videonu və ya şəkli musiqi ilə paylaşmaq üçün aşağıdakı «+» düyməsinə basın.'}
+                  {isGuest
+                    ? 'Hazırda izləmək üçün paylaşım yoxdur.'
+                    : feedFilter === 'following'
+                      ? '«Kəşf et» bölməsinə keçib digər oyunçuları takib edə bilərsiniz.'
+                      : 'İlk videonu və ya şəkli musiqi ilə paylaşmaq üçün aşağıdakı «+» düyməsinə basın.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => (feedFilter === 'following' ? setFeedFilter('all') : setTab('upload'))}
-                  className="mt-5 rounded-2xl bg-rose-600 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700"
-                >
-                  {feedFilter === 'following' ? 'Kəşf et-ə bax' : 'İlk paylaşımı et'}
-                </button>
+                {!isGuest && (
+                  <button
+                    type="button"
+                    onClick={() => (feedFilter === 'following' ? setFeedFilter('all') : setTab('upload'))}
+                    className="mt-5 rounded-2xl bg-rose-600 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700"
+                  >
+                    {feedFilter === 'following' ? 'Kəşf et-ə bax' : 'İlk paylaşımı et'}
+                  </button>
+                )}
               </div>
             ) : (
               <div
@@ -1540,7 +1575,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         )}
 
         {/* UPLOAD VIDEO / PHOTO + 28 MUSIC TRACKS OR CUSTOM AUDIO */}
-        {tab === 'upload' && (
+        {!isGuest && tab === 'upload' && (
           <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -1725,14 +1760,16 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
           <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-6 space-y-5">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-lg font-extrabold">WScroll Profilim</h2>
-              <button
-                type="button"
-                onClick={handleRoScrollLogout}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/10"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Hesabdan çıx
-              </button>
+              {!isGuest && (
+                <button
+                  type="button"
+                  onClick={handleRoScrollLogout}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/10"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Hesabdan çıx
+                </button>
+              )}
             </div>
 
             {errorMsg && (
@@ -1745,181 +1782,199 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-5 text-center">
               <div className="flex justify-center">
                 <Avatar
-                  src={editAvatarUrl}
-                  name={myAccount.displayName}
+                  src={isGuest ? null : editAvatarUrl}
+                  name={myAccount?.displayName || currentChatUser.username}
                   size="xl"
-                  borderId={myAccount.avatarBorder ?? currentChatUser.activeAvatarBorder}
+                  borderId={
+                    isGuest ? 'none' : myAccount?.avatarBorder ?? currentChatUser.activeAvatarBorder
+                  }
                 />
               </div>
               <div className="mt-3 flex items-center justify-center gap-1 font-display text-lg font-extrabold">
-                <span>{myAccount.displayName}</span>
-                <VerifiedBadges
-                  badges={myAccount.badges ?? currentChatUser.badges}
-                  username={currentChatUser.username}
-                  userId={currentChatUser.id}
-                  isPlus={myAccount.isPlus ?? currentChatUser.isPlus}
-                  plusTier={myAccount.plusTier ?? currentChatUser.plusTier}
-                />
+                <span>{myAccount?.displayName || currentChatUser.username}</span>
+                {!isGuest && myAccount && (
+                  <VerifiedBadges
+                    badges={myAccount.badges ?? currentChatUser.badges}
+                    username={currentChatUser.username}
+                    userId={currentChatUser.id}
+                    isPlus={myAccount.isPlus ?? currentChatUser.isPlus}
+                    plusTier={myAccount.plusTier ?? currentChatUser.plusTier}
+                  />
+                )}
               </div>
-              <div className="text-xs font-semibold text-rose-400">@{myAccount.handle}</div>
-              {myAccount.bio && <p className="mt-2 text-xs text-slate-400">{myAccount.bio}</p>}
+              <div className="text-xs font-semibold text-rose-400">
+                @{myAccount?.handle || currentChatUser.username.toLowerCase()}
+              </div>
+              {!isGuest && myAccount?.bio && (
+                <p className="mt-2 text-xs text-slate-400">{myAccount.bio}</p>
+              )}
 
               <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-4">
                 <div>
                   <div className="font-mono-num text-base font-extrabold">
-                    {formatCompactCount(myAccount.followersCount)}
+                    {formatCompactCount(myAccount?.followersCount || 0)}
                   </div>
                   <div className="text-[11px] text-slate-400">Takibçi</div>
                 </div>
                 <div>
                   <div className="font-mono-num text-base font-extrabold">
-                    {formatCompactCount(myAccount.followingCount)}
+                    {formatCompactCount(myAccount?.followingCount || 0)}
                   </div>
                   <div className="text-[11px] text-slate-400">Takib</div>
                 </div>
                 <div>
                   <div className="font-mono-num text-base font-extrabold">
-                    {formatCompactCount(myAccount.totalLikesCount)}
+                    {formatCompactCount(myAccount?.totalLikesCount || 0)}
                   </div>
                   <div className="text-[11px] text-slate-400">Bəyənmə</div>
                 </div>
               </div>
             </div>
 
-            {/* Edit WScroll Profile + Independent WScroll Password */}
-            <form
-              onSubmit={handleSaveProfile}
-              className="rounded-3xl border border-white/10 bg-white/[0.03] p-4 space-y-3"
-            >
-              <div className="flex items-center gap-2 text-xs font-extrabold text-slate-200">
-                <Settings className="h-4 w-4 text-rose-400" />
-                Profil və WScroll şifrə ayarları
+            {isGuest ? (
+              <div className="rounded-3xl border border-indigo-400/25 bg-indigo-500/10 p-4 text-xs leading-relaxed text-indigo-100">
+                Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür. Profil şəkli,
+                istifadəçi adı, takma ad, biografi və paylaşım funksiyaları bağlıdır; hesabdan
+                çıxdıqda bütün məlumatlar silinir.
               </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => editAvatarFileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
+            ) : (
+              <>
+                {/* Edit WScroll Profile + Independent WScroll Password */}
+                <form
+                  onSubmit={handleSaveProfile}
+                  className="rounded-3xl border border-white/10 bg-white/[0.03] p-4 space-y-3"
                 >
-                  <ImageIcon className="h-3.5 w-3.5 text-rose-400" />
-                  WScroll şəkli seç
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCameraTarget('edit-avatar')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
-                >
-                  <Camera className="h-3.5 w-3.5 text-blue-400" />
-                  Kamera
-                </button>
-                <input
-                  ref={editAvatarFileRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleUploadMediaFile(e, 'edit-avatar')}
-                />
-              </div>
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-slate-200">
+                    <Settings className="h-4 w-4 text-rose-400" />
+                    Profil və WScroll şifrə ayarları
+                  </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-400">Ad</label>
-                  <input
-                    type="text"
-                    required
-                    value={editDisplayName}
-                    onChange={(e) => setEditDisplayName(e.target.value)}
-                    className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-                    Takma ad (@handle)
-                  </label>
-                  <NoSpaceInput
-                    value={editHandle}
-                    onChange={(v) => setEditHandle(v.replace(/^@+/, '').toLowerCase())}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-400">Bio</label>
-                <input
-                  type="text"
-                  value={editBio}
-                  onChange={(e) => setEditBio(e.target.value)}
-                  placeholder="Özünüz haqqında..."
-                  className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-                  Yeni WScroll şifrəsi (WChat şifrənizə təsir etmir)
-                </label>
-                <NoSpaceInput
-                  type="password"
-                  value={editPassword}
-                  onChange={setEditPassword}
-                  placeholder="Dəyişmək istəmirsinizsə boş buraxın"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={savingProfile || uploadingFile}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-60"
-              >
-                <Check className="h-4 w-4" />
-                {savingProfile ? 'Yadda saxlanılır...' : 'WScroll profilini yenilə'}
-              </button>
-            </form>
-
-            {/* User's own posts grid */}
-            <div>
-              <h3 className="mb-2.5 text-xs font-bold text-slate-300">
-                Paylaşımlarım ({myPosts.length})
-              </h3>
-              {myPosts.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-white/15 p-6 text-center text-xs text-slate-400">
-                  Hələ paylaşım etməmisiniz.
-                </div>
-              ) : (
-                <div className="grid grid-cols-3 gap-1.5">
-                  {myPosts.map((p) => (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      key={p.id}
                       type="button"
-                      onClick={() => jumpToPostInFeed(p.id)}
-                      className="group relative aspect-[9/14] overflow-hidden rounded-xl bg-black"
+                      onClick={() => editAvatarFileRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
                     >
-                      {p.mediaType === 'video' ? (
-                        <video src={p.mediaUrl} muted className="h-full w-full object-cover" />
-                      ) : (
-                        <img
-                          src={p.mediaUrl}
-                          alt=""
-                          className="h-full w-full object-cover"
-                        />
-                      )}
-                      <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 to-transparent px-1.5 py-1 text-[10px] font-bold">
-                        <span className="inline-flex items-center gap-0.5">
-                          <Eye className="h-3 w-3" />
-                          {formatCompactCount(p.viewsCount)}
-                        </span>
-                        {p.mediaType === 'video' && <Video className="h-3 w-3 text-rose-400" />}
-                      </div>
+                      <ImageIcon className="h-3.5 w-3.5 text-rose-400" />
+                      WScroll şəkli seç
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setCameraTarget('edit-avatar')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-blue-400" />
+                      Kamera
+                    </button>
+                    <input
+                      ref={editAvatarFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleUploadMediaFile(e, 'edit-avatar')}
+                    />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-400">Ad</label>
+                      <input
+                        type="text"
+                        required
+                        value={editDisplayName}
+                        onChange={(e) => setEditDisplayName(e.target.value)}
+                        className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+                        Takma ad (@handle)
+                      </label>
+                      <NoSpaceInput
+                        value={editHandle}
+                        onChange={(v) => setEditHandle(v.replace(/^@+/, '').toLowerCase())}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-400">Bio</label>
+                    <input
+                      type="text"
+                      value={editBio}
+                      onChange={(e) => setEditBio(e.target.value)}
+                      placeholder="Özünüz haqqında..."
+                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+                      Yeni WScroll şifrəsi (WChat şifrənizə təsir etmir)
+                    </label>
+                    <NoSpaceInput
+                      type="password"
+                      value={editPassword}
+                      onChange={setEditPassword}
+                      placeholder="Dəyişmək istəmirsinizsə boş buraxın"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingProfile || uploadingFile}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-60"
+                  >
+                    <Check className="h-4 w-4" />
+                    {savingProfile ? 'Yadda saxlanılır...' : 'WScroll profilini yenilə'}
+                  </button>
+                </form>
+
+                {/* User's own posts grid */}
+                <div>
+                  <h3 className="mb-2.5 text-xs font-bold text-slate-300">
+                    Paylaşımlarım ({myPosts.length})
+                  </h3>
+                  {myPosts.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-white/15 p-6 text-center text-xs text-slate-400">
+                      Hələ paylaşım etməmisiniz.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {myPosts.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => jumpToPostInFeed(p.id)}
+                          className="group relative aspect-[9/14] overflow-hidden rounded-xl bg-black"
+                        >
+                          {p.mediaType === 'video' ? (
+                            <video src={p.mediaUrl} muted className="h-full w-full object-cover" />
+                          ) : (
+                            <img
+                              src={p.mediaUrl}
+                              alt=""
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 to-transparent px-1.5 py-1 text-[10px] font-bold">
+                            <span className="inline-flex items-center gap-0.5">
+                              <Eye className="h-3 w-3" />
+                              {formatCompactCount(p.viewsCount)}
+                            </span>
+                            {p.mediaType === 'video' && <Video className="h-3 w-3 text-rose-400" />}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </div>
         )}
 
-        {/* Bottom Dock Navigation (< 15% viewport height, clean 3-tab dock) */}
+        {/* Bottom Dock Navigation (< 15% viewport height, clean dock) */}
         <nav className="z-20 flex h-14 shrink-0 items-center justify-around border-t border-white/10 bg-[#0B0F17]/95 px-4 backdrop-blur-md">
           <button
             type="button"
@@ -1935,14 +1990,16 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             <span>Axın</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setTab('upload')}
-            aria-label="Yüklə"
-            className="flex h-10 w-14 items-center justify-center rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-lg hover:from-rose-500 hover:to-pink-500"
-          >
-            <Plus className="h-6 w-6 stroke-[2.5]" />
-          </button>
+          {!isGuest && (
+            <button
+              type="button"
+              onClick={() => setTab('upload')}
+              aria-label="Yüklə"
+              className="flex h-10 w-14 items-center justify-center rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-lg hover:from-rose-500 hover:to-pink-500"
+            >
+              <Plus className="h-6 w-6 stroke-[2.5]" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -2102,14 +2159,15 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <div className="py-10 text-center text-xs text-slate-400">Yüklənir...</div>
                 ) : comments.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    Hələ yorum yoxdur. İlk yorumu siz yazın!
+                    {isGuest ? 'Hələ yorum yoxdur.' : 'Hələ yorum yoxdur. İlk yorumu siz yazın!'}
                   </div>
                 ) : (
                   comments.map((c) => {
                     const canDel =
-                      currentChatUser.role === 'admin' ||
-                      c.authorId === myAccount.id ||
-                      commentPost.authorId === myAccount.id;
+                      !isGuest &&
+                      (currentChatUser.role === 'admin' ||
+                        (myAccount &&
+                          (c.authorId === myAccount.id || commentPost.authorId === myAccount.id)));
                     return (
                       <div key={c.id} className="flex items-start gap-2.5">
                         <Avatar
@@ -2151,25 +2209,27 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 )}
               </div>
 
-              <form
-                onSubmit={handleSendComment}
-                className="flex items-center gap-2 border-t border-white/10 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-              >
-                <input
-                  type="text"
-                  value={commentInput}
-                  onChange={(e) => setCommentInput(e.target.value)}
-                  placeholder="Yorum yazın..."
-                  className="flex-1 rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-xs text-white outline-none focus:border-rose-500"
-                />
-                <button
-                  type="submit"
-                  disabled={sendingComment || !commentInput.trim()}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+              {!isGuest && (
+                <form
+                  onSubmit={handleSendComment}
+                  className="flex items-center gap-2 border-t border-white/10 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
                 >
-                  <Send className="h-4 w-4" />
-                </button>
-              </form>
+                  <input
+                    type="text"
+                    value={commentInput}
+                    onChange={(e) => setCommentInput(e.target.value)}
+                    placeholder="Yorum yazın..."
+                    className="flex-1 rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-xs text-white outline-none focus:border-rose-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingComment || !commentInput.trim()}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    <Send className="h-4 w-4" />
+                  </button>
+                </form>
+              )}
             </motion.div>
           </motion.div>
         )}
@@ -2253,7 +2313,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     </div>
                   </div>
 
-                  {viewingAccount.id !== myAccount.id && (
+                  {!isGuest && myAccount && viewingAccount.id !== myAccount.id && (
                     <button
                       type="button"
                       onClick={() => handleToggleFollow(viewingAccount.id)}

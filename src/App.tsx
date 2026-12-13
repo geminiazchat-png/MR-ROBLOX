@@ -27,6 +27,7 @@ export default function App() {
 
   const maybePromptMissingGmail = useCallback((user: UserMe, isNewRegistration = false) => {
     if (
+      !user.isGuest &&
       !isNewRegistration &&
       user.firstLoginCompleted &&
       !user.email &&
@@ -130,11 +131,13 @@ export default function App() {
       ) : (
         <LoginScreen
           onSuccess={(user, opts) => {
-            if (opts?.isNewRegistration) {
-              resetDeviceOnboarding();
-              setDevicePromptOpen(true);
-            } else {
-              maybePromptMissingGmail(user, false);
+            if (!user.isGuest && !opts?.isGuest) {
+              if (opts?.isNewRegistration) {
+                resetDeviceOnboarding();
+                setDevicePromptOpen(true);
+              } else {
+                maybePromptMissingGmail(user, false);
+              }
             }
             setMe(user);
           }}

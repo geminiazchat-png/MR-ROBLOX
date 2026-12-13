@@ -559,8 +559,249 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       for (const [tok, entry] of sessionCache.entries()) {
         if (entry.user.id === id) sessionCache.delete(tok);
       }
+
+      const mediaUrls = new Set<string>();
+      const { data: userRow } = await supabase
+        .from('users')
+        .select('avatar_url')
+        .eq('id', id)
+        .maybeSingle();
+      if (userRow?.avatar_url) mediaUrls.add(String(userRow.avatar_url));
+
+      const dmLeftPattern = `dm:${id}:%`;
+      const dmRightPattern = `dm:%:${id}`;
+
+      const { data: ownedGroupsRaw } = await supabase
+        .from('groups')
+        .select('id, avatar_url')
+        .eq('created_by', id);
+      const ownedGroups = (ownedGroupsRaw || []) as { id: string; avatar_url: string | null }[];
+      const ownedGroupIds = ownedGroups.map((g) => String(g.id));
+      for (const g of ownedGroups) {
+        if (g.avatar_url) mediaUrls.add(String(g.avatar_url));
+      }
+
+      const { data: relMsgsRaw } = await supabase
+        .from('messages')
+        .select('id, media_url')
+        .or(`sender_id.eq.${id},room_key.like.${dmLeftPattern},room_key.like.${dmRightPattern}`);
+      const deletedMsgIds = new Set<string>();
+      for (const m of relMsgsRaw || []) {
+        deletedMsgIds.add(String(m.id));
+        if (m.media_url) mediaUrls.add(String(m.media_url));
+      }
+
+      for (const gid of ownedGroupIds) {
+        const { data: gMsgs } = await supabase
+          .from('messages')
+          .select('id, media_url')
+          .eq('room_key', `group:${gid}`);
+        for (const m of gMsgs || []) {
+          deletedMsgIds.add(String(m.id));
+          if (m.media_url) mediaUrls.add(String(m.media_url));
+        }
+      }
+
+      // Clean WScroll (relational OR fallback)
+      if (await hasRoScrollTables()) {
+        const { data: roAcc } = await supabase
+          .from('roscroll_accounts')
+          .select('id, avatar_url')
+          .eq('chat_user_id', id)
+          .maybeSingle();
+        if (roAcc?.id) {
+          if (roAcc.avatar_url) mediaUrls.add(String(roAcc.avatar_url));
+          const { data: roPosts } = await supabase
+            .from('roscroll_posts')
+            .select('media_url, music_url')
+            .eq('author_id', roAcc.id);
+          for (const p of roPosts || []) {
+            if (p.media_url) mediaUrls.add(String(p.media_url));
+            if (p.music_url) mediaUrls.add(String(p.music_url));
+          }
+          await supabase.from('roscroll_accounts').delete().eq('id', roAcc.id);
+        }
+      } else {
+        const st = await readFallbackState();
+        const roAcc = st.accounts.find((a) => a.chat_user_id === id);
+        if (roAcc) {
+          if (roAcc.avatar_url) mediaUrls.add(roAcc.avatar_url);
+          const ownPostIds = new Set(
+            st.posts
+              .filter((p) => p.author_id === roAcc.id)
+              .map((p) => {
+                if (p.media_url) mediaUrls.add(p.media_url);
+                if (p.music_url) mediaUrls.add(p.music_url);
+                return p.id;
+              }),
+          );
+          st.accounts = st.accounts.filter((a) => a.id !== roAcc.id);
+          st.posts = st.posts.filter((p) => p.author_id !== roAcc.id);
+          st.follows = st.follows.filter(
+            (f) => f.follower_id !== roAcc.id && f.following_id !== roAcc.id,
+          );
+          st.likes = st.likes.filter(
+            (l) => l.account_id !== roAcc.id && !ownPostIds.has(l.post_id),
+          );
+          st.views = st.views.filter(
+            (v) => v.viewer_account_id !== roAcc.id && !ownPostIds.has(v.post_id),
+          );
+          st.comments = st.comments.filter(
+            (c) => c.author_id !== roAcc.id && !ownPostIds.has(c.post_id),
+          );
+          await writeFallbackState(st);
+        }
+      }
+
+      await supabase
+        .from('messages')
+        .delete()
+        .or(`sender_id.eq.${id},room_key.like.${dmLeftPattern},room_key.like.${dmRightPattern}`);
+      for (const gid of ownedGroupIds) {
+        await supabase.from('messages').delete().eq('room_key', `group:${gid}`);
+        await supabase.from('groups').delete().eq('id', gid);
+      }
+
+      if (!(await hasPushTable())) {
+        const pushList = await readPushFallback();
+        const filteredPush = pushList.filter((s) => s.user_id !== id);
+        if (filteredPush.length !== pushList.length) {
+          await writePushFallback(filteredPush);
+        }
+      }
+
       const { error } = await supabase.from('users').delete().eq('id', id);
       assertOk({ data: null, error });
+
+      const cleanObjectSetting = async (key: string) => {
+        const raw = await getAppSettingRaw(key);
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && id in parsed) {
+            delete parsed[id];
+            await setAppSettingRaw(key, JSON.stringify(parsed));
+          }
+        } catch {
+          // Ignore
+        }
+      };
+
+      await Promise.all([
+        cleanObjectSetting('user_badges_v1'),
+        cleanObjectSetting('user_plus_v1'),
+        cleanObjectSetting('user_last_seen_v1'),
+        cleanObjectSetting('user_bios_v1'),
+        cleanObjectSetting('user_emails_v1'),
+        cleanObjectSetting('user_nova_v1'),
+        cleanObjectSetting('user_borders_v1'),
+        cleanObjectSetting('guest_accounts_v1'),
+      ]);
+
+      const friendsRaw = await getAppSettingRaw('user_friends_v1');
+      if (friendsRaw) {
+        try {
+          const fmap = JSON.parse(friendsRaw) as Record<string, unknown>;
+          if (fmap && typeof fmap === 'object' && !Array.isArray(fmap)) {
+            delete fmap[id];
+            for (const [uid, arr] of Object.entries(fmap)) {
+              if (Array.isArray(arr)) fmap[uid] = arr.filter((fid) => fid !== id);
+            }
+            await setAppSettingRaw('user_friends_v1', JSON.stringify(fmap));
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      const isUserRoom = (rk: string) =>
+        (rk.startsWith('dm:') && (rk.startsWith(`dm:${id}:`) || rk.endsWith(`:${id}`))) ||
+        ownedGroupIds.some((gid) => rk === `group:${gid}`);
+
+      const readsRaw = await getAppSettingRaw('user_room_reads_v1');
+      if (readsRaw) {
+        try {
+          const rmap = JSON.parse(readsRaw) as Record<string, Record<string, unknown>>;
+          if (rmap && typeof rmap === 'object' && !Array.isArray(rmap)) {
+            delete rmap[id];
+            for (const roomObj of Object.values(rmap)) {
+              if (roomObj && typeof roomObj === 'object') {
+                for (const rk of Object.keys(roomObj)) {
+                  if (isUserRoom(rk)) delete roomObj[rk];
+                }
+              }
+            }
+            await setAppSettingRaw('user_room_reads_v1', JSON.stringify(rmap));
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      const delivRaw = await getAppSettingRaw('room_delivered_v1');
+      if (delivRaw) {
+        try {
+          const dmap = JSON.parse(delivRaw) as Record<string, Record<string, unknown>>;
+          if (dmap && typeof dmap === 'object' && !Array.isArray(dmap)) {
+            for (const rk of Object.keys(dmap)) {
+              if (isUserRoom(rk)) delete dmap[rk];
+              else if (dmap[rk] && typeof dmap[rk] === 'object') delete dmap[rk][id];
+            }
+            await setAppSettingRaw('room_delivered_v1', JSON.stringify(dmap));
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (deletedMsgIds.size > 0) {
+        const repRaw = await getAppSettingRaw('msg_replies_v1');
+        if (repRaw) {
+          try {
+            const repMap = JSON.parse(repRaw) as Record<string, unknown>;
+            if (repMap && typeof repMap === 'object' && !Array.isArray(repMap)) {
+              let changed = false;
+              for (const mid of deletedMsgIds) {
+                if (mid in repMap) {
+                  delete repMap[mid];
+                  changed = true;
+                }
+              }
+              if (changed) await setAppSettingRaw('msg_replies_v1', JSON.stringify(repMap));
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      }
+
+      for (const reqKey of [
+        'plus_requests_v1',
+        'theme_requests_v1',
+        'border_requests_v1',
+        'nova_requests_v1',
+      ]) {
+        const reqRaw = await getAppSettingRaw(reqKey);
+        if (reqRaw) {
+          try {
+            const arr = JSON.parse(reqRaw);
+            if (Array.isArray(arr)) {
+              const filtered = arr.filter(
+                (item) => !item || typeof item !== 'object' || item.userId !== id,
+              );
+              if (filtered.length !== arr.length) {
+                await setAppSettingRaw(reqKey, JSON.stringify(filtered));
+              }
+            }
+          } catch {
+            // Ignore
+          }
+        }
+      }
+
+      for (const url of mediaUrls) {
+        if (url) await this.deleteStoredMedia(url);
+      }
     },
 
     async getAdmins() {
@@ -1987,6 +2228,33 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       map[userId] = clean;
       await setAppSettingRaw('user_emails_v1', JSON.stringify(map));
       return clean;
+    },
+
+    async getGuestAccountsMap() {
+      const raw = await getAppSettingRaw('guest_accounts_v1');
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw) as Record<string, { createdAt?: unknown }>;
+        const out: Record<string, { createdAt: number }> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (v && typeof v === 'object') {
+            out[k] = { createdAt: Number(v.createdAt) || 0 };
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setGuestAccount(userId, createdAt) {
+      const map = await this.getGuestAccountsMap();
+      if (createdAt === null) {
+        delete map[userId];
+      } else {
+        map[userId] = { createdAt };
+      }
+      await setAppSettingRaw('guest_accounts_v1', JSON.stringify(map));
     },
 
     async getUserNovaMap() {

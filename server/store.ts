@@ -607,6 +607,9 @@ export interface ChatStore {
   getUserEmailsMap(): Promise<Record<string, string>>;
   setUserEmail(userId: string, email: string): Promise<string>;
 
+  getGuestAccountsMap(): Promise<Record<string, { createdAt: number }>>;
+  setGuestAccount(userId: string, createdAt: number | null): Promise<void>;
+
   getUserNovaMap(): Promise<Record<string, UserNovaRecord>>;
   tickUserNovaActivity(
     userId: string,
@@ -971,6 +974,7 @@ export function sanitizeUser(
   priceOverrides?: Record<string, PriceOverrideRecord>,
   emailsMap?: Record<string, string>,
   novaMap?: Record<string, UserNovaRecord>,
+  guestMap?: Record<string, { createdAt: number }>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -978,17 +982,23 @@ export function sanitizeUser(
   } catch {
     unlocked = [];
   }
-  const plusRec = plusMap?.[u.id] || null;
-  const plusTier = getUserPlusTier(plusRec);
-  const isPlus = plusTier !== 'none';
-  const isUltraPlus = plusTier === 'ultraplus';
+  const guestEntry = guestMap?.[u.id] || null;
+  const isGuest = Boolean(guestEntry);
+  const plusRec = isGuest ? null : plusMap?.[u.id] || null;
+  const plusTier = isGuest ? 'none' : getUserPlusTier(plusRec);
+  const isPlus = !isGuest && plusTier !== 'none';
+  const isUltraPlus = !isGuest && plusTier === 'ultraplus';
   if (isUltraPlus) {
     unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
+  } else if (isGuest) {
+    unlocked = [];
   }
   const nextPricing = getNextPlanPriceInfo(plusRec, 'plus', priceOverrides);
   const nextUltraPricing = getNextPlanPriceInfo(plusRec, 'ultraplus', priceOverrides);
-  const borderInfo = resolveUserBorders(u.id, bordersMap, isUltraPlus);
-  const novaRec = novaMap?.[u.id];
+  const borderInfo = isGuest
+    ? { unlocked: [] as LockedBorderId[], active: 'none' as BorderId }
+    : resolveUserBorders(u.id, bordersMap, isUltraPlus);
+  const novaRec = isGuest ? undefined : novaMap?.[u.id];
   const todayKey = getBakuDateKey();
   const isSameDay = novaRec?.dailyDateKey === todayKey;
   const effectiveCycleActiveMs = isSameDay
@@ -1007,27 +1017,29 @@ export function sanitizeUser(
     id: u.id,
     username: u.username,
     phone: u.phone,
-    email: emailsMap?.[u.id] || '',
+    email: isGuest ? '' : emailsMap?.[u.id] || '',
     role: u.role,
     avatarUrl: u.avatar_url,
     bio: biosMap?.[u.id] || '',
     themeMode: u.theme_mode,
     unlockedThemes: unlocked,
-    activeMsgTheme: u.active_msg_theme,
+    activeMsgTheme: isGuest ? 'none' : u.active_msg_theme,
     unlockedBorders: borderInfo.unlocked,
     activeAvatarBorder: borderInfo.active,
-    firstLoginCompleted: Boolean(u.first_login_completed),
-    canChangePhone: Boolean(u.can_change_phone),
+    firstLoginCompleted: isGuest ? true : Boolean(u.first_login_completed),
+    canChangePhone: isGuest ? false : Boolean(u.can_change_phone),
     createdAt: Number(u.created_at),
     lastSeenAt: lastSeenMap?.[u.id] ?? null,
-    badges: resolveUserBadges(u, badgesMap),
+    badges: isGuest ? [] : resolveUserBadges(u, badgesMap),
     isPlus,
     plusTier,
-    novaBalance: Math.max(0, Math.floor(Number(novaRec?.balance || 0))),
-    novaCycleActiveMs: effectiveCycleActiveMs,
-    novaClaimedTierIndex: effectiveClaimedIdx,
-    novaTotalActiveMs: Math.max(0, Number(novaRec?.totalActiveMs || 0)),
-    novaDailyEarned: effectiveDailyEarned,
+    novaBalance: isGuest ? 0 : Math.max(0, Math.floor(Number(novaRec?.balance || 0))),
+    novaCycleActiveMs: isGuest ? 0 : effectiveCycleActiveMs,
+    novaClaimedTierIndex: isGuest ? -1 : effectiveClaimedIdx,
+    novaTotalActiveMs: isGuest ? 0 : Math.max(0, Number(novaRec?.totalActiveMs || 0)),
+    novaDailyEarned: isGuest ? 0 : effectiveDailyEarned,
+    isGuest,
+    guestCreatedAt: guestEntry ? Number(guestEntry.createdAt || u.created_at) : null,
     plusInfo: {
       active: isPlus,
       tier: plusTier,
@@ -1051,34 +1063,41 @@ export function getPublicUser(
   lastSeenMap?: Record<string, number>,
   biosMap?: Record<string, string>,
   bordersMap?: Record<string, UserBordersRecord>,
+  guestMap?: Record<string, { createdAt: number }>,
 ) {
+  const isGuest = Boolean(guestMap?.[u.id]);
   let unlocked: string[] = [];
-  try {
-    unlocked = JSON.parse(u.unlocked_themes || '[]');
-  } catch {
-    unlocked = [];
+  if (!isGuest) {
+    try {
+      unlocked = JSON.parse(u.unlocked_themes || '[]');
+    } catch {
+      unlocked = [];
+    }
   }
-  const plusTier = getUserPlusTier(plusMap?.[u.id]);
-  const isPlus = plusTier !== 'none';
-  const isUltraPlus = plusTier === 'ultraplus';
+  const plusTier = isGuest ? 'none' : getUserPlusTier(plusMap?.[u.id]);
+  const isPlus = !isGuest && plusTier !== 'none';
+  const isUltraPlus = !isGuest && plusTier === 'ultraplus';
   if (isUltraPlus) {
     unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
   }
-  const borderInfo = resolveUserBorders(u.id, bordersMap, isUltraPlus);
+  const borderInfo = isGuest
+    ? { unlocked: [] as LockedBorderId[], active: 'none' as BorderId }
+    : resolveUserBorders(u.id, bordersMap, isUltraPlus);
   return {
     id: u.id,
     username: u.username,
     role: u.role,
     avatarUrl: u.avatar_url,
     bio: biosMap?.[u.id] || '',
-    activeMsgTheme: u.active_msg_theme,
+    activeMsgTheme: isGuest ? 'none' : u.active_msg_theme,
     unlockedThemes: unlocked,
     unlockedBorders: borderInfo.unlocked,
     activeAvatarBorder: borderInfo.active,
     lastSeenAt: lastSeenMap?.[u.id] ?? null,
-    badges: resolveUserBadges(u, badgesMap),
+    badges: isGuest ? [] : resolveUserBadges(u, badgesMap),
     isPlus,
     plusTier,
+    isGuest,
   };
 }
 

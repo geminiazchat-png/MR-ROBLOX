@@ -109,6 +109,10 @@ export interface UiStrings {
   skipLabel: string;
   tempPasswordTitle: string;
   novaActiveHint: string;
+  guestTab: string;
+  guestTitle: string;
+  guestSub: string;
+  guestOpenBtn: string;
 }
 
 const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
@@ -164,6 +168,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'Atla',
     tempPasswordTitle: 'Müvəqqəti şifrəniz',
     novaActiveHint: 'Saytda ekranda hərəkət etdikcə (ən azı 20px sürüşdürmə/hərəkət) aktiv vaxt hesablanır və manatla alışlardan NOVA qazanırsınız',
+    guestTab: 'Tək istifadəlik',
+    guestTitle: 'Tək istifadəlik hesab',
+    guestSub: 'Tək toxunuşla təsadüfi guestXXXXXX hesabı açılır. Çıxış etdikdən sonra hesab və bütün məlumatlar silinir.',
+    guestOpenBtn: 'Hesabı aç',
   },
   tr: {
     heroTitle: 'Arkadaşlarınla canlı mesajlaş, sesli ara ve WScroll dünyasını paylaş.',
@@ -217,6 +225,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'Atla',
     tempPasswordTitle: 'Geçici şifreniz',
     novaActiveHint: 'Sitede ekranda en az 20px kaydırma/hareket yaptıkça aktif süre sayılır ve alışverişlerden NOVA kazanırsınız',
+    guestTab: 'Tek kullanımlık',
+    guestTitle: 'Tek kullanımlık hesap',
+    guestSub: 'Tek dokunuşla rastgele bir guestXXXXXX hesabı açılır. Çıkış yaptıktan sonra hesap ve tüm veriler silinir.',
+    guestOpenBtn: 'Hesabı aç',
   },
   en: {
     heroTitle: 'Chat live with friends, make voice calls, and share your WScroll world.',
@@ -270,6 +282,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'Skip',
     tempPasswordTitle: 'Temporary password',
     novaActiveHint: 'Active time counts while you move or scroll at least 20px on screen, plus cashback on purchases',
+    guestTab: 'Disposable',
+    guestTitle: 'One-time guest account',
+    guestSub: 'Open an instant random guestXXXXXX account. All account data is deleted once you sign out.',
+    guestOpenBtn: 'Open account',
   },
   de: {
     heroTitle: 'Chatte live mit Freunden, telefonier und teile deine WScroll-Welt.',
@@ -323,6 +339,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'Überspringen',
     tempPasswordTitle: 'Temporäres Passwort',
     novaActiveHint: 'Aktive Zeit zählt bei mindestens 20px Bewegung auf dem Bildschirm',
+    guestTab: 'Einweg-Konto',
+    guestTitle: 'Einmaliges Gastkonto',
+    guestSub: 'Erstellt sofort ein zufälliges guestXXXXXX-Konto. Nach dem Abmelden werden alle Daten gelöscht.',
+    guestOpenBtn: 'Konto öffnen',
   },
   ru: {
     heroTitle: 'Общайся с друзьями вживую, звони и делись миром WScroll.',
@@ -376,6 +396,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'Пропустить',
     tempPasswordTitle: 'Временный пароль',
     novaActiveHint: 'Активное время засчитывается при движении или прокрутке минимум на 20px',
+    guestTab: 'Одноразовый',
+    guestTitle: 'Одноразовый гостевой аккаунт',
+    guestSub: 'Мгновенно создаётся случайный аккаунт guestXXXXXX. После выхода все данные удаляются.',
+    guestOpenBtn: 'Открыть аккаунт',
   },
   fr: {
     heroTitle: 'Discutez en direct, appelez et partagez votre univers WScroll.',
@@ -429,6 +453,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'Ignorer',
     tempPasswordTitle: 'Mot de passe temporaire',
     novaActiveHint: 'Le temps actif compte lorsque vous bougez ou défilez d’au moins 20px',
+    guestTab: 'Jetable',
+    guestTitle: 'Compte invité unique',
+    guestSub: 'Crée instantanément un compte guestXXXXXX aléatoire. Tout est supprimé après la déconnexion.',
+    guestOpenBtn: 'Ouvrir le compte',
   },
   zh: {
     heroTitle: '与好友实时聊天、语音通话，分享你的 WScroll 世界。',
@@ -482,6 +510,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: '跳过',
     tempPasswordTitle: '临时密码',
     novaActiveHint: '在屏幕中移动或滚动至少 20px 时计入活跃时间并获得 NOVA',
+    guestTab: '一次性账号',
+    guestTitle: '一次性访客账号',
+    guestSub: '一键创建随机 guestXXXXXX 账号。退出登录后账号及所有数据将被删除。',
+    guestOpenBtn: '打开账号',
   },
   ja: {
     heroTitle: '友達とライブでチャット・通話して、WScrollの世界を共有しよう。',
@@ -535,6 +567,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'スキップ',
     tempPasswordTitle: '仮パスワード',
     novaActiveHint: '画面上で20px以上の移動・スクロールを行うとアクティブ時間が計測されます',
+    guestTab: '使い捨て',
+    guestTitle: '1回限りのゲストアカウント',
+    guestSub: 'ランダムな guestXXXXXX アカウントを即座に作成します。ログアウトするとすべて削除されます。',
+    guestOpenBtn: 'アカウントを開く',
   },
   ar: {
     heroTitle: 'تحدث مع أصدقائك مباشرة، أجرِ مكالمات صوتية وشارك عالم WScroll.',
@@ -588,6 +624,10 @@ const TRANSLATIONS: Record<SiteLanguage, UiStrings> = {
     skipLabel: 'تخطي',
     tempPasswordTitle: 'كلمة المرور المؤقتة',
     novaActiveHint: 'يُحتسب الوقت النشط عند التحرك أو التمرير بمقدار 20 بكسل على الأقل',
+    guestTab: 'حساب مؤقت',
+    guestTitle: 'حساب ضيف لمرة واحدة',
+    guestSub: 'يتم إنشاء حساب guestXXXXXX عشوائي فوراً، ويُحذف بالكامل بعد تسجيل الخروج.',
+    guestOpenBtn: 'فتح الحساب',
   },
 };
 

@@ -22,6 +22,7 @@ import {
   Phone,
   PhoneOff,
   Plus,
+  PlusSquare,
   Search,
   Send,
   Settings,
@@ -273,14 +274,16 @@ export function ChatWorkspace({
   const [gmailTourActive, setGmailTourActive] = useState(false);
   const [tourFieldsReady, setTourFieldsReady] = useState(false);
   const [tourReadyToSave, setTourReadyToSave] = useState(false);
-  const activeTourMode: 'onboarding' | 'gmail' | null = !me.firstLoginCompleted
-    ? 'onboarding'
-    : !me.email && gmailTourActive
-      ? 'gmail'
-      : null;
+  const activeTourMode: 'onboarding' | 'gmail' | null = me.isGuest
+    ? null
+    : !me.firstLoginCompleted
+      ? 'onboarding'
+      : !me.email && gmailTourActive
+        ? 'gmail'
+        : null;
 
   useEffect(() => {
-    if (openGmailOnboardingTrigger > 0) {
+    if (openGmailOnboardingTrigger > 0 && !meRef.current.isGuest) {
       setProfileInitialSection('gmail');
       setShowProfile(true);
       setGmailTourActive(true);
@@ -677,22 +680,29 @@ export function ChatWorkspace({
         }
         return next;
       });
-      setNotifications(data.notifications);
-      const latestUnreadAnn = data.notifications.find(
-        (n) => n.type === 'announcement' && !n.isRead && !isDismissedAnnouncement(n.id),
-      );
-      if (latestUnreadAnn) {
-        setActiveAnnouncement((prev) =>
-          prev || {
-            id: latestUnreadAnn.id,
-            title: latestUnreadAnn.title,
-            body: latestUnreadAnn.body,
-            createdAt: latestUnreadAnn.createdAt,
-          },
+      if (data.me.isGuest) {
+        setNotifications([]);
+        setActiveAnnouncement(null);
+        setPendingPhoneRequest(false);
+        setAdminPendingCount(0);
+      } else {
+        setNotifications(data.notifications);
+        const latestUnreadAnn = data.notifications.find(
+          (n) => n.type === 'announcement' && !n.isRead && !isDismissedAnnouncement(n.id),
         );
+        if (latestUnreadAnn) {
+          setActiveAnnouncement((prev) =>
+            prev || {
+              id: latestUnreadAnn.id,
+              title: latestUnreadAnn.title,
+              body: latestUnreadAnn.body,
+              createdAt: latestUnreadAnn.createdAt,
+            },
+          );
+        }
+        setPendingPhoneRequest(data.pendingPhoneRequest);
+        setAdminPendingCount(data.adminPendingRequestsCount);
       }
-      setPendingPhoneRequest(data.pendingPhoneRequest);
-      setAdminPendingCount(data.adminPendingRequestsCount);
 
       const pendingNav = readAndClearPendingPushNav();
       if (pendingNav) {
@@ -715,9 +725,11 @@ export function ChatWorkspace({
 
   useEffect(() => {
     loadBootstrap();
-    syncPushSubscription()
-      .then((res) => setPushStatus(res.status))
-      .catch(() => {});
+    if (!meRef.current.isGuest) {
+      syncPushSubscription()
+        .then((res) => setPushStatus(res.status))
+        .catch(() => {});
+    }
 
     try {
       const url = new URL(window.location.href);
@@ -823,6 +835,7 @@ export function ChatWorkspace({
 
     const pingHeartbeat = (isForeground: boolean, useKeepalive = false) => {
       const engaged =
+        !meRef.current.isGuest &&
         isForeground &&
         (movedSinceHeartbeat ||
           (lastMovementAt > 0 && Date.now() - lastMovementAt < 25_000));
@@ -858,6 +871,7 @@ export function ChatWorkspace({
         body,
       })
         .then((res) => {
+          if (meRef.current.isGuest) return;
           if (typeof res?.novaBalance === 'number') {
             const updated: UserMe = {
               ...meRef.current,
@@ -1497,17 +1511,19 @@ export function ChatWorkspace({
       } else if (data.type === 'me:updated') {
         setMe(data.user);
         onMeChangeRef.current(data.user);
-        if (data.notification) {
+        if (data.notification && !meRef.current.isGuest) {
           setNotifications((prev) => [data.notification, ...prev]);
           showToast(data.notification.title, data.notification.body);
         }
       } else if (data.type === 'admin:phone-request' || data.type === 'admin:registration-request') {
+        if (meRef.current.isGuest) return;
         setAdminPendingCount((c) => c + 1);
         if (data.notification) {
           setNotifications((prev) => [data.notification, ...prev]);
           showToast(data.notification.title, data.notification.body);
         }
       } else if (data.type === 'phone:resolved') {
+        if (meRef.current.isGuest) return;
         setPendingPhoneRequest(false);
         if (data.user) {
           setMe(data.user);
@@ -1518,6 +1534,7 @@ export function ChatWorkspace({
           showToast(data.notification.title, data.notification.body);
         }
       } else if (data.type === 'announcement:received') {
+        if (meRef.current.isGuest) return;
         const ann = data.announcement as
           | {
               id: string;
@@ -3220,6 +3237,7 @@ export function ChatWorkspace({
   }
 
   async function markNotifsRead() {
+    if (me.isGuest) return;
     setShowNotifs((v) => !v);
     if (notifications.some((n) => !n.isRead)) {
       await apiFetch('/api/notifications/read', { method: 'POST' }).catch(() => {});
@@ -3249,7 +3267,9 @@ export function ChatWorkspace({
     sessionStorage.removeItem('rc_tab_alive');
     sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
     await signOutGoogle().catch(() => {});
-    await unsubscribeCurrentDevicePush().catch(() => {});
+    if (!me.isGuest) {
+      await unsubscribeCurrentDevicePush().catch(() => {});
+    }
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     onLoggedOut();
   }
@@ -3406,20 +3426,22 @@ export function ChatWorkspace({
               {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
             </button>
             <LanguageSwitcher compact className="hidden sm:inline-block shrink-0" />
-            <button
-              type="button"
-              onClick={() => {
-                setProfileInitialSection('nova');
-                setShowProfile(true);
-              }}
-              aria-label="NOVA Balansı"
-              title="NOVA Balansım və Mağaza"
-              className="inline-flex h-8 sm:h-9 items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-violet-500/10 to-cyan-500/12 px-2 sm:px-2.5 text-xs font-extrabold text-amber-700 shadow-sm transition hover:brightness-105 dark:border-amber-400/35 dark:text-amber-300 whitespace-nowrap shrink-0"
-            >
-              <NovaIcon sizeClass="h-4 w-4 shrink-0" />
-              <span className="font-mono-num">{me.novaBalance ?? 0}</span>
-              <span className="hidden lg:inline text-[10px] tracking-wide opacity-85">NOVA</span>
-            </button>
+            {!me.isGuest && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileInitialSection('nova');
+                  setShowProfile(true);
+                }}
+                aria-label="NOVA Balansı"
+                title="NOVA Balansım və Mağaza"
+                className="inline-flex h-8 sm:h-9 items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-violet-500/10 to-cyan-500/12 px-2 sm:px-2.5 text-xs font-extrabold text-amber-700 shadow-sm transition hover:brightness-105 dark:border-amber-400/35 dark:text-amber-300 whitespace-nowrap shrink-0"
+              >
+                <NovaIcon sizeClass="h-4 w-4 shrink-0" />
+                <span className="font-mono-num">{me.novaBalance ?? 0}</span>
+                <span className="hidden lg:inline text-[10px] tracking-wide opacity-85">NOVA</span>
+              </button>
+            )}
             <button
               type="button"
               data-tour="profile-btn"
@@ -3434,104 +3456,119 @@ export function ChatWorkspace({
               <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
               <span className="hidden lg:inline mobile-compact-hide">{t.profileBtn}</span>
             </button>
-            <div className="relative">
+            {me.isGuest ? (
               <button
                 type="button"
-                onClick={markNotifsRead}
-                aria-label={t.notificationsTitle}
-                className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                onClick={() =>
+                  window.dispatchEvent(new CustomEvent('rc-open-device-onboarding', { detail: { step: 3 } }))
+                }
+                aria-label="Ana Ekrana Əlavə Et"
+                title="Ana Ekrana Əlavə Et"
+                className="inline-flex h-8 w-8 sm:h-9 sm:w-9 lg:w-auto items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-0 lg:px-3 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 whitespace-nowrap shrink-0"
               >
-                <Bell className="h-4 w-4" />
-                {unreadNotifCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-                    {unreadNotifCount}
-                  </span>
-                )}
+                <PlusSquare className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden lg:inline">Ana Ekrana Əlavə Et</span>
               </button>
+            ) : (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={markNotifsRead}
+                  aria-label={t.notificationsTitle}
+                  className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <Bell className="h-4 w-4" />
+                  {unreadNotifCount > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                      {unreadNotifCount}
+                    </span>
+                  )}
+                </button>
 
-              <AnimatePresence>
-                {showNotifs && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 8, scale: 0.96 }}
-                    className="fixed right-3 top-[calc(env(safe-area-inset-top)+3.25rem)] sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
-                  >
-                    <div className="mb-2 flex items-center justify-between px-1">
-                      <span className="text-xs font-bold">{t.notificationsTitle}</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowNotifs(false)}
-                        className="text-xs text-slate-400 hover:text-slate-700"
-                      >
-                        {t.closeLabel}
-                      </button>
-                    </div>
-                    <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-slate-800 dark:text-slate-200">
-                          Telefon bildirişləri
-                        </span>
-                        {pushStatus === 'granted' ? (
-                          <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                            Aktiv
+                <AnimatePresence>
+                  {showNotifs && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                      className="fixed right-3 top-[calc(env(safe-area-inset-top)+3.25rem)] sm:absolute sm:right-0 sm:top-auto mt-1 sm:mt-2 w-[calc(100vw-1.5rem)] max-w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-800 dark:bg-[#131A26] z-50"
+                    >
+                      <div className="mb-2 flex items-center justify-between px-1">
+                        <span className="text-xs font-bold">{t.notificationsTitle}</span>
+                        <button
+                          type="button"
+                          onClick={() => setShowNotifs(false)}
+                          className="text-xs text-slate-400 hover:text-slate-700"
+                        >
+                          {t.closeLabel}
+                        </button>
+                      </div>
+                      <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            Telefon bildirişləri
                           </span>
-                        ) : (
+                          {pushStatus === 'granted' ? (
+                            <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                              Aktiv
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={enablingPush}
+                              onClick={handleEnablePushFromWorkspace}
+                              className="rounded-lg bg-blue-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              {pushStatus === 'ios-needs-install'
+                                ? 'iPhone təlimatı'
+                                : enablingPush
+                                  ? 'Gözləyin...'
+                                  : 'Aktiv et'}
+                            </button>
+                          )}
+                        </div>
+                        {canInstall && !isInstalled && (
                           <button
                             type="button"
-                            disabled={enablingPush}
-                            onClick={handleEnablePushFromWorkspace}
-                            className="rounded-lg bg-blue-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                            onClick={() => promptInstall()}
+                            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                           >
-                            {pushStatus === 'ios-needs-install'
-                              ? 'iPhone təlimatı'
-                              : enablingPush
-                                ? 'Gözləyin...'
-                                : 'Aktiv et'}
+                            <Download className="h-3.5 w-3.5" />
+                            Tətbiqi telefona yüklə
                           </button>
                         )}
                       </div>
-                      {canInstall && !isInstalled && (
-                        <button
-                          type="button"
-                          onClick={() => promptInstall()}
-                          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Tətbiqi telefona yüklə
-                        </button>
-                      )}
-                    </div>
-                    <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
-                      {notifications.length === 0 ? (
-                        <div className="py-6 text-center text-xs text-slate-400">
-                          Yeni bildiriş yoxdur
-                        </div>
-                      ) : (
-                        notifications.map((n) => (
-                          <div
-                            key={n.id}
-                            className={`rounded-xl border p-2.5 text-xs ${
-                              n.type === 'announcement'
-                                ? 'border-amber-300/70 bg-amber-50/80 dark:border-amber-500/35 dark:bg-amber-950/25'
-                                : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/70'
-                            }`}
-                          >
-                            <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
-                            <div className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                              {n.body}
-                            </div>
-                            <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
-                              {formatTime(n.createdAt)}
-                            </div>
+                      <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
+                        {notifications.length === 0 ? (
+                          <div className="py-6 text-center text-xs text-slate-400">
+                            Yeni bildiriş yoxdur
                           </div>
-                        ))
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
+                        ) : (
+                          notifications.map((n) => (
+                            <div
+                              key={n.id}
+                              className={`rounded-xl border p-2.5 text-xs ${
+                                n.type === 'announcement'
+                                  ? 'border-amber-300/70 bg-amber-50/80 dark:border-amber-500/35 dark:bg-amber-950/25'
+                                  : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/70'
+                              }`}
+                            >
+                              <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
+                              <div className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+                                {n.body}
+                              </div>
+                              <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
+                                {formatTime(n.createdAt)}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
 
             {me.role === 'admin' && (
               <motion.button
@@ -3954,10 +3991,12 @@ export function ChatWorkspace({
                   />
                 </div>
                 <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                  {(() => {
-                    const activeTheme = MSG_THEME_CATALOG.find((t) => t.id === me.activeMsgTheme);
-                    return activeTheme ? `${activeTheme.label} aktiv` : 'Profil və ayarlar';
-                  })()}
+                  {me.isGuest
+                    ? 'Tək istifadəlik hesab'
+                    : (() => {
+                        const activeTheme = MSG_THEME_CATALOG.find((t) => t.id === me.activeMsgTheme);
+                        return activeTheme ? `${activeTheme.label} aktiv` : 'Profil və ayarlar';
+                      })()}
                 </div>
               </div>
             </button>

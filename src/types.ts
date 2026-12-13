@@ -523,6 +523,8 @@ export interface UserMe {
   novaClaimedTierIndex?: number;
   novaTotalActiveMs?: number;
   novaDailyEarned?: number;
+  isGuest?: boolean;
+  guestCreatedAt?: number | null;
 }
 
 export interface PublicUser {
@@ -539,6 +541,7 @@ export interface PublicUser {
   badges?: BadgeType[];
   isPlus?: boolean;
   plusTier?: PlusTier;
+  isGuest?: boolean;
 }
 
 export interface AdminUserRecord extends UserMe {

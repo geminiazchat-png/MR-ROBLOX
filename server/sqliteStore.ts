@@ -167,7 +167,242 @@ export function createSqliteStore(): ChatStore {
     },
 
     async deleteUser(id) {
-      db.prepare('DELETE FROM users WHERE id = ?').run(id);
+      const mediaUrls = new Set<string>();
+      const userRow = db.prepare('SELECT avatar_url FROM users WHERE id = ?').get(id) as
+        | { avatar_url: string | null }
+        | undefined;
+      if (userRow?.avatar_url) mediaUrls.add(userRow.avatar_url);
+
+      const dmLeftPattern = `dm:${id}:%`;
+      const dmRightPattern = `dm:%:${id}`;
+
+      const ownedGroups = db
+        .prepare('SELECT id, avatar_url FROM groups WHERE created_by = ?')
+        .all(id) as { id: string; avatar_url: string | null }[];
+      const ownedGroupIds = ownedGroups.map((g) => g.id);
+      for (const g of ownedGroups) {
+        if (g.avatar_url) mediaUrls.add(g.avatar_url);
+      }
+
+      const roAcc = db
+        .prepare('SELECT id, avatar_url FROM roscroll_accounts WHERE chat_user_id = ?')
+        .get(id) as { id: string; avatar_url: string | null } | undefined;
+      if (roAcc) {
+        if (roAcc.avatar_url) mediaUrls.add(roAcc.avatar_url);
+        const roPosts = db
+          .prepare('SELECT media_url, music_url FROM roscroll_posts WHERE author_id = ?')
+          .all(roAcc.id) as { media_url: string | null; music_url: string | null }[];
+        for (const p of roPosts) {
+          if (p.media_url) mediaUrls.add(p.media_url);
+          if (p.music_url) mediaUrls.add(p.music_url);
+        }
+      }
+
+      const deletedMsgRows = db
+        .prepare(
+          'SELECT id, media_url FROM messages WHERE sender_id = ? OR room_key LIKE ? OR room_key LIKE ?',
+        )
+        .all(id, dmLeftPattern, dmRightPattern) as { id: string; media_url: string | null }[];
+      const deletedMsgIds = new Set<string>(deletedMsgRows.map((m) => m.id));
+      for (const m of deletedMsgRows) {
+        if (m.media_url) mediaUrls.add(m.media_url);
+      }
+
+      for (const gid of ownedGroupIds) {
+        const gMsgs = db
+          .prepare('SELECT id, media_url FROM messages WHERE room_key = ?')
+          .all(`group:${gid}`) as { id: string; media_url: string | null }[];
+        for (const m of gMsgs) {
+          deletedMsgIds.add(m.id);
+          if (m.media_url) mediaUrls.add(m.media_url);
+        }
+      }
+
+      const tx = db.transaction(() => {
+        if (roAcc) {
+          db.prepare('DELETE FROM roscroll_accounts WHERE id = ?').run(roAcc.id);
+        }
+        db.prepare(
+          'DELETE FROM messages WHERE sender_id = ? OR room_key LIKE ? OR room_key LIKE ?',
+        ).run(id, dmLeftPattern, dmRightPattern);
+        for (const gid of ownedGroupIds) {
+          db.prepare('DELETE FROM messages WHERE room_key = ?').run(`group:${gid}`);
+          db.prepare('DELETE FROM groups WHERE id = ?').run(gid);
+        }
+        db.prepare('DELETE FROM users WHERE id = ?').run(id);
+
+        const removeIdKeyFromMap = (settingKey: string) => {
+          const row = db
+            .prepare('SELECT value FROM app_settings WHERE key = ?')
+            .get(settingKey) as { value: string } | undefined;
+          if (!row?.value) return;
+          try {
+            const parsed = JSON.parse(row.value) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && id in parsed) {
+              delete parsed[id];
+              db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+                settingKey,
+                JSON.stringify(parsed),
+              );
+            }
+          } catch {
+            // Ignore malformed JSON
+          }
+        };
+
+        for (const k of [
+          'user_badges_v1',
+          'user_plus_v1',
+          'user_last_seen_v1',
+          'user_bios_v1',
+          'user_emails_v1',
+          'user_nova_v1',
+          'user_borders_v1',
+          'guest_accounts_v1',
+        ]) {
+          removeIdKeyFromMap(k);
+        }
+
+        const friendsRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('user_friends_v1') as { value: string } | undefined;
+        if (friendsRow?.value) {
+          try {
+            const fmap = JSON.parse(friendsRow.value) as Record<string, unknown>;
+            if (fmap && typeof fmap === 'object' && !Array.isArray(fmap)) {
+              delete fmap[id];
+              for (const [uid, arr] of Object.entries(fmap)) {
+                if (Array.isArray(arr)) {
+                  fmap[uid] = arr.filter((fid) => fid !== id);
+                }
+              }
+              db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+                'user_friends_v1',
+                JSON.stringify(fmap),
+              );
+            }
+          } catch {
+            // Ignore
+          }
+        }
+
+        const isUserRoom = (rk: string) =>
+          (rk.startsWith('dm:') && (rk.startsWith(`dm:${id}:`) || rk.endsWith(`:${id}`))) ||
+          ownedGroupIds.some((gid) => rk === `group:${gid}`);
+
+        const readsRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('user_room_reads_v1') as { value: string } | undefined;
+        if (readsRow?.value) {
+          try {
+            const rmap = JSON.parse(readsRow.value) as Record<string, Record<string, unknown>>;
+            if (rmap && typeof rmap === 'object' && !Array.isArray(rmap)) {
+              delete rmap[id];
+              for (const roomObj of Object.values(rmap)) {
+                if (roomObj && typeof roomObj === 'object') {
+                  for (const rk of Object.keys(roomObj)) {
+                    if (isUserRoom(rk)) delete roomObj[rk];
+                  }
+                }
+              }
+              db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+                'user_room_reads_v1',
+                JSON.stringify(rmap),
+              );
+            }
+          } catch {
+            // Ignore
+          }
+        }
+
+        const delivRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('room_delivered_v1') as { value: string } | undefined;
+        if (delivRow?.value) {
+          try {
+            const dmap = JSON.parse(delivRow.value) as Record<string, Record<string, unknown>>;
+            if (dmap && typeof dmap === 'object' && !Array.isArray(dmap)) {
+              for (const rk of Object.keys(dmap)) {
+                if (isUserRoom(rk)) {
+                  delete dmap[rk];
+                } else if (dmap[rk] && typeof dmap[rk] === 'object') {
+                  delete dmap[rk][id];
+                }
+              }
+              db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+                'room_delivered_v1',
+                JSON.stringify(dmap),
+              );
+            }
+          } catch {
+            // Ignore
+          }
+        }
+
+        if (deletedMsgIds.size > 0) {
+          const repliesRow = db
+            .prepare('SELECT value FROM app_settings WHERE key = ?')
+            .get('msg_replies_v1') as { value: string } | undefined;
+          if (repliesRow?.value) {
+            try {
+              const repMap = JSON.parse(repliesRow.value) as Record<string, unknown>;
+              if (repMap && typeof repMap === 'object' && !Array.isArray(repMap)) {
+                let changed = false;
+                for (const mid of deletedMsgIds) {
+                  if (mid in repMap) {
+                    delete repMap[mid];
+                    changed = true;
+                  }
+                }
+                if (changed) {
+                  db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+                    'msg_replies_v1',
+                    JSON.stringify(repMap),
+                  );
+                }
+              }
+            } catch {
+              // Ignore
+            }
+          }
+        }
+
+        for (const reqKey of [
+          'plus_requests_v1',
+          'theme_requests_v1',
+          'border_requests_v1',
+          'nova_requests_v1',
+        ]) {
+          const reqRow = db
+            .prepare('SELECT value FROM app_settings WHERE key = ?')
+            .get(reqKey) as { value: string } | undefined;
+          if (reqRow?.value) {
+            try {
+              const arr = JSON.parse(reqRow.value);
+              if (Array.isArray(arr)) {
+                const filtered = arr.filter(
+                  (item) => !item || typeof item !== 'object' || item.userId !== id,
+                );
+                if (filtered.length !== arr.length) {
+                  db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+                    reqKey,
+                    JSON.stringify(filtered),
+                  );
+                }
+              }
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      });
+      tx();
+
+      for (const url of mediaUrls) {
+        if (url && url.startsWith('/uploads/')) {
+          await this.deleteStoredMedia(url);
+        }
+      }
     },
 
     async getAdmins() {
@@ -1347,6 +1582,38 @@ export function createSqliteStore(): ChatStore {
         JSON.stringify(map),
       );
       return clean;
+    },
+
+    async getGuestAccountsMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('guest_accounts_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, { createdAt?: unknown }>;
+        const out: Record<string, { createdAt: number }> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (v && typeof v === 'object') {
+            out[k] = { createdAt: Number(v.createdAt) || 0 };
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setGuestAccount(userId, createdAt) {
+      const map = await this.getGuestAccountsMap();
+      if (createdAt === null) {
+        delete map[userId];
+      } else {
+        map[userId] = { createdAt };
+      }
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'guest_accounts_v1',
+        JSON.stringify(map),
+      );
     },
 
     async getUserNovaMap() {

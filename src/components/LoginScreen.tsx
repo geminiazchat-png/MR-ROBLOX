@@ -16,6 +16,7 @@ import {
   User,
   UserPlus,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { ASSETS, apiFetch } from '../api';
 import {
@@ -31,7 +32,7 @@ import { NoSpaceInput } from './NoSpaceInput';
 import { PhoneCountryInput } from './PhoneCountryInput';
 
 interface LoginScreenProps {
-  onSuccess: (user: UserMe, opts?: { isNewRegistration?: boolean }) => void;
+  onSuccess: (user: UserMe, opts?: { isNewRegistration?: boolean; isGuest?: boolean }) => void;
 }
 
 const REG_REQ_STORAGE_KEY = 'hichat_reg_req_v1';
@@ -125,7 +126,7 @@ function saveOtpDraft(draft: SavedOtpDraft | null) {
 
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const t = useT();
-  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [authTab, setAuthTab] = useState<'login' | 'register' | 'guest'>('login');
   const [loginMode, setLoginMode] = useState<'username' | 'phone' | 'email'>('username');
 
   const [usernameInput, setUsernameInput] = useState('');
@@ -139,6 +140,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [guestError, setGuestError] = useState('');
 
   // OTP Registration State
   const [regUsername, setRegUsername] = useState('');
@@ -326,12 +329,34 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     setRegError('');
   }
 
-  function switchAuthTab(next: 'login' | 'register') {
+  function switchAuthTab(next: 'login' | 'register' | 'guest') {
     setAuthTab(next);
     setError('');
     setRegError('');
+    setGuestError('');
     if (next === 'register') {
       syncQuotaAndDraft(false);
+    }
+  }
+
+  async function handleOpenGuestAccount() {
+    if (guestLoading) return;
+    setGuestError('');
+    setGuestLoading(true);
+    try {
+      const res = await apiFetch<{ user: UserMe; sessionPersistent: boolean }>(
+        '/api/auth/guest',
+        { method: 'POST' },
+      );
+      sessionStorage.setItem('rc_tab_alive', '1');
+      sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
+      onSuccess(res.user, { isGuest: true });
+    } catch (err: unknown) {
+      setGuestError(
+        err instanceof Error ? err.message : 'Tək istifadəlik hesab açıla bilmədi',
+      );
+    } finally {
+      setGuestLoading(false);
     }
   }
 
@@ -718,12 +743,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             <LanguageSwitcher />
           </div>
 
-          {/* Primary 2 Choice Tabs: Giriş et / Qeydiyyatdan keç */}
-          <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+          {/* Primary 3 Choice Tabs: Giriş et / Qeydiyyatdan keç / Tək istifadəlik */}
+          <div className="mb-5 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
             <button
               type="button"
               onClick={() => switchAuthTab('login')}
-              className={`relative rounded-lg px-3 py-2.5 text-xs font-bold transition-colors ${
+              className={`relative rounded-lg px-2 py-2.5 text-[11px] sm:text-xs font-bold transition-colors ${
                 authTab === 'login'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -736,16 +761,16 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
                 />
               )}
-              <span className="relative z-10 flex items-center justify-center gap-1.5">
+              <span className="relative z-10 flex items-center justify-center gap-1 truncate">
                 <Lock className="h-3.5 w-3.5 shrink-0 text-blue-500" />
-                <span>{t.signInTab}</span>
+                <span className="truncate">{t.signInTab}</span>
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => switchAuthTab('register')}
-              className={`relative rounded-lg px-3 py-2.5 text-xs font-bold transition-colors ${
+              className={`relative rounded-lg px-2 py-2.5 text-[11px] sm:text-xs font-bold transition-colors ${
                 authTab === 'register'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -758,9 +783,31 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
                 />
               )}
-              <span className="relative z-10 flex items-center justify-center gap-1.5">
+              <span className="relative z-10 flex items-center justify-center gap-1 truncate">
                 <UserPlus className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                <span>{t.registerTab}</span>
+                <span className="truncate">{t.registerTab}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => switchAuthTab('guest')}
+              className={`relative rounded-lg px-2 py-2.5 text-[11px] sm:text-xs font-bold transition-colors ${
+                authTab === 'guest'
+                  ? 'text-slate-900 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {authTab === 'guest' && (
+                <motion.span
+                  layoutId="auth-main-pill"
+                  transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+                  className="absolute inset-0 rounded-lg bg-white shadow-sm dark:bg-slate-800"
+                />
+              )}
+              <span className="relative z-10 flex items-center justify-center gap-1 truncate">
+                <Zap className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <span className="truncate">{t.guestTab}</span>
               </span>
             </button>
           </div>
@@ -1006,7 +1053,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 </motion.button>
               </form>
             </>
-          ) : (
+          ) : authTab === 'register' ? (
             <>
               <div className="mb-4">
                 <h2 className="font-display text-2xl font-bold tracking-tight">
@@ -1264,10 +1311,56 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 </form>
               )}
             </>
+          ) : (
+            <div className="space-y-4">
+              <div>
+                <h2 className="font-display text-2xl font-bold tracking-tight">
+                  {t.guestTitle}
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {t.guestSub}
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-amber-200/80 bg-amber-50/70 p-4 text-xs text-slate-700 space-y-2 dark:border-amber-800/50 dark:bg-amber-950/25 dark:text-slate-200">
+                <div className="flex items-center gap-2 font-bold text-amber-800 dark:text-amber-300">
+                  <Zap className="h-4 w-4 shrink-0 text-amber-500" />
+                  <span>Anında təsadüfi hesab: guestXXXXXX</span>
+                </div>
+                <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <li>• Şifrə, telefon və ya Gmail yazmadan birbaşa söhbətə daxil olun.</li>
+                  <li>• Hesabdan çıxdığınız anda bütün mesajlar və məlumatlar tamamilə silinir.</li>
+                  <li>• Mağaza, ödənişli paketlər və NOVA qazanma bu rejimdə deaktivdir.</li>
+                </ul>
+              </div>
+
+              {guestError && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  {guestError}
+                </motion.div>
+              )}
+
+              <motion.button
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.985 }}
+                type="button"
+                disabled={guestLoading}
+                onClick={handleOpenGuestAccount}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-bold text-slate-950 shadow-sm transition-colors hover:bg-amber-400 disabled:opacity-60"
+              >
+                <Zap className="h-4 w-4" />
+                <span>{guestLoading ? 'Hesab açılır...' : t.guestOpenBtn}</span>
+                <ArrowRight className="h-4 w-4" />
+              </motion.button>
+            </div>
           )}
 
           {/* Existing Pending Request Resume Box (if an older browser session has one) */}
-          {savedReq && regStatus && (
+          {authTab !== 'guest' && savedReq && regStatus && (
             <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-900/70 space-y-2.5">
               {regStatus.status === 'pending' && (
                 <div className="flex items-start justify-between gap-2">

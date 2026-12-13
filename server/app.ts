@@ -315,17 +315,27 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function getUserEnrichmentMaps() {
-    const [badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap] =
-      await Promise.all([
-        store.getUserBadgesMap(),
-        store.getUserPlusMap(),
-        store.getUserLastSeenMap(),
-        store.getUserBiosMap(),
-        store.getUserBordersMap(),
-        store.getPriceOverrides(),
-        store.getUserEmailsMap(),
-        store.getUserNovaMap(),
-      ]);
+    const [
+      badgesMap,
+      plusMap,
+      lastSeenMap,
+      biosMap,
+      bordersMap,
+      priceOverrides,
+      emailsMap,
+      novaMap,
+      guestMap,
+    ] = await Promise.all([
+      store.getUserBadgesMap(),
+      store.getUserPlusMap(),
+      store.getUserLastSeenMap(),
+      store.getUserBiosMap(),
+      store.getUserBordersMap(),
+      store.getPriceOverrides(),
+      store.getUserEmailsMap(),
+      store.getUserNovaMap(),
+      store.getGuestAccountsMap(),
+    ]);
     return {
       badgesMap,
       plusMap,
@@ -335,7 +345,27 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       priceOverrides,
       emailsMap,
       novaMap,
+      guestMap,
     };
+  }
+
+  async function isGuestAccount(userId: string): Promise<boolean> {
+    const gmap = await store.getGuestAccountsMap();
+    return Boolean(gmap[userId]);
+  }
+
+  async function rejectIfGuest(
+    userId: string,
+    res: express.Response,
+    customMessage?: string,
+  ): Promise<boolean> {
+    if (await isGuestAccount(userId)) {
+      res.status(403).json({
+        error: customMessage || 'Tək istifadəlik hesabda mağaza, alış-veriş və NOVA funksiyaları bağlıdır.',
+      });
+      return true;
+    }
+    return false;
   }
 
   function buildPricingSnapshot(
@@ -474,18 +504,37 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   }
 
   async function broadcastDirectoryUpdate() {
-    const [rawUsers, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap] = await Promise.all([
-      store.getAllUsers(),
-      store.getUserBadgesMap(),
-      store.getUserPlusMap(),
-      store.getUserLastSeenMap(),
-      store.getUserBiosMap(),
-      store.getUserBordersMap(),
-    ]);
+    const [rawUsers, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, guestMap] =
+      await Promise.all([
+        store.getAllUsers(),
+        store.getUserBadgesMap(),
+        store.getUserPlusMap(),
+        store.getUserLastSeenMap(),
+        store.getUserBiosMap(),
+        store.getUserBordersMap(),
+        store.getGuestAccountsMap(),
+      ]);
     const allUsers = rawUsers.map((u) =>
-      getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap),
+      getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, guestMap),
     );
     await realtime.broadcastAll({ type: 'directory:users', users: allUsers });
+  }
+
+  async function purgeUserCompletely(targetId: string) {
+    const now = Date.now();
+    markUserForeground(targetId, false, now);
+    await store.deleteUser(targetId);
+    const lastSeenMap = await store.getUserLastSeenMap().catch(() => ({}));
+    bgBroadcast(broadcastDirectoryUpdate());
+    bgBroadcast(
+      realtime.broadcastAll({
+        type: 'presence:sync',
+        onlineUserIds: computeOnlineUserIds(now),
+        lastSeenByUser: lastSeenMap,
+      }),
+    );
+    bgBroadcast(realtime.sendToUser(targetId, { type: 'auth:kicked' }));
+    bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
   }
 
   // Ensure DB seed/bucket on API requests (idempotent & cached after first run)
@@ -831,6 +880,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const { email } = req.body ?? {};
       if (typeof email !== 'string' || !email.trim()) {
         res.status(400).json({ error: 'Gmail ünvanını daxil edin' });
@@ -1029,11 +1079,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       markUserForeground(created.id, true, now);
       await store.markRoomRead(created.id, '__baseline__', now).catch(() => {});
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap }, lastSeenMap] =
-        await Promise.all([
-          getUserEnrichmentMaps(),
-          store.updateUserLastSeen(created.id, now),
-        ]);
+      const [
+        { badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap },
+        lastSeenMap,
+      ] = await Promise.all([
+        getUserEnrichmentMaps(),
+        store.updateUserLastSeen(created.id, now),
+      ]);
 
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
@@ -1049,6 +1101,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           emailsMap,
           novaMap,
+          guestMap,
         ),
         generatedPassword,
         sessionPersistent: persistent,
@@ -1113,7 +1166,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         }
       }
 
-      if (!matchedUser) {
+      if (!matchedUser || (await isGuestAccount(matchedUser.id))) {
         res.status(401).json({
           error:
             mode === 'phone'
@@ -1142,11 +1195,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
         await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
       }
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap }, lastSeenMap] =
-        await Promise.all([
-          getUserEnrichmentMaps(),
-          store.updateUserLastSeen(matchedUser.id, loginNow),
-        ]);
+      const [
+        { badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap },
+        lastSeenMap,
+      ] = await Promise.all([
+        getUserEnrichmentMaps(),
+        store.updateUserLastSeen(matchedUser.id, loginNow),
+      ]);
       res.json({
         user: sanitizeUser(
           matchedUser,
@@ -1158,8 +1213,101 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           emailsMap,
           novaMap,
+          guestMap,
         ),
         sessionPersistent: persistent,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/auth/guest',
+    asyncRoute(async (req, res) => {
+      const now = Date.now();
+      let username = '';
+      for (let i = 0; i < 40; i++) {
+        const candidate = `guest${generateRandomDigits(6)}`;
+        if (
+          !(await store.isUsernameTaken(candidate)) &&
+          !(await store.isRoScrollHandleTaken(candidate))
+        ) {
+          username = candidate;
+          break;
+        }
+      }
+      if (!username) {
+        username = `guest${String(now).slice(-6)}`;
+      }
+      let roHandle = username.toLowerCase();
+      if (await store.isRoScrollHandleTaken(roHandle)) {
+        roHandle = `${roHandle}_${generateRandomDigits(3)}`;
+      }
+
+      const vKey = await store.getVaultKey();
+      const internalPassword = `gst_${crypto.randomBytes(12).toString('hex')}`;
+      const roInternalPassword = `rgs_${crypto.randomBytes(12).toString('hex')}`;
+      const userId = `guest-${crypto.randomUUID()}`;
+      const created = await store.createUser({
+        id: userId,
+        username,
+        password_hash: hashPassword(internalPassword),
+        password_enc: encryptVaultPassword(internalPassword, vKey),
+        phone: '',
+        role: 'user',
+        avatar_url: null,
+        theme_mode: 'dark',
+        unlocked_themes: '[]',
+        active_msg_theme: 'none',
+        first_login_completed: 1,
+        can_change_phone: 0,
+        created_at: now,
+      });
+
+      await store.setGuestAccount(created.id, now);
+      await store.createRoScrollAccount({
+        id: `rs-${crypto.randomUUID()}`,
+        chat_user_id: created.id,
+        handle: roHandle,
+        display_name: username,
+        password_hash: hashPassword(roInternalPassword),
+        password_enc: encryptVaultPassword(roInternalPassword, vKey),
+        avatar_url: null,
+        bio: '',
+        follower_boost: 0,
+        tutorial_completed: 1,
+        created_at: now,
+      });
+
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = now + 7 * 24 * 60 * 60 * 1000;
+      await store.createSession(token, created.id, expiresAt, false);
+      setSessionCookie(req, res, token, false);
+
+      markUserForeground(created.id, true, now);
+      await store.markRoomRead(created.id, '__baseline__', now).catch(() => {});
+      const [enrich, lastSeenMap] = await Promise.all([
+        getUserEnrichmentMaps(),
+        store.updateUserLastSeen(created.id, now),
+      ]);
+
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+
+      res.json({
+        user: sanitizeUser(
+          created,
+          enrich.badgesMap,
+          enrich.plusMap,
+          lastSeenMap,
+          enrich.biosMap,
+          enrich.bordersMap,
+          enrich.priceOverrides,
+          enrich.emailsMap,
+          enrich.novaMap,
+          enrich.guestMap,
+        ),
+        sessionPersistent: false,
+        isGuest: true,
       });
     }),
   );
@@ -1171,19 +1319,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const token = cookies[COOKIE_NAME];
       if (token) {
         const sess = await store.getSessionByToken(token).catch(() => null);
-        if (sess) {
-          const now = Date.now();
-          markUserForeground(sess.user.id, false, now);
-          const lastSeenMap = await store.updateUserLastSeen(sess.user.id, now).catch(() => ({}));
-          bgBroadcast(
-            realtime.broadcastAll({
-              type: 'presence:sync',
-              onlineUserIds: computeOnlineUserIds(now),
-              lastSeenByUser: lastSeenMap,
-            }),
-          );
-        }
         await store.deleteSession(token);
+        if (sess) {
+          const isGuest = await isGuestAccount(sess.user.id).catch(() => false);
+          if (isGuest) {
+            await purgeUserCompletely(sess.user.id);
+          } else {
+            const now = Date.now();
+            markUserForeground(sess.user.id, false, now);
+            const lastSeenMap = await store.updateUserLastSeen(sess.user.id, now).catch(() => ({}));
+            bgBroadcast(
+              realtime.broadcastAll({
+                type: 'presence:sync',
+                onlineUserIds: computeOnlineUserIds(now),
+                lastSeenByUser: lastSeenMap,
+              }),
+            );
+          }
+        }
       }
       clearSessionCookie(req, res);
       res.json({ ok: true });
@@ -1199,8 +1352,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap } =
-        await getUserEnrichmentMaps();
+      const {
+        badgesMap,
+        plusMap,
+        lastSeenMap,
+        biosMap,
+        bordersMap,
+        priceOverrides,
+        emailsMap,
+        novaMap,
+        guestMap,
+      } = await getUserEnrichmentMaps();
       res.json({
         user: sanitizeUser(
           session.user,
@@ -1212,6 +1374,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           emailsMap,
           novaMap,
+          guestMap,
         ),
         sessionPersistent: session.isPersistent,
       });
@@ -1381,11 +1544,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       markUserForeground(user.id, true, now);
       await store.updateRegistrationRequest(rec.id, { claimed: true });
       await store.markRoomRead(user.id, '__baseline__', user.created_at || now).catch(() => {});
-      const [{ badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap }, lastSeenMap] =
-        await Promise.all([
-          getUserEnrichmentMaps(),
-          store.updateUserLastSeen(user.id, now),
-        ]);
+      const [
+        { badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap },
+        lastSeenMap,
+      ] = await Promise.all([
+        getUserEnrichmentMaps(),
+        store.updateUserLastSeen(user.id, now),
+      ]);
 
       res.json({
         user: sanitizeUser(
@@ -1398,6 +1563,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           emailsMap,
           novaMap,
+          guestMap,
         ),
         sessionPersistent: true,
       });
@@ -1411,11 +1577,26 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const now = Date.now();
       const isForeground = req.body?.foreground !== false;
-      const isEngaged = isForeground && req.body?.engaged === true;
+      const isGuest = await isGuestAccount(authUser.id);
+      const isEngaged = !isGuest && isForeground && req.body?.engaged === true;
       markUserForeground(authUser.id, isForeground, now);
       const [lastSeenMap, novaTick] = await Promise.all([
         store.updateUserLastSeen(authUser.id, now),
-        store.tickUserNovaActivity(authUser.id, isEngaged, now),
+        isGuest
+          ? Promise.resolve({
+              record: {
+                balance: 0,
+                cycleActiveMs: 0,
+                claimedTierIndex: -1,
+                lastTickAt: now,
+                totalActiveMs: 0,
+                dailyEarnedNova: 0,
+                updatedAt: now,
+              },
+              awardedNova: 0,
+              awardedMilestones: [] as Array<{ minutes: number; reward: number; label: string }>,
+            })
+          : store.tickUserNovaActivity(authUser.id, isEngaged, now),
       ]);
       const onlineUserIds = computeOnlineUserIds(now);
       bgBroadcast(
@@ -1432,7 +1613,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           lastSeenAt: now,
         }),
       );
-      if (novaTick.awardedNova > 0) {
+      if (!isGuest && novaTick.awardedNova > 0) {
         const enrich = await getUserEnrichmentMaps();
         const sanitized = sanitizeUser(
           authUser,
@@ -1444,6 +1625,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.priceOverrides,
           enrich.emailsMap,
           enrich.novaMap,
+          enrich.guestMap,
         );
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
       }
@@ -1452,13 +1634,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         lastSeenAt: now,
         foreground: isForeground,
         onlineUserIds,
-        novaBalance: novaTick.record.balance,
-        novaCycleActiveMs: novaTick.record.cycleActiveMs,
-        novaClaimedTierIndex: novaTick.record.claimedTierIndex,
-        novaTotalActiveMs: novaTick.record.totalActiveMs,
-        novaDailyEarned: novaTick.record.dailyEarnedNova ?? 0,
-        awardedNova: novaTick.awardedNova,
-        awardedMilestones: novaTick.awardedMilestones,
+        novaBalance: isGuest ? 0 : novaTick.record.balance,
+        novaCycleActiveMs: isGuest ? 0 : novaTick.record.cycleActiveMs,
+        novaClaimedTierIndex: isGuest ? -1 : novaTick.record.claimedTierIndex,
+        novaTotalActiveMs: isGuest ? 0 : novaTick.record.totalActiveMs,
+        novaDailyEarned: isGuest ? 0 : novaTick.record.dailyEarnedNova ?? 0,
+        awardedNova: isGuest ? 0 : novaTick.awardedNova,
+        awardedMilestones: isGuest ? [] : novaTick.awardedMilestones,
       });
     }),
   );
@@ -1484,6 +1666,37 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         firstLoginCompleted,
       } = req.body ?? {};
 
+      const isGuest = await isGuestAccount(authUser.id);
+      if (isGuest) {
+        if (typeof username === 'string' && username !== authUser.username) {
+          res.status(403).json({
+            error: 'Tək istifadəlik hesabda istifadəçi adını dəyişmək olmaz.',
+          });
+          return;
+        }
+        if (typeof bio === 'string' && bio.trim().length > 0) {
+          res.status(403).json({
+            error: 'Tək istifadəlik hesabda biografi əlavə etmək olmaz.',
+          });
+          return;
+        }
+        if (avatarUrl !== undefined && avatarUrl !== null && avatarUrl !== authUser.avatar_url) {
+          res.status(403).json({
+            error: 'Tək istifadəlik hesabda profil şəkli seçmək olmaz.',
+          });
+          return;
+        }
+        if (
+          (typeof activeMsgTheme === 'string' && activeMsgTheme !== 'none') ||
+          (typeof activeAvatarBorder === 'string' && activeAvatarBorder !== 'none')
+        ) {
+          res.status(403).json({
+            error: 'Tək istifadəlik hesabda mağaza, tema və kənarlıqlar bağlıdır.',
+          });
+          return;
+        }
+      }
+
       const emailsMapBefore = await store.getUserEmailsMap();
       const existingEmail = (emailsMapBefore[authUser.id] || '').trim().toLowerCase();
       const hasNewPassword = typeof password === 'string' && password.length > 0;
@@ -1491,44 +1704,48 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         !hasWhitespace(v) && /^[^\s@]+@[^\s@]+\.com$/i.test(v);
 
       let targetEmail = existingEmail;
-      if (typeof email === 'string') {
-        if (hasWhitespace(email)) {
-          res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
-          return;
+      if (!isGuest) {
+        if (typeof email === 'string') {
+          if (hasWhitespace(email)) {
+            res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+            return;
+          }
+          const trimmedEmail = email.trim();
+          if (!trimmedEmail) {
+            res.status(400).json({
+              error: 'Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com)',
+            });
+            return;
+          }
+          if (!isValidComEmail(trimmedEmail)) {
+            res.status(400).json({
+              error: 'Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com)',
+            });
+            return;
+          }
+          targetEmail = trimmedEmail.toLowerCase();
         }
-        const trimmedEmail = email.trim();
-        if (!trimmedEmail) {
+
+        if (!targetEmail) {
           res.status(400).json({
             error: 'Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com)',
           });
           return;
         }
-        if (!isValidComEmail(trimmedEmail)) {
-          res.status(400).json({
-            error: 'Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com)',
-          });
+
+        const emailTakenByOther = Object.entries(emailsMapBefore).some(
+          ([uid, em]) =>
+            uid !== authUser.id && typeof em === 'string' && em.trim().toLowerCase() === targetEmail,
+        );
+        if (emailTakenByOther) {
+          res.status(409).json({ error: 'Bu Gmail ünvanı artıq başqa hesaba bağlıdır' });
           return;
         }
-        targetEmail = trimmedEmail.toLowerCase();
+      } else {
+        targetEmail = '';
       }
 
-      if (!targetEmail) {
-        res.status(400).json({
-          error: 'Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com)',
-        });
-        return;
-      }
-
-      const emailTakenByOther = Object.entries(emailsMapBefore).some(
-        ([uid, em]) =>
-          uid !== authUser.id && typeof em === 'string' && em.trim().toLowerCase() === targetEmail,
-      );
-      if (emailTakenByOther) {
-        res.status(409).json({ error: 'Bu Gmail ünvanı artıq başqa hesaba bağlıdır' });
-        return;
-      }
-
-      const needsEmailOtp = !existingEmail || targetEmail !== existingEmail;
+      const needsEmailOtp = !isGuest && (!existingEmail || targetEmail !== existingEmail);
       let verifiedEmailChallenge: OtpChallengeRecord | null = null;
       const vKey = await store.getVaultKey();
 
@@ -1596,7 +1813,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       let nextUsername = authUser.username;
-      if (typeof username === 'string' && username.length > 0 && username !== authUser.username) {
+      if (!isGuest && typeof username === 'string' && username.length > 0 && username !== authUser.username) {
         if (hasWhitespace(username)) {
           res.status(400).json({ error: 'İstifadəçi adında boşluq ola bilməz' });
           return;
@@ -1610,7 +1827,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       let nextPassHash = authUser.password_hash;
       let nextPassEnc = authUser.password_enc;
-      if (typeof password === 'string' && password.length > 0) {
+      if (!isGuest && typeof password === 'string' && password.length > 0) {
         if (hasWhitespace(password)) {
           res.status(400).json({ error: 'Şifrədə boşluq ola bilməz' });
           return;
@@ -1626,7 +1843,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       let nextPhone = authUser.phone;
       let nextCanChangePhone = authUser.can_change_phone;
       const canSetInitialPhone = !authUser.phone;
-      if (typeof phone === 'string' && phone !== authUser.phone) {
+      if (!isGuest && typeof phone === 'string' && phone !== authUser.phone) {
         if (authUser.role !== 'admin' && !authUser.can_change_phone && !canSetInitialPhone) {
           res
             .status(403)
@@ -1647,8 +1864,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         }
       }
 
-      const nextAvatar =
-        avatarUrl === null
+      const nextAvatar = isGuest
+        ? null
+        : avatarUrl === null
           ? null
           : isValidMediaUrl(avatarUrl)
             ? avatarUrl
@@ -1716,11 +1934,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.updateOtpChallenge({ ...verifiedEmailChallenge, used: true });
       }
 
-      if (typeof bio === 'string') {
+      if (!isGuest && typeof bio === 'string') {
         await store.setUserBio(authUser.id, bio);
       }
 
-      if (targetEmail && targetEmail !== existingEmail) {
+      if (!isGuest && targetEmail && targetEmail !== existingEmail) {
         await store.setUserEmail(authUser.id, targetEmail);
       }
 
@@ -1763,8 +1981,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         first_login_completed: nextOnboarding,
       });
 
-      const { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap } =
-        await getUserEnrichmentMaps();
+      const {
+        badgesMap,
+        plusMap,
+        lastSeenMap,
+        biosMap,
+        bordersMap,
+        priceOverrides,
+        emailsMap,
+        novaMap,
+        guestMap,
+      } = await getUserEnrichmentMaps();
       const sanitizedMe = sanitizeUser(
         updated,
         badgesMap,
@@ -1775,6 +2002,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         priceOverrides,
         emailsMap,
         novaMap,
+        guestMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe }));
@@ -1787,6 +2015,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       if (authUser.can_change_phone || authUser.role === 'admin') {
         res.json({ alreadyAllowed: true });
         return;
@@ -1911,7 +2140,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ users: [] });
         return;
       }
-      const [rawUsers, { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap }, friendIds] =
+      const [rawUsers, { badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, guestMap }, friendIds] =
         await Promise.all([
           store.getAllUsers(),
           getUserEnrichmentMaps(),
@@ -1926,7 +2155,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         )
         .slice(0, 25)
         .map((u) => ({
-          ...getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap),
+          ...getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, guestMap),
           isFriend: friendSet.has(u.id),
         }));
       res.json({ users: matched });
@@ -2091,6 +2320,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         priceOverrides,
         emailsMap,
         novaMap,
+        guestMap,
       ] = await Promise.all([
         store.getAllUsers(),
         store.getUserBadgesMap(),
@@ -2109,7 +2339,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getPriceOverrides(),
         store.getUserEmailsMap(),
         store.getUserNovaMap(),
+        store.getGuestAccountsMap(),
       ]);
+      const isMeGuest = Boolean(guestMap[authUser.id]);
       const readMap = allReadsMap[authUser.id] || {};
       let fallbackBaseline = readMap.__baseline__;
       if (typeof fallbackBaseline !== 'number') {
@@ -2117,7 +2349,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await store.markRoomRead(authUser.id, '__baseline__', fallbackBaseline);
       }
       const allUsers = rawUsers.map((u) =>
-        getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap),
+        getPublicUser(u, badgesMap, plusMap, lastSeenMap, biosMap, bordersMap, guestMap),
       );
       const groups = await store.getGroupsForUser(authUser.id);
       const groupByIdMap = new Map(groups.map((g) => [g.id, g]));
@@ -2193,8 +2425,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         };
       }
 
-      const notifications = await store.getNotifications(authUser.id, 40);
-      const pendingPhoneRequest = await store.hasPendingPhoneRequest(authUser.id);
+      const notifications = isMeGuest ? [] : await store.getNotifications(authUser.id, 40);
+      const pendingPhoneRequest = isMeGuest ? false : await store.hasPendingPhoneRequest(authUser.id);
       const pendingPlusReqsCount = plusReqs.filter((r) => r.status === 'pending').length;
       const pendingThemeReqsCount = themeReqs.filter((r) => r.status === 'pending').length;
       const pendingBorderReqsCount = borderReqs.filter((r) => r.status === 'pending').length;
@@ -2221,6 +2453,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           priceOverrides,
           emailsMap,
           novaMap,
+          guestMap,
         ),
         users: allUsers,
         friendIds,
@@ -2228,7 +2461,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         lastMessages,
         unreadByRoom,
         receiptsByRoom,
-        pricing: buildPricingSnapshot(priceOverrides, now),
+        pricing: isMeGuest ? {} : buildPricingSnapshot(priceOverrides, now),
         onlineUserIds: computeOnlineUserIds(now),
         lastSeenByUser: lastSeenMap,
         notifications: notifications.map((n) => ({
@@ -2604,6 +2837,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda bildirişlər bağlıdır.',
+        )
+      ) {
+        return;
+      }
       await store.markNotificationsRead(authUser.id);
       res.json({ ok: true });
     }),
@@ -2652,6 +2894,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           enrich.priceOverrides,
           enrich.emailsMap,
           enrich.novaMap,
+          enrich.guestMap,
         ),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
@@ -2770,7 +3013,17 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   app.get(
     '/api/push/vapid-public-key',
     requireAuth,
-    asyncRoute(async (_req, res) => {
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda bildirişlər bağlıdır.',
+        )
+      ) {
+        return;
+      }
       const keys = await store.getOrCreateVapidKeys();
       res.json({ publicKey: keys.publicKey });
     }),
@@ -2781,6 +3034,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda bildirişlər bağlıdır.',
+        )
+      ) {
+        return;
+      }
       const { endpoint, keys } = req.body ?? {};
       const p256dh = keys?.p256dh;
       const auth = keys?.auth;
@@ -2813,6 +3075,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     '/api/push/unsubscribe',
     requireAuth,
     asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda bildirişlər bağlıdır.',
+        )
+      ) {
+        return;
+      }
       const { endpoint } = req.body ?? {};
       if (typeof endpoint === 'string' && endpoint) {
         await store.deletePushSubscriptionByEndpoint(endpoint);
@@ -3206,6 +3478,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             enrich.priceOverrides,
             enrich.emailsMap,
             enrich.novaMap,
+            enrich.guestMap,
           ),
           passwordPlain: password,
         },
@@ -3268,6 +3541,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const target = await store.getUserById(targetId);
       if (!target) {
         res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+      if (await isGuestAccount(targetId)) {
+        res.status(400).json({ error: 'Tək istifadəlik guest hesabı redaktə edilə bilməz' });
         return;
       }
 
@@ -3375,6 +3652,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.priceOverrides,
         enrich.emailsMap,
         enrich.novaMap,
+        enrich.guestMap,
       );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitizedUpdated }));
@@ -3400,10 +3678,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(400).json({ error: 'Öz admin hesabınızı silə bilməzsiniz' });
         return;
       }
-      await store.deleteUser(targetId);
-      bgBroadcast(broadcastDirectoryUpdate());
-      bgBroadcast(realtime.sendToUser(targetId, { type: 'auth:kicked' }));
-      bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+      await purgeUserCompletely(targetId);
       res.json({ ok: true });
     }),
   );
@@ -3791,6 +4066,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const { displayName, handle, password, avatarUrl, bio } = req.body ?? {};
       if (typeof displayName !== 'string' || typeof handle !== 'string' || typeof password !== 'string') {
         res.status(400).json({ error: 'Ad, takma ad və şifrə daxil edin' });
@@ -3857,6 +4141,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const { handle, password } = req.body ?? {};
       if (typeof handle !== 'string' || typeof password !== 'string') {
         res.status(400).json({ error: 'Takma ad və şifrə daxil edin' });
@@ -3897,6 +4190,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       await store.unlinkRoScrollChatUser(authUser.id);
       const snap = await buildRoScrollSnapshot(authUser.id);
       res.json({
@@ -3914,6 +4216,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda WScroll profilini dəyişmək olmaz.',
+        )
+      ) {
+        return;
+      }
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
         res.status(404).json({ error: 'WScroll hesabınız tapılmadı' });
@@ -3988,6 +4299,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
         res.status(403).json({ error: 'Paylaşım etmək üçün əvvəlcə WScroll hesabı yaradın' });
@@ -4046,6 +4366,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const post = await store.getRoScrollPostById(req.params.id);
       if (!post) {
         res.status(404).json({ error: 'Paylaşım tapılmadı' });
@@ -4080,6 +4409,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
         res.status(403).json({ error: 'Bəyənmək üçün əvvəlcə WScroll hesabınıza daxil olun' });
@@ -4180,6 +4518,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
         res.status(403).json({ error: 'Yorum yazmaq üçün əvvəlcə WScroll hesabınıza daxil olun' });
@@ -4236,6 +4583,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const c = await store.getRoScrollCommentById(req.params.id);
       if (!c) {
         res.status(404).json({ error: 'Yorum tapılmadı' });
@@ -4261,6 +4617,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (
+        await rejectIfGuest(
+          authUser.id,
+          res,
+          'Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür.',
+        )
+      ) {
+        return;
+      }
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
         res.status(403).json({ error: 'Takib etmək üçün əvvəlcə WScroll hesabınıza daxil olun' });
@@ -4419,6 +4784,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const [plusMap, plusRequests, priceOverrides] = await Promise.all([
         store.getUserPlusMap(),
         store.getPlusRequests(),
@@ -4459,6 +4825,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const themeId = typeof req.body?.themeId === 'string' ? req.body.themeId : '';
       if (!COLOR_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
         res.status(400).json({ error: 'Keçərli mesaj rəngi seçilməyib' });
@@ -4512,6 +4879,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const plan: PlusPlan = req.body?.plan === 'ultraplus' ? 'ultraplus' : 'plus';
       const [plusMap, priceOverrides] = await Promise.all([
         store.getUserPlusMap(),
@@ -4586,6 +4954,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
       if (!/^cs_(test|live)_[A-Za-z0-9_]+$/.test(sessionId)) {
         res.status(400).json({ error: 'Ödəniş sessiya kodu düzgün deyil' });
@@ -4676,6 +5045,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const existing = (await store.getPlusRequests()).find(
         (r) => r.userId === authUser.id && r.status === 'pending',
       );
@@ -4863,6 +5233,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(404).json({ error: 'İstifadəçi tapılmadı' });
         return;
       }
+      if (await isGuestAccount(targetId)) {
+        res.status(400).json({ error: 'Guest hesabına Plus/UltraPlus verilə bilməz' });
+        return;
+      }
       const active = Boolean(req.body?.active);
       const tier: PlusPlan = req.body?.tier === 'ultraplus' ? 'ultraplus' : 'plus';
       const months = Math.max(1, Math.min(12, Math.floor(Number(req.body?.months || 1))));
@@ -4921,6 +5295,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const list = await store.getThemeRequests();
       const pendingRequests = list.filter(
         (r) => r.userId === authUser.id && r.status === 'pending',
@@ -4934,6 +5309,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const themeIdRaw = typeof req.body?.themeId === 'string' ? req.body.themeId : '';
       if (!GAMING_MSG_THEME_IDS.includes(themeIdRaw as GamingMsgTheme)) {
         res.status(400).json({ error: 'Keçərli mesaj teması seçilməyib' });
@@ -5139,7 +5515,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   app.get(
     '/api/pricing',
     requireAuth,
-    asyncRoute(async (_req, res) => {
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await isGuestAccount(authUser.id)) {
+        res.json({ pricing: {} });
+        return;
+      }
       const overrides = await store.getPriceOverrides();
       res.json({ pricing: buildPricingSnapshot(overrides, Date.now()) });
     }),
@@ -5289,6 +5670,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const list = await store.getBorderRequests();
       const pendingRequests = list.filter(
         (r) => r.userId === authUser.id && r.status === 'pending',
@@ -5302,6 +5684,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const borderIdRaw = typeof req.body?.borderId === 'string' ? req.body.borderId : '';
       if (!LOCKED_BORDER_IDS.includes(borderIdRaw as LockedBorderId)) {
         res.status(400).json({ error: 'Keçərli profil kənarlığı seçilməyib' });
@@ -5506,6 +5889,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.status(404).json({ error: 'İstifadəçi tapılmadı' });
         return;
       }
+      if (await isGuestAccount(targetId)) {
+        res.status(400).json({ error: 'Guest hesabına profil kənarlığı verilə bilməz' });
+        return;
+      }
 
       const { unlockedBorders, activeAvatarBorder } = req.body ?? {};
       const bordersMap = await store.getUserBordersMap();
@@ -5556,6 +5943,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const kind = req.body?.kind;
       const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId : '';
       const now = Date.now();
@@ -5746,6 +6134,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const list = await store.getNovaRequests();
       const pendingRequests = list.filter(
         (r) => r.userId === authUser.id && r.status === 'pending',
@@ -5759,6 +6148,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     requireAuth,
     asyncRoute(async (req, res) => {
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
       const packIdRaw = typeof req.body?.packId === 'string' ? req.body.packId : '';
       if (!NOVA_PACK_IDS.includes(packIdRaw as NovaPackId)) {
         res.status(400).json({ error: 'Keçərli NOVA paketi seçilməyib' });
@@ -5940,6 +6330,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const target = await store.getUserById(targetId);
       if (!target) {
         res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+      if (await isGuestAccount(targetId)) {
+        res.status(400).json({ error: 'Guest hesabına NOVA verilə bilməz' });
         return;
       }
       const rawDelta = req.body?.delta;
