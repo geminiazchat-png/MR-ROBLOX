@@ -24,8 +24,11 @@ import {
   NOVA_TIME_MILESTONES,
   NovaPurchaseRequestRecord,
   OTP_DAILY_LIMIT,
+  OTP_DEVICE_COOLDOWN_MS,
+  OTP_DEVICE_MAX_CODES,
   OtpChallengeRecord,
   OtpDailyQuotaRecord,
+  OtpDeviceRecord,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
@@ -2287,32 +2290,190 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       };
     },
 
-    async reserveOtpDailySlot(now = Date.now()) {
+    async getOtpDeviceCooldown(deviceKeys, now = Date.now()) {
+      const cleanKeys = Array.from(new Set(deviceKeys.filter(Boolean)));
+      if (cleanKeys.length === 0) {
+        return { nextAllowedAt: 0, cooldownRemainingMs: 0 };
+      }
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'otp_devices_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      let map: Record<string, OtpDeviceRecord> = {};
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(String(data.value));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            map = parsed as Record<string, OtpDeviceRecord>;
+          }
+        } catch {
+          map = {};
+        }
+      }
+      let nextAllowedAt = 0;
+      for (const k of cleanKeys) {
+        const rec = map[k];
+        if (rec && Number(rec.nextAllowedAt || 0) > nextAllowedAt) {
+          nextAllowedAt = Number(rec.nextAllowedAt || 0);
+        }
+      }
+      const cooldownRemainingMs = Math.max(0, nextAllowedAt - now);
+      return {
+        nextAllowedAt: cooldownRemainingMs > 0 ? nextAllowedAt : 0,
+        cooldownRemainingMs,
+      };
+    },
+
+    async reserveOtpSlotForDevice(deviceKeys, now = Date.now()) {
       const todayKey = getBakuDateKey(now);
-      const current = await this.getOtpDailyQuota(now);
+      const cleanKeys = Array.from(new Set(deviceKeys.filter(Boolean)));
+      const [current, devRes] = await Promise.all([
+        this.getOtpDailyQuota(now),
+        supabase.from('app_settings').select('value').eq('key', 'otp_devices_v1').maybeSingle(),
+      ]);
+      assertOk(devRes);
+      let devMap: Record<string, OtpDeviceRecord> = {};
+      if (devRes.data?.value) {
+        try {
+          const parsed = JSON.parse(String(devRes.data.value));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            devMap = parsed as Record<string, OtpDeviceRecord>;
+          }
+        } catch {
+          devMap = {};
+        }
+      }
+
+      let maxDeviceCount = 0;
+      let maxNextAllowedAt = 0;
+      for (const k of cleanKeys) {
+        const rec = devMap[k];
+        if (rec) {
+          if (Number(rec.count || 0) > maxDeviceCount) {
+            maxDeviceCount = Math.floor(Number(rec.count || 0));
+          }
+          if (Number(rec.nextAllowedAt || 0) > maxNextAllowedAt) {
+            maxNextAllowedAt = Number(rec.nextAllowedAt || 0);
+          }
+        }
+      }
+
+      if (maxNextAllowedAt > now) {
+        return {
+          allowed: false,
+          reason: 'device_cooldown' as const,
+          dateKey: todayKey,
+          count: current.count,
+          limit: OTP_DAILY_LIMIT,
+          remaining: current.remaining,
+          nextAllowedAt: maxNextAllowedAt,
+          cooldownRemainingMs: Math.max(0, maxNextAllowedAt - now),
+        };
+      }
+
+      if (maxDeviceCount >= OTP_DEVICE_MAX_CODES) {
+        return {
+          allowed: false,
+          reason: 'device_limit' as const,
+          dateKey: todayKey,
+          count: current.count,
+          limit: OTP_DAILY_LIMIT,
+          remaining: current.remaining,
+          nextAllowedAt: 0,
+          cooldownRemainingMs: 0,
+        };
+      }
+
       if (current.count >= OTP_DAILY_LIMIT) {
         return {
           allowed: false,
+          reason: 'daily_limit' as const,
           dateKey: todayKey,
           count: current.count,
           limit: OTP_DAILY_LIMIT,
           remaining: 0,
+          nextAllowedAt: 0,
+          cooldownRemainingMs: 0,
         };
       }
+
       const nextCount = current.count + 1;
       const nextRec: OtpDailyQuotaRecord = {
         dateKey: todayKey,
         count: nextCount,
         updatedAt: now,
       };
-      await setAppSettingRaw('otp_daily_quota_v1', JSON.stringify(nextRec));
+      const nextDeviceCount = maxDeviceCount + 1;
+      const nextAllowedAt = now + OTP_DEVICE_COOLDOWN_MS;
+      for (const k of cleanKeys) {
+        devMap[k] = {
+          count: nextDeviceCount,
+          lastSentAt: now,
+          nextAllowedAt,
+          updatedAt: now,
+        };
+      }
+
+      await Promise.all([
+        setAppSettingRaw('otp_daily_quota_v1', JSON.stringify(nextRec)),
+        setAppSettingRaw('otp_devices_v1', JSON.stringify(devMap)),
+      ]);
+
       return {
         allowed: true,
+        reason: 'ok' as const,
         dateKey: todayKey,
         count: nextCount,
         limit: OTP_DAILY_LIMIT,
         remaining: Math.max(0, OTP_DAILY_LIMIT - nextCount),
+        nextAllowedAt,
+        cooldownRemainingMs: OTP_DEVICE_COOLDOWN_MS,
       };
+    },
+
+    async isOtpCodeIssued(codeDigest) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'otp_issued_hashes_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      if (!data?.value) return false;
+      try {
+        const arr = JSON.parse(String(data.value));
+        return Array.isArray(arr) && arr.includes(codeDigest);
+      } catch {
+        return false;
+      }
+    },
+
+    async recordOtpCodeIssued(codeDigest) {
+      const { data, error } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'otp_issued_hashes_v1')
+        .maybeSingle();
+      assertOk({ data, error });
+      let arr: string[] = [];
+      if (data?.value) {
+        try {
+          const parsed = JSON.parse(String(data.value));
+          if (Array.isArray(parsed)) {
+            arr = parsed.filter((x): x is string => typeof x === 'string');
+          }
+        } catch {
+          arr = [];
+        }
+      }
+      if (!arr.includes(codeDigest)) {
+        arr.push(codeDigest);
+        if (arr.length > 20000) {
+          arr = arr.slice(arr.length - 20000);
+        }
+        await setAppSettingRaw('otp_issued_hashes_v1', JSON.stringify(arr));
+      }
     },
 
     async getOtpChallenge(id) {

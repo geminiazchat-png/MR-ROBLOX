@@ -269,6 +269,8 @@ export interface RegistrationRequestRecord {
 
 export const OTP_EXPIRY_MS = 15 * 60_000;
 export const OTP_DAILY_LIMIT = 200;
+export const OTP_DEVICE_COOLDOWN_MS = 7 * 60_000;
+export const OTP_DEVICE_MAX_CODES = 2;
 
 export interface OtpDailyQuotaRecord {
   dateKey: string;
@@ -281,6 +283,29 @@ export interface OtpDailyQuotaStatus {
   count: number;
   limit: number;
   remaining: number;
+}
+
+export interface OtpDeviceRecord {
+  count: number;
+  lastSentAt: number;
+  nextAllowedAt: number;
+  updatedAt: number;
+}
+
+export interface OtpDeviceCooldownStatus {
+  nextAllowedAt: number;
+  cooldownRemainingMs: number;
+}
+
+export interface OtpReserveResult {
+  allowed: boolean;
+  reason: 'ok' | 'daily_limit' | 'device_cooldown' | 'device_limit';
+  dateKey: string;
+  count: number;
+  limit: number;
+  remaining: number;
+  nextAllowedAt: number;
+  cooldownRemainingMs: number;
 }
 
 export interface OtpChallengeRecord {
@@ -634,7 +659,10 @@ export interface ChatStore {
   ): Promise<Record<string, PriceOverrideRecord>>;
 
   getOtpDailyQuota(now?: number): Promise<OtpDailyQuotaStatus>;
-  reserveOtpDailySlot(now?: number): Promise<{ allowed: boolean } & OtpDailyQuotaStatus>;
+  getOtpDeviceCooldown(deviceKeys: string[], now?: number): Promise<OtpDeviceCooldownStatus>;
+  reserveOtpSlotForDevice(deviceKeys: string[], now?: number): Promise<OtpReserveResult>;
+  isOtpCodeIssued(codeDigest: string): Promise<boolean>;
+  recordOtpCodeIssued(codeDigest: string): Promise<void>;
   getOtpChallenge(id: string): Promise<OtpChallengeRecord | null>;
   saveOtpChallenge(record: OtpChallengeRecord): Promise<void>;
   updateOtpChallenge(record: OtpChallengeRecord): Promise<void>;

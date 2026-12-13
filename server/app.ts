@@ -67,6 +67,7 @@ import {
 import { sendPushToUsers } from './push.ts';
 
 export const COOKIE_NAME = 'rc_session';
+export const OTP_DEVICE_COOKIE_NAME = 'rc_otp_dev';
 
 export const MIME_EXT_MAP: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -593,17 +594,77 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
   }
 
+  function setOtpDeviceCookie(req: express.Request, res: express.Response, deviceCookieId: string) {
+    const https = isHttpsRequest(req);
+    const parts = [
+      `${OTP_DEVICE_COOKIE_NAME}=${encodeURIComponent(deviceCookieId)}`,
+      'Path=/',
+      'HttpOnly',
+      https ? 'Secure' : '',
+      https ? 'SameSite=None' : 'SameSite=Lax',
+      https ? 'Partitioned' : '',
+      `Max-Age=${365 * 24 * 60 * 60}`,
+    ].filter(Boolean);
+    res.append('Set-Cookie', parts.join('; '));
+  }
+
+  function resolveOtpDeviceKeys(
+    req: express.Request,
+    res: express.Response,
+    vKey: Buffer,
+  ): string[] {
+    const cookies = parseCookies(req.headers.cookie);
+    let cookieId = cookies[OTP_DEVICE_COOKIE_NAME];
+    if (!cookieId || !/^[a-zA-Z0-9_-]{12,64}$/.test(cookieId)) {
+      cookieId = crypto.randomUUID();
+      setOtpDeviceCookie(req, res, cookieId);
+    }
+
+    const keys = [
+      'ck_' + crypto.createHmac('sha256', vKey).update(`cookie:${cookieId}`).digest('hex'),
+    ];
+
+    const headerDev = req.headers['x-device-id'];
+    const rawClientDev =
+      typeof headerDev === 'string'
+        ? headerDev
+        : typeof req.body?.deviceId === 'string'
+          ? req.body.deviceId
+          : typeof req.query?.deviceId === 'string'
+            ? req.query.deviceId
+            : '';
+    const cleanClientDev = rawClientDev.trim();
+    if (/^[a-zA-Z0-9_-]{8,64}$/.test(cleanClientDev)) {
+      keys.push(
+        'cl_' + crypto.createHmac('sha256', vKey).update(`client:${cleanClientDev}`).digest('hex'),
+      );
+    }
+    return keys;
+  }
+
+  function computeIssuedOtpDigest(code: string, vKey: Buffer): string {
+    return crypto.createHmac('sha256', vKey).update(`issued:${code}`).digest('hex');
+  }
+
   // --- AUTH ROUTES ---
   app.get(
     '/api/auth/otp/quota',
-    asyncRoute(async (_req, res) => {
-      const quota = await store.getOtpDailyQuota(Date.now());
+    asyncRoute(async (req, res) => {
+      const now = Date.now();
+      const vKey = await store.getVaultKey();
+      const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
+      const [quota, cooldown] = await Promise.all([
+        store.getOtpDailyQuota(now),
+        store.getOtpDeviceCooldown(deviceKeys, now),
+      ]);
       res.json({
         dateKey: quota.dateKey,
         count: quota.count,
         limit: quota.limit,
         remaining: quota.remaining,
         limitReached: quota.remaining <= 0,
+        nextAllowedAt: cooldown.nextAllowedAt,
+        cooldownRemainingMs: cooldown.cooldownRemainingMs,
       });
     }),
   );
@@ -666,8 +727,25 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       const now = Date.now();
-      const slot = await store.reserveOtpDailySlot(now);
+      const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
+      const slot = await store.reserveOtpSlotForDevice(deviceKeys, now);
       if (!slot.allowed) {
+        if (slot.reason === 'device_cooldown') {
+          res.status(429).json({
+            cooldownActive: true,
+            nextAllowedAt: slot.nextAllowedAt,
+            cooldownRemainingMs: slot.cooldownRemainingMs,
+            error: 'Növbəti OTP kodu göndərmək üçün gözləmə müddəti hələ bitməyib',
+          });
+          return;
+        }
+        if (slot.reason === 'device_limit') {
+          res.status(429).json({
+            requestUnavailable: true,
+            error: 'Hazırda kod göndərmək mümkün deyil. Zəhmət olmasa daha sonra cəhd edin.',
+          });
+          return;
+        }
         res.status(429).json({
           limitReached: true,
           dateKey: slot.dateKey,
@@ -679,8 +757,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      let passcode = '';
+      let issuedDigest = '';
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const candidate = String(crypto.randomInt(10_000_000, 100_000_000));
+        const digest = computeIssuedOtpDigest(candidate, vKey);
+        if (!(await store.isOtpCodeIssued(digest))) {
+          passcode = candidate;
+          issuedDigest = digest;
+          break;
+        }
+      }
+      if (!passcode) {
+        passcode = String(crypto.randomInt(10_000_000, 100_000_000));
+        issuedDigest = computeIssuedOtpDigest(passcode, vKey);
+      }
+      await store.recordOtpCodeIssued(issuedDigest);
+
       const challengeId = `otp-${crypto.randomUUID()}`;
-      const passcode = String(crypto.randomInt(100_000, 1_000_000));
       const expiresAt = now + OTP_EXPIRY_MS;
       const challenge: OtpChallengeRecord = {
         id: challengeId,
@@ -716,6 +810,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         count: slot.count,
         limit: OTP_DAILY_LIMIT,
         remaining: slot.remaining,
+        nextAllowedAt: slot.nextAllowedAt,
+        cooldownRemainingMs: slot.cooldownRemainingMs,
       });
     }),
   );
@@ -757,8 +853,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       const cleanOtp = typeof otpCode === 'string' ? otpCode.trim() : '';
-      if (!/^\d{6}$/.test(cleanOtp)) {
-        res.status(400).json({ error: '6 rəqəmli OTP təsdiq kodunu tam daxil edin' });
+      if (!/^\d{8}$/.test(cleanOtp)) {
+        res.status(400).json({ error: '8 rəqəmli OTP təsdiq kodunu tam daxil edin' });
         return;
       }
 
@@ -806,7 +902,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           attempts: challenge.attempts + 1,
         });
         res.status(400).json({
-          error: 'Daxil etdiyiniz 6 rəqəmli OTP kodu yanlışdır. Zəhmət olmasa yenidən yoxlayın.',
+          error: 'Daxil etdiyiniz 8 rəqəmli OTP kodu yanlışdır. Zəhmət olmasa yenidən yoxlayın.',
         });
         return;
       }

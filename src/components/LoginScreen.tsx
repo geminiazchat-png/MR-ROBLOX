@@ -35,6 +35,7 @@ interface LoginScreenProps {
 
 const REG_REQ_STORAGE_KEY = 'hichat_reg_req_v1';
 const OTP_DRAFT_STORAGE_KEY = 'hichat_otp_reg_draft_v1';
+const OTP_DEVICE_ID_KEY = 'hichat_otp_dev_id_v1';
 export const TEMP_PASSWORD_STORAGE_KEY = 'hichat_temp_password_v1';
 
 interface SavedRegistrationRequest {
@@ -57,6 +58,8 @@ interface OtpQuotaResponse {
   limit: number;
   remaining: number;
   limitReached: boolean;
+  nextAllowedAt?: number;
+  cooldownRemainingMs?: number;
 }
 
 interface RegistrationStatusResponse {
@@ -120,6 +123,23 @@ function saveOtpDraft(draft: SavedOtpDraft | null) {
   }
 }
 
+function getOrCreateOtpDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(OTP_DEVICE_ID_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const created =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(OTP_DEVICE_ID_KEY, created);
+    return created;
+  } catch {
+    return 'dev_fallback_client';
+  }
+}
+
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const t = useT();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
@@ -143,6 +163,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
   const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
   const [otpRemainingMs, setOtpRemainingMs] = useState<number>(0);
+  const [otpCooldownUntil, setOtpCooldownUntil] = useState<number>(0);
+  const [otpCooldownRemainingMs, setOtpCooldownRemainingMs] = useState<number>(0);
   const [otpCode, setOtpCode] = useState('');
   const [otpSending, setOtpSending] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
@@ -167,8 +189,23 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   const syncQuotaAndDraft = useCallback(async (openTabIfPending = false) => {
     try {
-      const q = await apiFetch<OtpQuotaResponse>('/api/auth/otp/quota');
+      const devId = getOrCreateOtpDeviceId();
+      const q = await apiFetch<OtpQuotaResponse>(
+        `/api/auth/otp/quota?deviceId=${encodeURIComponent(devId)}`,
+      );
       setQuota(q);
+
+      const cooldownMs = Math.max(
+        0,
+        q.cooldownRemainingMs ?? (q.nextAllowedAt ? q.nextAllowedAt - Date.now() : 0),
+      );
+      if (cooldownMs > 0) {
+        setOtpCooldownUntil(q.nextAllowedAt || Date.now() + cooldownMs);
+        setOtpCooldownRemainingMs(cooldownMs);
+      } else {
+        setOtpCooldownUntil(0);
+        setOtpCooldownRemainingMs(0);
+      }
 
       const draft = readOtpDraft();
       if (!draft) return;
@@ -222,6 +259,24 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     const timer = window.setInterval(tick, 500);
     return () => window.clearInterval(timer);
   }, [otpChallengeId, otpExpiresAt]);
+
+  // Live 7:00 per-device cooldown countdown timer
+  useEffect(() => {
+    if (!otpCooldownUntil || otpCooldownUntil <= Date.now()) {
+      setOtpCooldownRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, otpCooldownUntil - Date.now());
+      setOtpCooldownRemainingMs(left);
+      if (left <= 0) {
+        setOtpCooldownUntil(0);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [otpCooldownUntil]);
 
   useEffect(() => {
     if (!savedReq) {
@@ -404,6 +459,14 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       return;
     }
 
+    // Respect active 7-minute device cooldown without calling EmailJS
+    if (otpCooldownRemainingMs > 0) {
+      setRegError(
+        `Növbəti OTP kodu üçün ${formatCountdownMmSs(otpCooldownRemainingMs)} gözləyin.`,
+      );
+      return;
+    }
+
     // Do not call EmailJS if today's 200 limit is already reached
     if (quota?.limitReached) {
       saveOtpDraft({
@@ -418,6 +481,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
     setOtpSending(true);
     try {
+      const devId = getOrCreateOtpDeviceId();
       const res = await fetch('/api/auth/otp/request', {
         method: 'POST',
         credentials: 'include',
@@ -428,11 +492,16 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         body: JSON.stringify({
           username: cleanUsername,
           email: cleanEmail,
+          deviceId: devId,
         }),
       });
       const payload = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         limitReached?: boolean;
+        cooldownActive?: boolean;
+        requestUnavailable?: boolean;
+        nextAllowedAt?: number;
+        cooldownRemainingMs?: number;
         dateKey?: string;
         count?: number;
         limit?: number;
@@ -444,7 +513,23 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         error?: string;
       };
 
-      if (!res.ok || payload.limitReached) {
+      if (!res.ok || payload.limitReached || payload.cooldownActive || payload.requestUnavailable) {
+        if (payload.cooldownActive) {
+          const until =
+            payload.nextAllowedAt || Date.now() + Math.max(0, payload.cooldownRemainingMs || 0);
+          setOtpCooldownUntil(until);
+          setOtpCooldownRemainingMs(Math.max(0, until - Date.now()));
+          setRegError(
+            payload.error || 'Növbəti OTP kodu göndərmək üçün gözləmə müddəti hələ bitməyib',
+          );
+          return;
+        }
+        if (payload.requestUnavailable) {
+          setRegError(
+            payload.error || 'Hazırda kod göndərmək mümkün deyil. Zəhmət olmasa daha sonra cəhd edin.',
+          );
+          return;
+        }
         if (payload.limitReached) {
           const blockedDate = payload.dateKey || quota?.dateKey || new Date().toISOString().slice(0, 10);
           setQuota({
@@ -484,13 +569,19 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         remaining: payload.remaining ?? 0,
         limitReached: (payload.remaining ?? 0) <= 0,
       });
+      if (payload.nextAllowedAt && payload.nextAllowedAt > Date.now()) {
+        setOtpCooldownUntil(payload.nextAllowedAt);
+        setOtpCooldownRemainingMs(
+          payload.cooldownRemainingMs ?? Math.max(0, payload.nextAllowedAt - Date.now()),
+        );
+      }
       setOtpChallengeId(payload.challengeId);
       setOtpExpiresAt(payload.expiresAt);
       setOtpRemainingMs(Math.max(0, payload.expiresAt - Date.now()));
       setOtpCode('');
       setNextDayResumeMsg('');
       setRegInfo(
-        `${cleanEmail} ünvanına 6 rəqəmli təsdiq kodu göndərildi (bitmə saatı: ${formatOtpExpiryClock(payload.expiresAt)}).`,
+        `${cleanEmail} ünvanına 8 rəqəmli təsdiq kodu göndərildi (bitmə saatı: ${formatOtpExpiryClock(payload.expiresAt)}).`,
       );
       saveOtpDraft({
         username: cleanUsername,
@@ -526,8 +617,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     }
 
     const cleanOtp = otpCode.trim();
-    if (!/^\d{6}$/.test(cleanOtp)) {
-      setRegError('6 rəqəmli OTP təsdiq kodunu tam daxil edin.');
+    if (!/^\d{8}$/.test(cleanOtp)) {
+      setRegError('8 rəqəmli OTP təsdiq kodunu tam daxil edin.');
       return;
     }
 
@@ -1027,11 +1118,22 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                     whileHover={{ scale: 1.01 }}
                     whileTap={{ scale: 0.985 }}
                     type="submit"
-                    disabled={otpSending || Boolean(quota?.limitReached)}
+                    disabled={otpSending || Boolean(quota?.limitReached) || otpCooldownRemainingMs > 0}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-55"
                   >
-                    <Mail className="h-4 w-4" />
-                    <span>{otpSending ? t.registeringBtn : 'OTP Göndər'}</span>
+                    {otpCooldownRemainingMs > 0 ? (
+                      <>
+                        <Clock className="h-4 w-4" />
+                        <span className="font-mono-num">
+                          Növbəti kod üçün: {formatCountdownMmSs(otpCooldownRemainingMs)}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Mail className="h-4 w-4" />
+                        <span>{otpSending ? t.registeringBtn : 'OTP Göndər'}</span>
+                      </>
+                    )}
                   </motion.button>
                 </form>
               ) : (
@@ -1072,11 +1174,21 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                         '15 dəqiqəlik müddət bitdiyi üçün bu kod etibarsızdır. Zəhmət olmasa aşağıdakı düymə ilə yenidən OTP kodu göndərin.'
                       ) : (
                         <>
-                          <strong>{regEmail}</strong> ünvanına göndərilən 6 rəqəmli təsdiq kodunu
+                          <strong>{regEmail}</strong> ünvanına göndərilən 8 rəqəmli təsdiq kodunu
                           daxil edin (Hesab: <strong>{regUsername}</strong>).
                         </>
                       )}
                     </p>
+
+                    {otpCooldownRemainingMs > 0 && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-amber-300/80 bg-amber-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 dark:border-amber-700/50 dark:bg-amber-950/40 dark:text-amber-200">
+                        <span>Növbəti kod üçün gözləmə:</span>
+                        <span className="inline-flex items-center gap-1 font-mono-num font-bold">
+                          <Clock className="h-3 w-3" />
+                          {formatCountdownMmSs(otpCooldownRemainingMs)}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {regInfo && !isOtpExpired && (
@@ -1090,7 +1202,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                       htmlFor="reg-otp-code"
                       className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
-                      6 rəqəmli OTP kodu
+                      8 rəqəmli OTP kodu
                     </label>
                     <div className="relative">
                       <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1099,16 +1211,16 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                         type="text"
                         inputMode="numeric"
                         pattern="[0-9]*"
-                        maxLength={6}
+                        maxLength={8}
                         autoComplete="one-time-code"
                         disabled={isOtpExpired}
                         value={otpCode}
                         onKeyDown={(e) => {
                           if (e.key === ' ') e.preventDefault();
                         }}
-                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="000000"
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-center font-mono-num text-lg font-extrabold tracking-[0.45em] text-slate-900 outline-none focus:border-blue-600 focus:bg-white disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:focus:border-blue-500"
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                        placeholder="00000000"
+                        className="w-full rounded-xl border border-slate-300 bg-white py-3 pl-10 pr-4 text-center font-mono-num text-lg font-extrabold tracking-[0.26em] sm:tracking-[0.34em] text-slate-900 caret-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:caret-white dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:bg-slate-900 dark:focus:ring-blue-500/25"
                       />
                     </div>
                   </div>
@@ -1128,7 +1240,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                       whileHover={{ scale: 1.01 }}
                       whileTap={{ scale: 0.985 }}
                       type="submit"
-                      disabled={otpVerifying || otpCode.length !== 6}
+                      disabled={otpVerifying || otpCode.length !== 8}
                       className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-60"
                     >
                       <CheckCircle2 className="h-4 w-4" />
@@ -1141,12 +1253,18 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                       whileHover={{ scale: 1.01 }}
                       whileTap={{ scale: 0.985 }}
                       type="button"
-                      disabled={otpSending || Boolean(quota?.limitReached)}
+                      disabled={otpSending || Boolean(quota?.limitReached) || otpCooldownRemainingMs > 0}
                       onClick={() => handleSendOtp()}
                       className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-55"
                     >
                       <RefreshCw className={`h-4 w-4 ${otpSending ? 'animate-spin' : ''}`} />
-                      <span>{otpSending ? 'Göndərilir...' : 'Yenidən OTP Göndər'}</span>
+                      <span>
+                        {otpSending
+                          ? 'Göndərilir...'
+                          : otpCooldownRemainingMs > 0
+                            ? `Gözləyin (${formatCountdownMmSs(otpCooldownRemainingMs)})`
+                            : 'Yenidən OTP Göndər'}
+                      </span>
                     </motion.button>
                   )}
 
@@ -1161,11 +1279,15 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                     {!isOtpExpired && (
                       <button
                         type="button"
-                        disabled={otpSending || Boolean(quota?.limitReached)}
+                        disabled={otpSending || Boolean(quota?.limitReached) || otpCooldownRemainingMs > 0}
                         onClick={() => handleSendOtp()}
-                        className="font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                        className="font-mono-num font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
                       >
-                        {otpSending ? 'Göndərilir...' : 'Yenidən kod göndər'}
+                        {otpSending
+                          ? 'Göndərilir...'
+                          : otpCooldownRemainingMs > 0
+                            ? `Yenidən göndər (${formatCountdownMmSs(otpCooldownRemainingMs)})`
+                            : 'Yenidən kod göndər'}
                       </button>
                     )}
                   </div>

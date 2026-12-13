@@ -21,8 +21,11 @@ import {
   NOVA_TIME_MILESTONES,
   NovaPurchaseRequestRecord,
   OTP_DAILY_LIMIT,
+  OTP_DEVICE_COOLDOWN_MS,
+  OTP_DEVICE_MAX_CODES,
   OtpChallengeRecord,
   OtpDailyQuotaRecord,
+  OtpDeviceRecord,
   PendingCallRecord,
   PhoneRequestJoined,
   PlusRequestRecord,
@@ -1689,28 +1692,118 @@ export function createSqliteStore(): ChatStore {
       };
     },
 
-    async reserveOtpDailySlot(now = Date.now()) {
+    async getOtpDeviceCooldown(deviceKeys, now = Date.now()) {
+      const cleanKeys = Array.from(new Set(deviceKeys.filter(Boolean)));
+      if (cleanKeys.length === 0) {
+        return { nextAllowedAt: 0, cooldownRemainingMs: 0 };
+      }
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('otp_devices_v1') as { value: string } | undefined;
+      let map: Record<string, OtpDeviceRecord> = {};
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            map = parsed as Record<string, OtpDeviceRecord>;
+          }
+        } catch {
+          map = {};
+        }
+      }
+      let nextAllowedAt = 0;
+      for (const k of cleanKeys) {
+        const rec = map[k];
+        if (rec && Number(rec.nextAllowedAt || 0) > nextAllowedAt) {
+          nextAllowedAt = Number(rec.nextAllowedAt || 0);
+        }
+      }
+      const cooldownRemainingMs = Math.max(0, nextAllowedAt - now);
+      return {
+        nextAllowedAt: cooldownRemainingMs > 0 ? nextAllowedAt : 0,
+        cooldownRemainingMs,
+      };
+    },
+
+    async reserveOtpSlotForDevice(deviceKeys, now = Date.now()) {
       const todayKey = getBakuDateKey(now);
+      const cleanKeys = Array.from(new Set(deviceKeys.filter(Boolean)));
       const runTx = db.transaction(() => {
-        const row = db
+        const quotaRow = db
           .prepare('SELECT value FROM app_settings WHERE key = ?')
           .get('otp_daily_quota_v1') as { value: string } | undefined;
-        let currentCount = 0;
-        if (row?.value) {
+        let currentDailyCount = 0;
+        if (quotaRow?.value) {
           try {
-            const parsed = JSON.parse(row.value) as Partial<OtpDailyQuotaRecord>;
+            const parsed = JSON.parse(quotaRow.value) as Partial<OtpDailyQuotaRecord>;
             if (parsed?.dateKey === todayKey) {
-              currentCount = Math.max(0, Math.floor(Number(parsed.count || 0)));
+              currentDailyCount = Math.max(0, Math.floor(Number(parsed.count || 0)));
             }
           } catch {
-            currentCount = 0;
+            currentDailyCount = 0;
           }
         }
-        if (currentCount >= OTP_DAILY_LIMIT) {
-          if (!row?.value) {
+
+        const devRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('otp_devices_v1') as { value: string } | undefined;
+        let devMap: Record<string, OtpDeviceRecord> = {};
+        if (devRow?.value) {
+          try {
+            const parsed = JSON.parse(devRow.value);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              devMap = parsed as Record<string, OtpDeviceRecord>;
+            }
+          } catch {
+            devMap = {};
+          }
+        }
+
+        let maxDeviceCount = 0;
+        let maxNextAllowedAt = 0;
+        for (const k of cleanKeys) {
+          const rec = devMap[k];
+          if (rec) {
+            if (Number(rec.count || 0) > maxDeviceCount) {
+              maxDeviceCount = Math.floor(Number(rec.count || 0));
+            }
+            if (Number(rec.nextAllowedAt || 0) > maxNextAllowedAt) {
+              maxNextAllowedAt = Number(rec.nextAllowedAt || 0);
+            }
+          }
+        }
+
+        if (maxNextAllowedAt > now) {
+          return {
+            allowed: false,
+            reason: 'device_cooldown' as const,
+            dateKey: todayKey,
+            count: currentDailyCount,
+            limit: OTP_DAILY_LIMIT,
+            remaining: Math.max(0, OTP_DAILY_LIMIT - currentDailyCount),
+            nextAllowedAt: maxNextAllowedAt,
+            cooldownRemainingMs: Math.max(0, maxNextAllowedAt - now),
+          };
+        }
+
+        if (maxDeviceCount >= OTP_DEVICE_MAX_CODES) {
+          return {
+            allowed: false,
+            reason: 'device_limit' as const,
+            dateKey: todayKey,
+            count: currentDailyCount,
+            limit: OTP_DAILY_LIMIT,
+            remaining: Math.max(0, OTP_DAILY_LIMIT - currentDailyCount),
+            nextAllowedAt: 0,
+            cooldownRemainingMs: 0,
+          };
+        }
+
+        if (currentDailyCount >= OTP_DAILY_LIMIT) {
+          if (!quotaRow?.value) {
             const resetRec: OtpDailyQuotaRecord = {
               dateKey: todayKey,
-              count: currentCount,
+              count: currentDailyCount,
               updatedAt: now,
             };
             db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
@@ -1720,31 +1813,94 @@ export function createSqliteStore(): ChatStore {
           }
           return {
             allowed: false,
+            reason: 'daily_limit' as const,
             dateKey: todayKey,
-            count: currentCount,
+            count: currentDailyCount,
             limit: OTP_DAILY_LIMIT,
             remaining: 0,
+            nextAllowedAt: 0,
+            cooldownRemainingMs: 0,
           };
         }
-        const nextCount = currentCount + 1;
-        const nextRec: OtpDailyQuotaRecord = {
+
+        const nextDailyCount = currentDailyCount + 1;
+        const nextDailyRec: OtpDailyQuotaRecord = {
           dateKey: todayKey,
-          count: nextCount,
+          count: nextDailyCount,
           updatedAt: now,
         };
         db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
           'otp_daily_quota_v1',
-          JSON.stringify(nextRec),
+          JSON.stringify(nextDailyRec),
         );
+
+        const nextDeviceCount = maxDeviceCount + 1;
+        const nextAllowedAt = now + OTP_DEVICE_COOLDOWN_MS;
+        for (const k of cleanKeys) {
+          devMap[k] = {
+            count: nextDeviceCount,
+            lastSentAt: now,
+            nextAllowedAt,
+            updatedAt: now,
+          };
+        }
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'otp_devices_v1',
+          JSON.stringify(devMap),
+        );
+
         return {
           allowed: true,
+          reason: 'ok' as const,
           dateKey: todayKey,
-          count: nextCount,
+          count: nextDailyCount,
           limit: OTP_DAILY_LIMIT,
-          remaining: Math.max(0, OTP_DAILY_LIMIT - nextCount),
+          remaining: Math.max(0, OTP_DAILY_LIMIT - nextDailyCount),
+          nextAllowedAt,
+          cooldownRemainingMs: OTP_DEVICE_COOLDOWN_MS,
         };
       });
       return runTx();
+    },
+
+    async isOtpCodeIssued(codeDigest) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('otp_issued_hashes_v1') as { value: string } | undefined;
+      if (!row?.value) return false;
+      try {
+        const arr = JSON.parse(row.value);
+        return Array.isArray(arr) && arr.includes(codeDigest);
+      } catch {
+        return false;
+      }
+    },
+
+    async recordOtpCodeIssued(codeDigest) {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('otp_issued_hashes_v1') as { value: string } | undefined;
+      let arr: string[] = [];
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (Array.isArray(parsed)) {
+            arr = parsed.filter((x): x is string => typeof x === 'string');
+          }
+        } catch {
+          arr = [];
+        }
+      }
+      if (!arr.includes(codeDigest)) {
+        arr.push(codeDigest);
+        if (arr.length > 20000) {
+          arr = arr.slice(arr.length - 20000);
+        }
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'otp_issued_hashes_v1',
+          JSON.stringify(arr),
+        );
+      }
     },
 
     async getOtpChallenge(id) {

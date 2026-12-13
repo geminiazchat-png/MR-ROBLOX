@@ -1,6 +1,6 @@
 export const EMAILJS_PUBLIC_KEY = 'LD5DPvJ20wrLNuK4q';
 export const EMAILJS_SERVICE_ID = 'service_2zl1igd';
-export const EMAILJS_TEMPLATE_ID = 'template_p0pdt0r';
+export const EMAILJS_TEMPLATE_ID = 'template_7om9pcg';
 export const EMAILJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js';
 
 interface EmailJsGlobal {
