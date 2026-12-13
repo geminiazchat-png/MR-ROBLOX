@@ -104,6 +104,7 @@ import { NovaIcon, VerifiedBadges } from './VerifiedBadge';
 interface ChatWorkspaceProps {
   initialMe: UserMe;
   pauseTour?: boolean;
+  openGmailOnboardingTrigger?: number;
   onMeChange: (user: UserMe) => void;
   onLoggedOut: () => void;
 }
@@ -198,6 +199,7 @@ function markDismissedAnnouncement(id: string) {
 export function ChatWorkspace({
   initialMe,
   pauseTour = false,
+  openGmailOnboardingTrigger = 0,
   onMeChange,
   onLoggedOut,
 }: ChatWorkspaceProps) {
@@ -265,9 +267,27 @@ export function ChatWorkspace({
   const [showProfile, setShowProfile] = useState(
     () => peekGoogleRedirectContext() === 'profile',
   );
-  const [profileFocusNova, setProfileFocusNova] = useState(false);
+  const [profileInitialSection, setProfileInitialSection] = useState<'nova' | 'gmail' | undefined>(
+    undefined,
+  );
+  const [gmailTourActive, setGmailTourActive] = useState(false);
   const [tourFieldsReady, setTourFieldsReady] = useState(false);
   const [tourReadyToSave, setTourReadyToSave] = useState(false);
+  const activeTourMode: 'onboarding' | 'gmail' | null = !me.firstLoginCompleted
+    ? 'onboarding'
+    : !me.email && gmailTourActive
+      ? 'gmail'
+      : null;
+
+  useEffect(() => {
+    if (openGmailOnboardingTrigger > 0) {
+      setProfileInitialSection('gmail');
+      setShowProfile(true);
+      setGmailTourActive(true);
+      setTourReadyToSave(false);
+      setTourFieldsReady(false);
+    }
+  }, [openGmailOnboardingTrigger]);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [cameraModal, setCameraModal] = useState<
@@ -715,7 +735,7 @@ export function ChatWorkspace({
             meRef.current = res.user;
             onMeChangeRef.current(res.user);
             loadBootstrap();
-            showToast('HiChat Plus aktiv edildi!', 'Plus nişanı və 2 özəl mesaj rəngi artıq aktivdir.');
+            showToast('WChat Plus aktiv edildi!', 'Plus nişanı və 2 özəl mesaj rəngi artıq aktivdir.');
           })
           .catch((err: unknown) => {
             showToast(
@@ -726,7 +746,7 @@ export function ChatWorkspace({
       } else if (plusCancelled) {
         url.searchParams.delete('plus_cancelled');
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-        showToast('Ödəniş ləğv edildi', 'HiChat Plus sifarişi tamamlanmadı.');
+        showToast('Ödəniş ləğv edildi', 'WChat Plus sifarişi tamamlanmadı.');
       }
     } catch {
       // Ignore URL parsing errors
@@ -3312,9 +3332,9 @@ export function ChatWorkspace({
 
       {/* Top Navigation Bar (Safe-area solid header + clean mobile 2-row mode switcher) */}
       <header className="relative z-40 shrink-0 border-b border-slate-200 bg-white pt-[env(safe-area-inset-top)] dark:border-slate-800 dark:bg-[#131A26]">
-        <div className="flex h-12 sm:h-16 items-center justify-between gap-2 px-2.5 sm:px-6">
+        <div className="flex h-12 sm:h-16 items-center justify-between gap-3 px-2.5 sm:px-6">
           {/* Zone 1: Brand Title + Desktop Mode Switch */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {workspaceMode === 'chat' && (
               <button
                 type="button"
@@ -3327,83 +3347,92 @@ export function ChatWorkspace({
             )}
             <img
               src={ASSETS.logo}
-              alt="HiChat"
+              alt="WChat"
               referrerPolicy="no-referrer"
-              className="h-9 sm:h-11 w-auto object-contain shrink-0"
+              className="h-9 sm:h-11 w-9 sm:w-11 object-contain shrink-0"
             />
-            <span className="sr-only">HiChat</span>
+            <span className="sr-only">WChat</span>
 
-            {/* Desktop Söhbət / HiScroll Mode Toggle */}
-            <div className="hidden sm:flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900">
+            {/* Desktop Söhbət / WScroll Mode Toggle */}
+            <div className="hidden sm:flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900 shrink-0">
               <button
                 type="button"
                 onClick={() => setWorkspaceMode('chat')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
                   workspaceMode === 'chat'
                     ? 'bg-white text-blue-600 shadow-sm dark:bg-slate-800 dark:text-blue-400'
                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
-                <MessageSquare className="h-3.5 w-3.5" />
+                <MessageSquare className="h-3.5 w-3.5 shrink-0" />
                 <span>{t.chatsTab}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setWorkspaceMode('roscroll')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
                   workspaceMode === 'roscroll'
                     ? 'bg-rose-600 text-white shadow-sm'
                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
-                <Clapperboard className="h-3.5 w-3.5" />
+                <Clapperboard className="h-3.5 w-3.5 shrink-0" />
                 <span>{t.scrollTab}</span>
               </button>
             </div>
           </div>
 
-          {/* Zone 2: Concise single-line navigation links */}
-          <nav className="hidden md:flex mobile-compact-hide items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+          {/* Zone 2: Concise single-line navigation links (lg+ full label so it never collides with WScroll) */}
+          <nav className="hidden lg:flex mobile-compact-hide items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300 shrink-0">
             <button
               type="button"
               onClick={toggleQuickTheme}
               className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
             >
-              {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
-              {me.themeMode === 'dark' ? t.lightMode : t.darkMode}
+              {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400 shrink-0" /> : <Moon className="h-4 w-4 text-blue-600 shrink-0" />}
+              <span>{me.themeMode === 'dark' ? t.lightMode : t.darkMode}</span>
             </button>
           </nav>
 
-          {/* Zone 3: Actions (Language + NOVA + Profile + Notifications + Admin İDARƏ + Logout) */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            <LanguageSwitcher compact className="hidden sm:inline-block" />
+          {/* Zone 3: Actions (Compact Theme Icon on <lg + Language + NOVA + Profile + Notifications + Admin İDARƏ + Logout) */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleQuickTheme}
+              aria-label={me.themeMode === 'dark' ? t.lightMode : t.darkMode}
+              title={me.themeMode === 'dark' ? t.lightMode : t.darkMode}
+              className="flex lg:hidden h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 shrink-0"
+            >
+              {me.themeMode === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-blue-600" />}
+            </button>
+            <LanguageSwitcher compact className="hidden sm:inline-block shrink-0" />
             <button
               type="button"
               onClick={() => {
-                setProfileFocusNova(true);
+                setProfileInitialSection('nova');
                 setShowProfile(true);
               }}
               aria-label="NOVA Balansı"
               title="NOVA Balansım və Mağaza"
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-violet-500/10 to-cyan-500/12 px-2.5 text-xs font-extrabold text-amber-700 shadow-sm transition hover:brightness-105 dark:border-amber-400/35 dark:text-amber-300 whitespace-nowrap shrink-0"
+              className="inline-flex h-8 sm:h-9 items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-violet-500/10 to-cyan-500/12 px-2 sm:px-2.5 text-xs font-extrabold text-amber-700 shadow-sm transition hover:brightness-105 dark:border-amber-400/35 dark:text-amber-300 whitespace-nowrap shrink-0"
             >
-              <NovaIcon sizeClass="h-4 w-4" />
+              <NovaIcon sizeClass="h-4 w-4 shrink-0" />
               <span className="font-mono-num">{me.novaBalance ?? 0}</span>
-              <span className="hidden sm:inline text-[10px] tracking-wide opacity-85">NOVA</span>
+              <span className="hidden lg:inline text-[10px] tracking-wide opacity-85">NOVA</span>
             </button>
             <button
               type="button"
               data-tour="profile-btn"
               onClick={() => {
-                setProfileFocusNova(false);
+                setProfileInitialSection(undefined);
                 setShowProfile(true);
               }}
               aria-label={t.profileBtn}
               title={t.profileBtn}
-              className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+              className="inline-flex h-8 w-8 sm:h-9 sm:w-9 lg:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-0 lg:px-3 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
             >
-              <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-              <span className="hidden sm:inline mobile-compact-hide">{t.profileBtn}</span>
+              <User className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="hidden lg:inline mobile-compact-hide">{t.profileBtn}</span>
             </button>
             <div className="relative">
               <button
@@ -3530,15 +3559,15 @@ export function ChatWorkspace({
               onClick={handleLogout}
               title={t.logoutBtn}
               aria-label={t.logoutBtn}
-              className="inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-0 sm:px-3 sm:py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex h-8 w-8 sm:h-9 sm:w-9 lg:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-0 lg:px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline mobile-compact-hide">{t.logoutBtn}</span>
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden lg:inline mobile-compact-hide">{t.logoutBtn}</span>
             </button>
           </div>
         </div>
 
-        {/* Mobile Dedicated 2nd Row Switcher: Söhbət / HiScroll */}
+        {/* Mobile Dedicated 2nd Row Switcher: Söhbət / WScroll */}
         <div className="grid sm:hidden grid-cols-2 gap-1.5 px-2.5 pb-2">
           <button
             type="button"
@@ -3952,7 +3981,7 @@ export function ChatWorkspace({
                   <MessageSquare className="h-7 w-7" />
                 </div>
                 <h2 className="mt-4 font-display text-lg font-bold">
-                  HiChat-a xoş gəldiniz
+                  WChat-a xoş gəldiniz
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                   Yazışmaq və ya səsli zəng etmək üçün sol siyahıdan istifadəçi və ya qrup seçin.
@@ -4601,21 +4630,26 @@ export function ChatWorkspace({
             me={me}
             pricing={pricing}
             pendingPhoneRequest={pendingPhoneRequest}
-            initialSection={profileFocusNova ? 'nova' : undefined}
-            isTourActive={!me.firstLoginCompleted}
+            initialSection={profileInitialSection}
+            tourMode={activeTourMode ?? 'onboarding'}
+            isTourActive={Boolean(activeTourMode)}
             onTourFieldsReadyChange={(ready) => {
               setTourFieldsReady(ready);
               if (!ready) setTourReadyToSave(false);
             }}
             onClose={() => {
               setShowProfile(false);
-              setProfileFocusNova(false);
+              setProfileInitialSection(undefined);
+              setGmailTourActive(false);
               setTourReadyToSave(false);
               setTourFieldsReady(false);
             }}
             onUpdated={(u) => {
               setMe(u);
               onMeChange(u);
+              if (u.email) {
+                setGmailTourActive(false);
+              }
             }}
             onPushStatusChanged={(next) => setPushStatus(next)}
             onPhoneRequested={() => setPendingPhoneRequest(true)}
@@ -4626,10 +4660,11 @@ export function ChatWorkspace({
         )}
       </AnimatePresence>
 
-      {/* First-Login Step-by-Step Spotlight Arrow Walkthrough */}
-      {!me.firstLoginCompleted && !pauseTour && (
+      {/* First-Login or Mandatory-Gmail Step-by-Step Spotlight Arrow Walkthrough */}
+      {activeTourMode && !pauseTour && (
         <SpotlightTour
           step={!showProfile ? 1 : !tourReadyToSave ? 2 : 3}
+          tourMode={activeTourMode}
           tourFieldsReady={tourFieldsReady}
           onAdvanceToSave={() => setTourReadyToSave(true)}
         />
@@ -4950,7 +4985,7 @@ export function ChatWorkspace({
                   <strong>"Ana Ekrana Əlavə Et" (Add to Home Screen)</strong> seçib <strong>Əlavə et</strong> deyin.
                 </div>
                 <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
-                  <strong>3.</strong> Ana ekranda yaranan <strong>HiChat</strong> ikonundan açın və{' '}
+                  <strong>3.</strong> Ana ekranda yaranan <strong>WChat</strong> ikonundan açın və{' '}
                   <strong>"Aktiv et"</strong> düyməsinə basın.
                 </div>
               </div>

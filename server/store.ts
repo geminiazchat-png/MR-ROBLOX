@@ -286,6 +286,7 @@ export interface OtpDailyQuotaStatus {
 }
 
 export interface OtpDeviceRecord {
+  dateKey: string;
   count: number;
   lastSentAt: number;
   nextAllowedAt: number;

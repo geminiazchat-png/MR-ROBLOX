@@ -2351,7 +2351,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       for (const k of cleanKeys) {
         const rec = devMap[k];
         if (rec) {
-          if (Number(rec.count || 0) > maxDeviceCount) {
+          if (rec.dateKey === todayKey && Number(rec.count || 0) > maxDeviceCount) {
             maxDeviceCount = Math.floor(Number(rec.count || 0));
           }
           if (Number(rec.nextAllowedAt || 0) > maxNextAllowedAt) {
@@ -2409,6 +2409,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       const nextAllowedAt = now + OTP_DEVICE_COOLDOWN_MS;
       for (const k of cleanKeys) {
         devMap[k] = {
+          dateKey: todayKey,
           count: nextDeviceCount,
           lastSentAt: now,
           nextAllowedAt,

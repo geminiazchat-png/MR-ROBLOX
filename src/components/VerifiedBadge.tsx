@@ -72,8 +72,8 @@ export function PlusBadge({
 }) {
   return (
     <span
-      title="HiChat Plus üzvü"
-      aria-label="HiChat Plus üzvü"
+      title="WChat Plus üzvü"
+      aria-label="WChat Plus üzvü"
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >
       <svg
@@ -110,8 +110,8 @@ export function UltraPlusBadge({
 }) {
   return (
     <span
-      title="HiChat UltraPlus üzvü"
-      aria-label="HiChat UltraPlus üzvü"
+      title="WChat UltraPlus üzvü"
+      aria-label="WChat UltraPlus üzvü"
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >
       <svg
@@ -198,7 +198,7 @@ export function NovaIcon({
 
   return (
     <span
-      title="NOVA — HiChat Valyutası"
+      title="NOVA — WChat Valyutası"
       aria-label="NOVA"
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >

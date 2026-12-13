@@ -1,7 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 export const ASSETS = {
-  logo: '/assets/aistudio/logo1_076eea9b.jpg',
+  logo: '/wchat-logo.png',
   defaultGroup: '/src/assets/images/default_group_avatar_1796471596205.jpg',
   loginHero: '/src/assets/images/login_hero_art_1796471595981.jpg',
 };

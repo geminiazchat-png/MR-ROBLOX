@@ -372,13 +372,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }> = [
       {
         itemKey: 'plus:plus_intro',
-        label: 'HiChat Plus (İlk 3 ay)',
+        label: 'WChat Plus (İlk 3 ay)',
         category: 'plus',
         defaultPriceAzn: PLUS_INTRO_PRICE_AZN,
       },
       {
         itemKey: 'plus:plus_regular',
-        label: 'HiChat Plus (Sonrakı aylar)',
+        label: 'WChat Plus (Sonrakı aylar)',
         category: 'plus',
         defaultPriceAzn: PLUS_REGULAR_PRICE_AZN,
       },
@@ -669,6 +669,102 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }),
   );
 
+  async function issueEmailOtpChallenge(
+    usernameKey: string,
+    cleanEmail: string,
+    vKey: Buffer,
+    req: express.Request,
+    res: express.Response,
+  ): Promise<void> {
+    const now = Date.now();
+    const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
+    const slot = await store.reserveOtpSlotForDevice(deviceKeys, now);
+    if (!slot.allowed) {
+      if (slot.reason === 'device_cooldown') {
+        res.status(429).json({
+          cooldownActive: true,
+          nextAllowedAt: slot.nextAllowedAt,
+          cooldownRemainingMs: slot.cooldownRemainingMs,
+          error: 'Növbəti OTP kodu göndərmək üçün gözləmə müddəti hələ bitməyib',
+        });
+        return;
+      }
+      if (slot.reason === 'device_limit') {
+        res.status(429).json({
+          requestUnavailable: true,
+          error: 'Hazırda kod göndərmək mümkün deyil. Zəhmət olmasa daha sonra cəhd edin.',
+        });
+        return;
+      }
+      res.status(429).json({
+        limitReached: true,
+        dateKey: slot.dateKey,
+        count: slot.count,
+        limit: slot.limit,
+        remaining: 0,
+        error: 'Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız',
+      });
+      return;
+    }
+
+    let passcode = '';
+    let issuedDigest = '';
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const candidate = String(crypto.randomInt(10_000_000, 100_000_000));
+      const digest = computeIssuedOtpDigest(candidate, vKey);
+      if (!(await store.isOtpCodeIssued(digest))) {
+        passcode = candidate;
+        issuedDigest = digest;
+        break;
+      }
+    }
+    if (!passcode) {
+      passcode = String(crypto.randomInt(10_000_000, 100_000_000));
+      issuedDigest = computeIssuedOtpDigest(passcode, vKey);
+    }
+    await store.recordOtpCodeIssued(issuedDigest);
+
+    const challengeId = `otp-${crypto.randomUUID()}`;
+    const expiresAt = now + OTP_EXPIRY_MS;
+    const challenge: OtpChallengeRecord = {
+      id: challengeId,
+      username: usernameKey,
+      email: cleanEmail,
+      codeHash: computeOtpCodeHash(challengeId, passcode, vKey),
+      expiresAt,
+      createdAt: now,
+      attempts: 0,
+      used: false,
+    };
+    await store.saveOtpChallenge(challenge);
+
+    let timeText = '';
+    try {
+      timeText = new Intl.DateTimeFormat('az-AZ', {
+        timeZone: 'Asia/Baku',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(expiresAt));
+    } catch {
+      timeText = new Date(expiresAt).toISOString().slice(11, 16);
+    }
+
+    res.json({
+      ok: true,
+      challengeId,
+      passcode,
+      expiresAt,
+      timeText,
+      dateKey: slot.dateKey,
+      count: slot.count,
+      limit: OTP_DAILY_LIMIT,
+      remaining: slot.remaining,
+      nextAllowedAt: slot.nextAllowedAt,
+      cooldownRemainingMs: slot.cooldownRemainingMs,
+    });
+  }
+
   app.post(
     '/api/auth/otp/request',
     asyncRoute(async (req, res) => {
@@ -726,93 +822,52 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
-      const now = Date.now();
-      const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
-      const slot = await store.reserveOtpSlotForDevice(deviceKeys, now);
-      if (!slot.allowed) {
-        if (slot.reason === 'device_cooldown') {
-          res.status(429).json({
-            cooldownActive: true,
-            nextAllowedAt: slot.nextAllowedAt,
-            cooldownRemainingMs: slot.cooldownRemainingMs,
-            error: 'Növbəti OTP kodu göndərmək üçün gözləmə müddəti hələ bitməyib',
-          });
-          return;
-        }
-        if (slot.reason === 'device_limit') {
-          res.status(429).json({
-            requestUnavailable: true,
-            error: 'Hazırda kod göndərmək mümkün deyil. Zəhmət olmasa daha sonra cəhd edin.',
-          });
-          return;
-        }
-        res.status(429).json({
-          limitReached: true,
-          dateKey: slot.dateKey,
-          count: slot.count,
-          limit: slot.limit,
-          remaining: 0,
-          error: 'Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız',
+      await issueEmailOtpChallenge(cleanUsername, cleanEmail, vKey, req, res);
+    }),
+  );
+
+  app.post(
+    '/api/auth/otp/profile-request',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      const { email } = req.body ?? {};
+      if (typeof email !== 'string' || !email.trim()) {
+        res.status(400).json({ error: 'Gmail ünvanını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(email)) {
+        res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidRegistrationEmail(cleanEmail)) {
+        res.status(400).json({
+          error: 'Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com)',
         });
         return;
       }
 
-      let passcode = '';
-      let issuedDigest = '';
-      for (let attempt = 0; attempt < 30; attempt++) {
-        const candidate = String(crypto.randomInt(10_000_000, 100_000_000));
-        const digest = computeIssuedOtpDigest(candidate, vKey);
-        if (!(await store.isOtpCodeIssued(digest))) {
-          passcode = candidate;
-          issuedDigest = digest;
-          break;
-        }
-      }
-      if (!passcode) {
-        passcode = String(crypto.randomInt(10_000_000, 100_000_000));
-        issuedDigest = computeIssuedOtpDigest(passcode, vKey);
-      }
-      await store.recordOtpCodeIssued(issuedDigest);
-
-      const challengeId = `otp-${crypto.randomUUID()}`;
-      const expiresAt = now + OTP_EXPIRY_MS;
-      const challenge: OtpChallengeRecord = {
-        id: challengeId,
-        username: cleanUsername,
-        email: cleanEmail,
-        codeHash: computeOtpCodeHash(challengeId, passcode, vKey),
-        expiresAt,
-        createdAt: now,
-        attempts: 0,
-        used: false,
-      };
-      await store.saveOtpChallenge(challenge);
-
-      let timeText = '';
-      try {
-        timeText = new Intl.DateTimeFormat('az-AZ', {
-          timeZone: 'Asia/Baku',
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
-        }).format(new Date(expiresAt));
-      } catch {
-        timeText = new Date(expiresAt).toISOString().slice(11, 16);
+      const [emailsMap, vKey] = await Promise.all([
+        store.getUserEmailsMap(),
+        store.getVaultKey(),
+      ]);
+      const currentEmail = (emailsMap[authUser.id] || '').trim().toLowerCase();
+      if (currentEmail && currentEmail === cleanEmail) {
+        res.status(400).json({ error: 'Bu Gmail ünvanı artıq hesabınızda təsdiqlənib' });
+        return;
       }
 
-      res.json({
-        ok: true,
-        challengeId,
-        passcode,
-        expiresAt,
-        timeText,
-        dateKey: slot.dateKey,
-        count: slot.count,
-        limit: OTP_DAILY_LIMIT,
-        remaining: slot.remaining,
-        nextAllowedAt: slot.nextAllowedAt,
-        cooldownRemainingMs: slot.cooldownRemainingMs,
-      });
+      const emailTakenByOther = Object.entries(emailsMap).some(
+        ([uid, em]) =>
+          uid !== authUser.id && typeof em === 'string' && em.trim().toLowerCase() === cleanEmail,
+      );
+      if (emailTakenByOther) {
+        res.status(409).json({ error: 'Bu Gmail ünvanı artıq başqa hesaba bağlıdır' });
+        return;
+      }
+
+      await issueEmailOtpChallenge(`__profile__:${authUser.id}`, cleanEmail, vKey, req, res);
     }),
   );
 
@@ -1419,6 +1474,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         password,
         phone,
         email,
+        emailChallengeId,
+        emailOtpCode,
         avatarUrl,
         bio,
         themeMode,
@@ -1428,26 +1485,105 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       } = req.body ?? {};
 
       const emailsMapBefore = await store.getUserEmailsMap();
-      const existingEmail = emailsMapBefore[authUser.id] || '';
+      const existingEmail = (emailsMapBefore[authUser.id] || '').trim().toLowerCase();
       const hasNewPassword = typeof password === 'string' && password.length > 0;
       const isValidComEmail = (v: string) =>
         !hasWhitespace(v) && /^[^\s@]+@[^\s@]+\.com$/i.test(v);
 
-      let nextEmail: string | null = null;
+      let targetEmail = existingEmail;
       if (typeof email === 'string') {
         if (hasWhitespace(email)) {
           res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
           return;
         }
-        if (email.length > 0 && !isValidComEmail(email)) {
+        const trimmedEmail = email.trim();
+        if (!trimmedEmail) {
+          res.status(400).json({
+            error: 'Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com)',
+          });
+          return;
+        }
+        if (!isValidComEmail(trimmedEmail)) {
           res.status(400).json({
             error: 'Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com)',
           });
           return;
         }
-        if (email.length > 0) {
-          nextEmail = email.toLowerCase();
+        targetEmail = trimmedEmail.toLowerCase();
+      }
+
+      if (!targetEmail) {
+        res.status(400).json({
+          error: 'Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com)',
+        });
+        return;
+      }
+
+      const emailTakenByOther = Object.entries(emailsMapBefore).some(
+        ([uid, em]) =>
+          uid !== authUser.id && typeof em === 'string' && em.trim().toLowerCase() === targetEmail,
+      );
+      if (emailTakenByOther) {
+        res.status(409).json({ error: 'Bu Gmail ünvanı artıq başqa hesaba bağlıdır' });
+        return;
+      }
+
+      const needsEmailOtp = !existingEmail || targetEmail !== existingEmail;
+      let verifiedEmailChallenge: OtpChallengeRecord | null = null;
+      const vKey = await store.getVaultKey();
+
+      if (needsEmailOtp) {
+        if (typeof emailChallengeId !== 'string' || !emailChallengeId.trim()) {
+          res.status(400).json({
+            error: 'Gmail ünvanını təsdiqləmək üçün əvvəlcə 8 rəqəmli OTP kodu göndərin',
+          });
+          return;
         }
+        const cleanOtp = typeof emailOtpCode === 'string' ? emailOtpCode.trim() : '';
+        if (!/^\d{8}$/.test(cleanOtp)) {
+          res.status(400).json({ error: '8 rəqəmli OTP təsdiq kodunu tam daxil edin' });
+          return;
+        }
+        const challenge = await store.getOtpChallenge(emailChallengeId.trim());
+        const now = Date.now();
+        if (
+          !challenge ||
+          challenge.used ||
+          challenge.username !== `__profile__:${authUser.id}` ||
+          challenge.email !== targetEmail
+        ) {
+          res.status(400).json({
+            expired: true,
+            error: 'OTP sorğusu tapılmadı və ya etibarsızdır. Zəhmət olmasa yenidən kod göndərin.',
+          });
+          return;
+        }
+        if (now > challenge.expiresAt) {
+          res.status(400).json({
+            expired: true,
+            error: 'Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən kod göndərin.',
+          });
+          return;
+        }
+        if (challenge.attempts >= 10) {
+          res.status(429).json({
+            expired: true,
+            error: 'Çox sayda səhv cəhd edildi. Zəhmət olmasa yeni OTP kodu göndərin.',
+          });
+          return;
+        }
+        const submittedHash = computeOtpCodeHash(challenge.id, cleanOtp, vKey);
+        if (!timingSafeTextEqual(submittedHash, challenge.codeHash)) {
+          await store.updateOtpChallenge({
+            ...challenge,
+            attempts: challenge.attempts + 1,
+          });
+          res.status(400).json({
+            error: 'Daxil etdiyiniz 8 rəqəmli OTP kodu yanlışdır. Zəhmət olmasa yenidən yoxlayın.',
+          });
+          return;
+        }
+        verifiedEmailChallenge = challenge;
       }
 
       if (!authUser.first_login_completed && firstLoginCompleted === true) {
@@ -1472,7 +1608,6 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         nextUsername = username;
       }
 
-      const vKey = await store.getVaultKey();
       let nextPassHash = authUser.password_hash;
       let nextPassEnc = authUser.password_enc;
       if (typeof password === 'string' && password.length > 0) {
@@ -1495,7 +1630,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         if (authUser.role !== 'admin' && !authUser.can_change_phone && !canSetInitialPhone) {
           res
             .status(403)
-            .json({ error: 'Nömrəni dəyişdirmək üçün HiChat Admin-dən icazə almalısınız' });
+            .json({ error: 'Nömrəni dəyişdirmək üçün WChat Admin-dən icazə almalısınız' });
           return;
         }
         if (phone.length > 0) {
@@ -1555,7 +1690,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           if (!userHasPlus) {
             res
               .status(403)
-              .json({ error: 'Bu mesaj rəngini almaq üçün HiChat Plus üzvlüyü lazımdır' });
+              .json({ error: 'Bu mesaj rəngini almaq üçün WChat Plus üzvlüyü lazımdır' });
             return;
           }
           if (!unlocked.includes(requestedTheme)) {
@@ -1577,12 +1712,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
             : 0
           : authUser.first_login_completed;
 
+      if (verifiedEmailChallenge) {
+        await store.updateOtpChallenge({ ...verifiedEmailChallenge, used: true });
+      }
+
       if (typeof bio === 'string') {
         await store.setUserBio(authUser.id, bio);
       }
 
-      if (nextEmail !== null) {
-        await store.setUserEmail(authUser.id, nextEmail);
+      if (targetEmail && targetEmail !== existingEmail) {
+        await store.setUserEmail(authUser.id, targetEmail);
       }
 
       if (typeof activeAvatarBorder === 'string' && ALL_BORDER_IDS.includes(activeAvatarBorder as BorderId)) {
@@ -3417,7 +3556,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       const notifId = `notif-${crypto.randomUUID()}`;
       const title =
-        decision === 'approved' ? 'HiChat Admin icazə verdi' : 'HiChat Admin istəyi rədd etdi';
+        decision === 'approved' ? 'WChat Admin icazə verdi' : 'WChat Admin istəyi rədd etdi';
       const body =
         decision === 'approved'
           ? 'Əlaqə nömrənizi dəyişdirmək üçün icazəniz təsdiqləndi. Profil ayarlarından nömrənizi yeniləyə bilərsiniz.'
@@ -3568,7 +3707,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         id: p.id,
         authorId: p.author_id,
         authorHandle: author?.handle || 'istifadeci',
-        authorDisplayName: author?.display_name || 'HiScroll İstifadəçisi',
+        authorDisplayName: author?.display_name || 'WScroll İstifadəçisi',
         authorAvatarUrl: author?.avatar_url || null,
         authorAvatarBorder: getRoBorder(author?.chat_user_id || null),
         authorChatUserId: author?.chat_user_id || null,
@@ -3673,7 +3812,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       if (password.length < 4) {
-        res.status(400).json({ error: 'HiScroll şifrəsi minimum 4 simvol olmalıdır' });
+        res.status(400).json({ error: 'WScroll şifrəsi minimum 4 simvol olmalıdır' });
         return;
       }
       if (await store.isRoScrollHandleTaken(cleanHandle)) {
@@ -3731,7 +3870,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const cleanHandle = normalizeRoHandle(rawHandle);
       const acc = await store.getRoScrollAccountByHandle(cleanHandle);
       if (!acc || !verifyPassword(password, acc.password_hash)) {
-        res.status(401).json({ error: 'HiScroll takma adı və ya şifrəsi yanlışdır' });
+        res.status(401).json({ error: 'WScroll takma adı və ya şifrəsi yanlışdır' });
         return;
       }
 
@@ -3777,7 +3916,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(404).json({ error: 'HiScroll hesabınız tapılmadı' });
+        res.status(404).json({ error: 'WScroll hesabınız tapılmadı' });
         return;
       }
 
@@ -3851,7 +3990,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Paylaşım etmək üçün əvvəlcə HiScroll hesabı yaradın' });
+        res.status(403).json({ error: 'Paylaşım etmək üçün əvvəlcə WScroll hesabı yaradın' });
         return;
       }
 
@@ -3943,7 +4082,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Bəyənmək üçün əvvəlcə HiScroll hesabınıza daxil olun' });
+        res.status(403).json({ error: 'Bəyənmək üçün əvvəlcə WScroll hesabınıza daxil olun' });
         return;
       }
       const post = await store.getRoScrollPostById(req.params.id);
@@ -4016,7 +4155,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           postId: c.post_id,
           authorId: c.author_id,
           authorHandle: a?.handle || 'istifadeci',
-          authorDisplayName: a?.display_name || 'HiScroll İstifadəçisi',
+          authorDisplayName: a?.display_name || 'WScroll İstifadəçisi',
           authorAvatarUrl: a?.avatar_url || null,
           authorAvatarBorder: cu
             ? resolveUserBorders(
@@ -4043,7 +4182,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Yorum yazmaq üçün əvvəlcə HiScroll hesabınıza daxil olun' });
+        res.status(403).json({ error: 'Yorum yazmaq üçün əvvəlcə WScroll hesabınıza daxil olun' });
         return;
       }
       const post = await store.getRoScrollPostById(req.params.id);
@@ -4124,7 +4263,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const authUser = (req as express.Request & { authUser: DbUser }).authUser;
       const myAcc = await store.getRoScrollAccountByChatUserId(authUser.id);
       if (!myAcc) {
-        res.status(403).json({ error: 'Takib etmək üçün əvvəlcə HiScroll hesabınıza daxil olun' });
+        res.status(403).json({ error: 'Takib etmək üçün əvvəlcə WScroll hesabınıza daxil olun' });
         return;
       }
       const targetAcc = await store.getRoScrollAccountById(req.params.id);
@@ -4170,7 +4309,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
       const acc = await store.getRoScrollAccountById(accountId);
       if (!acc) {
-        res.status(404).json({ error: 'HiScroll hesabı tapılmadı' });
+        res.status(404).json({ error: 'WScroll hesabı tapılmadı' });
         return;
       }
       const follows = await store.getAllRoScrollFollows();
@@ -4329,7 +4468,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const tier = getUserPlusTier(plusMap[authUser.id]);
       if (tier === 'none') {
         res.status(403).json({
-          error: 'Bu mesaj rəngini almaq üçün əvvəlcə HiChat Plus və ya UltraPlus alın',
+          error: 'Bu mesaj rəngini almaq üçün əvvəlcə WChat Plus və ya UltraPlus alın',
         });
         return;
       }
@@ -4406,7 +4545,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       form.set('line_items[0][price_data][unit_amount]', String(Math.round(pricing.priceAzn * 100)));
       form.set(
         'line_items[0][price_data][product_data][name]',
-        `HiChat ${plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} — 1 Aylıq (${pricing.isIntroPrice ? 'İlk 3 ay endirimli' : 'Standart'})`,
+        `WChat ${plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} — 1 Aylıq (${pricing.isIntroPrice ? 'İlk 3 ay endirimli' : 'Standart'})`,
       );
       form.set('metadata[userId]', authUser.id);
       form.set('metadata[plan]', plan);
@@ -4596,7 +4735,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const methodLabel = paymentMethod === 'm10' ? 'm10' : 'Bank kartı';
       for (const adm of admins) {
         const notifId = `notif-${crypto.randomUUID()}`;
-        const title = `HiChat ${planLabel} Ödəniş Sorğusu`;
+        const title = `WChat ${planLabel} Ödəniş Sorğusu`;
         const body = `${authUser.username} ${planLabel} (${pricing.priceAzn.toFixed(2)} ₼, ${methodLabel} · son 4: ${last4Raw}) sorğusu göndərdi.`;
         await store.createNotification({
           id: notifId,
@@ -4657,14 +4796,14 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const notifId = `notif-${crypto.randomUUID()}`;
       const title =
         decision === 'approved'
-          ? `HiChat ${planLabel} Aktiv Edildi!`
-          : `HiChat ${planLabel} Sorğusu Təsdiqlənmədi`;
+          ? `WChat ${planLabel} Aktiv Edildi!`
+          : `WChat ${planLabel} Sorğusu Təsdiqlənmədi`;
       const novaSuffix = cashbackNova > 0 ? ` (+${cashbackNova} NOVA qazandınız!)` : '';
       const body =
         decision === 'approved'
           ? plan === 'ultraplus'
-            ? `Təbriklər! Yoxlama tamamlandı — HiChat UltraPlus abunəliyiniz və bütün mesaj rəngləri aktiv edildi.${novaSuffix}`
-            : `Təbriklər! Yoxlama tamamlandı — HiChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.${novaSuffix}`
+            ? `Təbriklər! Yoxlama tamamlandı — WChat UltraPlus abunəliyiniz və bütün mesaj rəngləri aktiv edildi.${novaSuffix}`
+            : `Təbriklər! Yoxlama tamamlandı — WChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.${novaSuffix}`
           : 'Ödəniş yoxlaması təsdiqlənmədi.';
       await store.createNotification({
         id: notifId,

@@ -5,6 +5,7 @@ import { useT } from '../i18n';
 
 interface SpotlightTourProps {
   step: 1 | 2 | 3;
+  tourMode?: 'onboarding' | 'gmail';
   tourFieldsReady: boolean;
   onAdvanceToSave: () => void;
 }
@@ -18,29 +19,50 @@ interface TargetBox {
 
 export function SpotlightTour({
   step,
+  tourMode = 'onboarding',
   tourFieldsReady,
   onAdvanceToSave,
 }: SpotlightTourProps) {
   const t = useT();
   const [box, setBox] = useState<TargetBox | null>(null);
 
-  const stepInfo = {
-    1: {
-      selector: '[data-tour="profile-btn"]',
-      title: t.tourStep1Title,
-      body: t.tourStep1Body,
-    },
-    2: {
-      selector: '[data-tour="profile-onboarding-fields"]',
-      title: t.tourStep2Title,
-      body: t.tourStep2Body,
-    },
-    3: {
-      selector: '[data-tour="profile-save"]',
-      title: t.tourStep3Title,
-      body: t.tourStep3Body,
-    },
-  }[step];
+  const stepInfo = (
+    tourMode === 'gmail'
+      ? {
+          1: {
+            selector: '[data-tour="profile-btn"]',
+            title: 'Addım 1 / 3 — Profilə daxil olun',
+            body: 'Hesabınızı güvənli etmək üçün Profilə daxil olub Gmail ünvanınızı əlavə edin.',
+          },
+          2: {
+            selector: '[data-tour="profile-gmail-section"]',
+            title: 'Addım 2 / 3 — Gmail və OTP Kodu',
+            body: 'Gmail ünvanınızı daxil edib «OTP Göndər» düyməsinə basın və gələn 8 rəqəmli kodu yazın.',
+          },
+          3: {
+            selector: '[data-tour="profile-save"]',
+            title: 'Addım 3 / 3 — Yadda saxlayın',
+            body: 'Gmail ünvanınızı təsdiqləmək üçün «Yadda saxla» düyməsinə basın.',
+          },
+        }
+      : {
+          1: {
+            selector: '[data-tour="profile-btn"]',
+            title: t.tourStep1Title,
+            body: t.tourStep1Body,
+          },
+          2: {
+            selector: '[data-tour="profile-onboarding-fields"]',
+            title: t.tourStep2Title,
+            body: t.tourStep2Body,
+          },
+          3: {
+            selector: '[data-tour="profile-save"]',
+            title: t.tourStep3Title,
+            body: t.tourStep3Body,
+          },
+        }
+  )[step];
 
   useEffect(() => {
     let rafId = 0;

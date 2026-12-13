@@ -5,20 +5,24 @@ import {
   BellRing,
   Camera,
   Check,
+  Clock,
   Copy,
   CreditCard,
   Crown,
   Download,
   Globe,
   Image as ImageIcon,
+  KeyRound,
   Laptop,
   Lock,
   Mail,
   Moon,
   Phone,
   PlusSquare,
+  RefreshCw,
   Send,
   Share,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Sun,
@@ -27,6 +31,12 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, uploadMediaFile } from '../api';
+import {
+  formatCountdownMmSs,
+  formatOtpExpiryClock,
+  getOrCreateOtpDeviceId,
+  sendRegistrationOtpEmail,
+} from '../emailOtp';
 import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
 import { LanguageSwitcher, useT } from '../i18n';
 import {
@@ -88,7 +98,8 @@ interface ProfileModalProps {
   me: UserMe;
   pendingPhoneRequest: boolean;
   pricing?: PricingMap;
-  initialSection?: 'nova';
+  initialSection?: 'nova' | 'gmail';
+  tourMode?: 'onboarding' | 'gmail';
   onClose: () => void;
   onUpdated: (user: UserMe) => void;
   onPhoneRequested: () => void;
@@ -104,8 +115,9 @@ const isValidComEmail = (v: string) =>
 export function ProfileModal({
   me,
   pendingPhoneRequest,
-  pricing: initialPricing,
+  pricing:  initialPricing,
   initialSection,
+  tourMode = 'onboarding',
   onClose,
   onUpdated,
   onPhoneRequested,
@@ -119,6 +131,16 @@ export function ProfileModal({
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState(me.email || '');
   const [pickingGoogleEmail, setPickingGoogleEmail] = useState(false);
+  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [otpChallengedEmail, setOtpChallengedEmail] = useState('');
+  const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
+  const [otpRemainingMs, setOtpRemainingMs] = useState(0);
+  const [otpCooldownUntil, setOtpCooldownUntil] = useState(0);
+  const [otpCooldownRemainingMs, setOtpCooldownRemainingMs] = useState(0);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpError, setOtpError] = useState('');
+  const [otpInfo, setOtpInfo] = useState('');
   const [tempPassword, setTempPassword] = useState(() => {
     try {
       return sessionStorage.getItem(TEMP_PASSWORD_STORAGE_KEY) || '';
@@ -150,6 +172,7 @@ export function ProfileModal({
   const fileRef = useRef<HTMLInputElement>(null);
   const plusSectionRef = useRef<HTMLDivElement>(null);
   const novaSectionRef = useRef<HTMLDivElement>(null);
+  const gmailSectionRef = useRef<HTMLDivElement>(null);
   const [novaBusyKey, setNovaBusyKey] = useState<string | null>(null);
 
   const [plusStatus, setPlusStatus] = useState<{
@@ -198,6 +221,14 @@ export function ProfileModal({
   const [novaPayBusy, setNovaPayBusy] = useState(false);
   const novaCheckoutRef = useRef<HTMLDivElement>(null);
 
+  const existingCleanEmail = (me.email || '').trim().toLowerCase();
+  const typedCleanEmail = email.trim().toLowerCase();
+  const needsEmailOtp = !existingCleanEmail || typedCleanEmail !== existingCleanEmail;
+  const hasActiveOtpForTypedEmail = Boolean(
+    otpChallengeId && otpExpiresAt && otpChallengedEmail === typedCleanEmail,
+  );
+  const isProfileOtpExpired = hasActiveOtpForTypedEmail && otpRemainingMs <= 0;
+
   useEffect(() => {
     if (initialSection === 'nova') {
       const id = window.setTimeout(() => {
@@ -205,7 +236,61 @@ export function ProfileModal({
       }, 120);
       return () => window.clearTimeout(id);
     }
+    if (initialSection === 'gmail') {
+      const id = window.setTimeout(() => {
+        gmailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
+      return () => window.clearTimeout(id);
+    }
   }, [initialSection]);
+
+  useEffect(() => {
+    const devId = getOrCreateOtpDeviceId();
+    apiFetch<{ nextAllowedAt?: number; cooldownRemainingMs?: number }>(
+      `/api/auth/otp/quota?deviceId=${encodeURIComponent(devId)}`,
+    )
+      .then((q) => {
+        const cooldownMs = Math.max(
+          0,
+          q.cooldownRemainingMs ?? (q.nextAllowedAt ? q.nextAllowedAt - Date.now() : 0),
+        );
+        if (cooldownMs > 0) {
+          setOtpCooldownUntil(q.nextAllowedAt || Date.now() + cooldownMs);
+          setOtpCooldownRemainingMs(cooldownMs);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!otpChallengeId || !otpExpiresAt) {
+      setOtpRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      setOtpRemainingMs(Math.max(0, otpExpiresAt - Date.now()));
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [otpChallengeId, otpExpiresAt]);
+
+  useEffect(() => {
+    if (!otpCooldownUntil || otpCooldownUntil <= Date.now()) {
+      setOtpCooldownRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, otpCooldownUntil - Date.now());
+      setOtpCooldownRemainingMs(left);
+      if (left <= 0) {
+        setOtpCooldownUntil(0);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [otpCooldownUntil]);
 
   useEffect(() => {
     if (initialPricing && Object.keys(initialPricing).length > 0) {
@@ -218,10 +303,26 @@ export function ProfileModal({
   }, [me.activeAvatarBorder]);
 
   useEffect(() => {
-    const emailOk = email.length === 0 || isValidComEmail(email);
-    const ready = password.length >= 4 && !/\s/.test(password) && !/\s/.test(email) && emailOk;
-    onTourFieldsReadyChange?.(ready);
-  }, [password, email, onTourFieldsReadyChange]);
+    const emailFormatOk = isValidComEmail(email.trim());
+    const emailVerifiedReady =
+      emailFormatOk &&
+      (!needsEmailOtp ||
+        (hasActiveOtpForTypedEmail && otpRemainingMs > 0 && /^\d{8}$/.test(otpCode.trim())));
+    const passwordReady =
+      tourMode === 'gmail'
+        ? password.length === 0 || (password.length >= 4 && !/\s/.test(password))
+        : password.length >= 4 && !/\s/.test(password);
+    onTourFieldsReadyChange?.(emailVerifiedReady && passwordReady);
+  }, [
+    password,
+    email,
+    needsEmailOtp,
+    hasActiveOtpForTypedEmail,
+    otpRemainingMs,
+    otpCode,
+    tourMode,
+    onTourFieldsReadyChange,
+  ]);
 
   useEffect(() => {
     apiFetch<{
@@ -331,12 +432,25 @@ export function ProfileModal({
     }
   }
 
+  function handleProfileEmailChange(nextVal: string) {
+    setEmail(nextVal);
+    setOtpError('');
+    if (nextVal.trim().toLowerCase() !== otpChallengedEmail) {
+      setOtpChallengeId(null);
+      setOtpChallengedEmail('');
+      setOtpExpiresAt(null);
+      setOtpRemainingMs(0);
+      setOtpCode('');
+      setOtpInfo('');
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
     consumeGoogleRedirectResult('profile').then((picked) => {
       if (cancelled || !picked) return;
-      setEmail(picked.email);
-      setSuccess(`Google hesabınızdan seçildi: ${picked.email}`);
+      handleProfileEmailChange(picked.email);
+      setSuccess(`Google hesabınızdan seçildi: ${picked.email}. İndi OTP kodu göndərərək təsdiqləyin.`);
     });
     return () => {
       cancelled = true;
@@ -351,7 +465,7 @@ export function ProfileModal({
       if ('redirected' in picked) {
         return;
       }
-      setEmail(picked.email);
+      handleProfileEmailChange(picked.email);
       setPickingGoogleEmail(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Google hesabı seçilə bilmədi');
@@ -359,18 +473,140 @@ export function ProfileModal({
     }
   }
 
+  async function handleSendProfileOtp() {
+    setOtpError('');
+    setOtpInfo('');
+    setError('');
+
+    if (!email.trim()) {
+      setOtpError('Gmail ünvanınızı daxil edin.');
+      return;
+    }
+    if (/\s/.test(email)) {
+      setOtpError('Gmail ünvanında boşluq (SPACE) ola bilməz.');
+      return;
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!isValidComEmail(cleanEmail)) {
+      setOtpError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com).');
+      return;
+    }
+    if (!needsEmailOtp) {
+      setOtpInfo('Bu Gmail ünvanı artıq hesabınızda təsdiqlənib.');
+      return;
+    }
+
+    setOtpSending(true);
+    try {
+      const devId = getOrCreateOtpDeviceId();
+      const resp = await fetch('/api/auth/otp/profile-request', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RobloxChat',
+          'x-device-id': devId,
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          deviceId: devId,
+        }),
+      });
+      const payload = (await resp.json().catch(() => ({}))) as {
+        error?: string;
+        cooldownActive?: boolean;
+        cooldownRemainingMs?: number;
+        nextAllowedAt?: number;
+        challengeId?: string;
+        passcode?: string;
+        expiresAt?: number;
+        timeText?: string;
+      };
+
+      if (!resp.ok) {
+        if (payload.cooldownActive && payload.cooldownRemainingMs) {
+          const nextAt = payload.nextAllowedAt || Date.now() + payload.cooldownRemainingMs;
+          setOtpCooldownUntil(nextAt);
+          setOtpCooldownRemainingMs(payload.cooldownRemainingMs);
+        }
+        setOtpError(payload.error || 'OTP kodu göndərilə bilmədi.');
+        return;
+      }
+
+      if (!payload.challengeId || !payload.passcode || !payload.expiresAt) {
+        setOtpError('Serverdən natamam OTP məlumatı gəldi.');
+        return;
+      }
+
+      await sendRegistrationOtpEmail({
+        email: cleanEmail,
+        passcode: payload.passcode,
+        expiresAt: payload.expiresAt,
+        fallbackTimeText: payload.timeText,
+      });
+
+      const cdMs = Math.max(
+        0,
+        payload.cooldownRemainingMs ?? (payload.nextAllowedAt ? payload.nextAllowedAt - Date.now() : 0),
+      );
+      if (cdMs > 0) {
+        setOtpCooldownUntil(payload.nextAllowedAt || Date.now() + cdMs);
+        setOtpCooldownRemainingMs(cdMs);
+      }
+
+      setOtpChallengeId(payload.challengeId);
+      setOtpChallengedEmail(cleanEmail);
+      setOtpExpiresAt(payload.expiresAt);
+      setOtpRemainingMs(Math.max(0, payload.expiresAt - Date.now()));
+      setOtpCode('');
+      setOtpInfo(
+        `${cleanEmail} ünvanına 8 rəqəmli təsdiq kodu göndərildi (bitmə saatı: ${formatOtpExpiryClock(payload.expiresAt)}).`,
+      );
+    } catch (err: unknown) {
+      setOtpError(
+        err instanceof Error
+          ? err.message
+          : 'OTP kodu göndərilə bilmədi. Gmail ünvanınızı yoxlayın.',
+      );
+    } finally {
+      setOtpSending(false);
+    }
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    setOtpError('');
     setSuccess('');
 
+    if (!email.trim()) {
+      setError('Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com).');
+      gmailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
     if (/\s/.test(email)) {
       setError('Gmail ünvanında boşluq (SPACE) ola bilməz.');
       return;
     }
-    if (email.length > 0 && !isValidComEmail(email)) {
+    if (!isValidComEmail(email.trim())) {
       setError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir.');
       return;
+    }
+
+    if (needsEmailOtp) {
+      if (!hasActiveOtpForTypedEmail) {
+        setError('Gmail ünvanını təsdiqləmək üçün əvvəlcə «OTP Göndər» düyməsinə basın.');
+        gmailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      if (isProfileOtpExpired) {
+        setError('Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən OTP kodu göndərin.');
+        return;
+      }
+      if (!/^\d{8}$/.test(otpCode.trim())) {
+        setError('Gmail ünvanınıza göndərilən 8 rəqəmli OTP təsdiq kodunu tam daxil edin.');
+        return;
+      }
     }
 
     if (isTourActive && !me.firstLoginCompleted) {
@@ -389,9 +625,11 @@ export function ProfileModal({
         themeMode,
         activeMsgTheme,
         activeAvatarBorder,
+        email: email.trim().toLowerCase(),
       };
-      if (email.length > 0) {
-        payload.email = email.trim().toLowerCase();
+      if (needsEmailOtp && otpChallengeId) {
+        payload.emailChallengeId = otpChallengeId;
+        payload.emailOtpCode = otpCode.trim();
       }
       if (password) {
         payload.password = password;
@@ -409,6 +647,13 @@ export function ProfileModal({
       });
       onUpdated(res.user);
       setPassword('');
+      setOtpChallengeId(null);
+      setOtpChallengedEmail('');
+      setOtpExpiresAt(null);
+      setOtpRemainingMs(0);
+      setOtpCode('');
+      setOtpInfo('');
+      setOtpError('');
       if (res.user.firstLoginCompleted) {
         try {
           sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
@@ -419,7 +664,7 @@ export function ProfileModal({
       }
       onTourFieldsReadyChange?.(false);
       setSuccess('Profil məlumatlarınız yadda saxlanıldı!');
-      if (isTourActive && res.user.firstLoginCompleted) {
+      if (isTourActive && (tourMode === 'gmail' ? Boolean(res.user.email) : res.user.firstLoginCompleted)) {
         onClose();
       }
     } catch (err: unknown) {
@@ -436,7 +681,7 @@ export function ProfileModal({
     try {
       await apiFetch('/api/profile/request-phone-change', { method: 'POST' });
       onPhoneRequested();
-      setSuccess('Nömrə dəyişdirmə istəyi HiChat Admin hesabına göndərildi!');
+      setSuccess('Nömrə dəyişdirmə istəyi WChat Admin hesabına göndərildi!');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'İstək göndərilə bilmədi');
     } finally {
@@ -507,7 +752,7 @@ export function ProfileModal({
   async function handleUnlockPlusTheme(themeId: MsgTheme) {
     const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
     if (myTier === 'none') {
-      setError('Bu mesaj rəngini açmaq üçün HiChat Plus və ya UltraPlus əldə edin.');
+      setError('Bu mesaj rəngini açmaq üçün WChat Plus və ya UltraPlus əldə edin.');
       plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
@@ -868,7 +1113,7 @@ export function ProfileModal({
                 {t.tempPasswordTitle}: <span className="font-mono-num select-all">{tempPassword}</span>
               </div>
               <div className="mt-0.5 text-[11px] text-amber-700/90 dark:text-amber-200/80">
-                Təhlükəsizlik üçün aşağıda yeni şifrə təyin edin. Telefon və Gmail istəyə bağlıdır.
+                Təhlükəsizlik üçün aşağıda yeni şifrə təyin edin və Gmail ünvanınızı təsdiqləyin. Telefon istəyə bağlıdır.
               </div>
             </div>
           )}
@@ -955,7 +1200,7 @@ export function ProfileModal({
                 {!phoneEditable && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
                     <span className="text-xs text-slate-600 dark:text-slate-400">
-                      Bunun üçün <strong className="text-slate-900 dark:text-white">HiChat Admin</strong>-dən icazə almalısınız
+                      Bunun üçün <strong className="text-slate-900 dark:text-white">WChat Admin</strong>-dən icazə almalısınız
                     </span>
                     <button
                       type="button"
@@ -970,19 +1215,28 @@ export function ProfileModal({
                 )}
               </div>
 
-              {/* Gmail Field (Optional during onboarding, with Google picker) */}
-              <div className="space-y-2">
+              {/* Mandatory Gmail Field with OTP Verification */}
+              <div
+                ref={gmailSectionRef}
+                data-tour="profile-gmail-section"
+                className="space-y-2.5 rounded-xl border border-slate-200/90 bg-white/80 p-3 dark:border-slate-700/80 dark:bg-slate-950/40"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label
                     htmlFor="prof-email"
                     className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
-                    {t.gmailLabel}
+                    {t.gmailLabel} *
                   </label>
                   <div className="flex items-center gap-2">
-                    {isTourActive && !me.firstLoginCompleted && (
-                      <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                        {t.optionalTag}
+                    {!needsEmailOtp ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                        <Check className="h-3 w-3" />
+                        Təsdiqlənib
+                      </span>
+                    ) : (
+                      <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300">
+                        {t.requiredTag}
                       </span>
                     )}
                     <button
@@ -993,26 +1247,139 @@ export function ProfileModal({
                     >
                       {pickingGoogleEmail ? t.pickingGoogleBtn : t.pickGoogleBtn}
                     </button>
-                    {email && (
-                      <button
-                        type="button"
-                        onClick={() => setEmail('')}
-                        className="text-[10px] font-bold text-slate-400 hover:text-red-500"
-                      >
-                        {t.skipLabel}
-                      </button>
-                    )}
                   </div>
                 </div>
                 <NoSpaceInput
                   id="prof-email"
                   type="email"
                   value={email}
-                  onChange={setEmail}
-                  placeholder="xxxxxxxx"
-                  helperText="Əlavə etsəniz boşluqsuz və sonu .com ilə bitməlidir."
+                  onChange={handleProfileEmailChange}
+                  placeholder="xxxxxxxx@gmail.com"
+                  helperText={
+                    needsEmailOtp
+                      ? 'Məcburidir: boşluqsuz və sonu .com ilə bitməlidir, sonra 8 rəqəmli OTP kodu ilə təsdiqləyin.'
+                      : 'Təsdiqlənmiş Gmail ünvanınız. Dəyişdirsəniz yenidən OTP kodu tələb olunacaq.'
+                  }
                   icon={<Mail className="h-4 w-4" />}
                 />
+
+                {needsEmailOtp && (
+                  <div className="space-y-2.5 pt-1">
+                    {!hasActiveOtpForTypedEmail ? (
+                      <button
+                        type="button"
+                        disabled={
+                          otpSending ||
+                          otpCooldownRemainingMs > 0 ||
+                          !isValidComEmail(email.trim())
+                        }
+                        onClick={handleSendProfileOtp}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-55"
+                      >
+                        {otpCooldownRemainingMs > 0 ? (
+                          <>
+                            <Clock className="h-3.5 w-3.5" />
+                            <span className="font-mono-num">
+                              Növbəti kod üçün: {formatCountdownMmSs(otpCooldownRemainingMs)}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Mail className="h-3.5 w-3.5" />
+                            <span>{otpSending ? 'Kod göndərilir...' : 'OTP Göndər'}</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div
+                          className={`rounded-xl border p-2.5 text-[11px] ${
+                            isProfileOtpExpired
+                              ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200'
+                              : 'border-blue-300/70 bg-blue-50/80 text-slate-800 dark:border-blue-500/40 dark:bg-blue-950/35 dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-bold">
+                              <ShieldCheck
+                                className={`h-3.5 w-3.5 ${
+                                  isProfileOtpExpired ? 'text-red-500' : 'text-blue-500'
+                                }`}
+                              />
+                              {isProfileOtpExpired ? 'Kodun müddəti bitdi' : '8 rəqəmli OTP Kodu'}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white ${
+                                isProfileOtpExpired
+                                  ? 'bg-red-600'
+                                  : otpRemainingMs <= 60_000
+                                    ? 'bg-amber-500 animate-pulse'
+                                    : 'bg-blue-600'
+                              }`}
+                            >
+                              <Clock className="h-3 w-3" />
+                              {formatCountdownMmSs(otpRemainingMs)}
+                            </span>
+                          </div>
+                          {otpInfo && !isProfileOtpExpired && (
+                            <p className="mt-1 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300">
+                              {otpInfo}
+                            </p>
+                          )}
+                          {isProfileOtpExpired && (
+                            <p className="mt-1 text-[11px] leading-snug">
+                              15 dəqiqəlik müddət bitdiyi üçün kod etibarsızdır. Yenidən kod göndərin.
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="relative">
+                          <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                          <input
+                            id="prof-otp-code"
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            maxLength={8}
+                            autoComplete="one-time-code"
+                            disabled={isProfileOtpExpired}
+                            value={otpCode}
+                            onKeyDown={(e) => {
+                              if (e.key === ' ') e.preventDefault();
+                            }}
+                            onChange={(e) =>
+                              setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))
+                            }
+                            placeholder="00000000"
+                            className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-center font-mono-num text-base font-extrabold tracking-[0.26em] text-slate-900 caret-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:bg-white focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:caret-white dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:bg-slate-900 dark:focus:ring-blue-500/25"
+                          />
+                        </div>
+
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={otpSending || otpCooldownRemainingMs > 0}
+                            onClick={handleSendProfileOtp}
+                            className="inline-flex items-center gap-1 font-mono-num text-[11px] font-bold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${otpSending ? 'animate-spin' : ''}`} />
+                            {otpSending
+                              ? 'Göndərilir...'
+                              : otpCooldownRemainingMs > 0
+                                ? `Yenidən göndər (${formatCountdownMmSs(otpCooldownRemainingMs)})`
+                                : 'Yenidən kod göndər'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {otpError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                        {otpError}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1065,7 +1432,7 @@ export function ProfileModal({
                   1. Safari-də aşağıdakı <strong className="inline-flex items-center gap-1"><Share className="inline h-3 w-3" /> Paylaş</strong> düyməsinə toxunun və <strong>"Ana Ekrana Əlavə Et"</strong> seçin.
                 </p>
                 <p className="leading-relaxed">
-                  2. Ana ekranda yaranan <strong>HiChat</strong> ikonundan açın və bildirişlərə icazə verin.
+                  2. Ana ekranda yaranan <strong>WChat</strong> ikonundan açın və bildirişlərə icazə verin.
                 </p>
               </div>
             ) : (
@@ -1569,7 +1936,7 @@ export function ProfileModal({
             );
           })()}
 
-          {/* HiChat Plus & UltraPlus Subscription Storefront */}
+          {/* WChat Plus & UltraPlus Subscription Storefront */}
           {(() => {
             const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
             const myNovaBalance = Math.max(0, Math.floor(me.novaBalance ?? 0));
@@ -1610,13 +1977,13 @@ export function ProfileModal({
 
             return (
               <div
-                id="hichat-plus-card"
+                id="wchat-plus-card"
                 ref={plusSectionRef}
                 className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                    HiChat Plus və UltraPlus Abunəlikləri
+                    WChat Plus və UltraPlus Abunəlikləri
                   </span>
                   {myTier !== 'none' && (plusStatus?.expiresAt || me.plusInfo?.expiresAt) && (
                     <span className="font-mono-num text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
@@ -1638,7 +2005,7 @@ export function ProfileModal({
                           <PlusBadge sizeClass="h-7 w-7" />
                           <div>
                             <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
-                              <span>HiChat Plus</span>
+                              <span>WChat Plus</span>
                               {myTier === 'plus' && (
                                 <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
                                   Aktivdir
@@ -1698,14 +2065,14 @@ export function ProfileModal({
                           <CreditCard className="h-3.5 w-3.5" />
                           {myTier === 'plus'
                             ? `Plus uzat (${plusNextPrice.toFixed(2)} ₼)`
-                            : `HiChat Plus al (${plusNextPrice.toFixed(2)} ₼)`}
+                            : `WChat Plus al (${plusNextPrice.toFixed(2)} ₼)`}
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={novaBusyKey === 'plus:plus'}
                         onClick={() =>
-                          handlePurchaseWithNova('plus', undefined, 'HiChat Plus', plusNovaCost)
+                          handlePurchaseWithNova('plus', undefined, 'WChat Plus', plusNovaCost)
                         }
                         className={`inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-extrabold transition ${
                           myNovaBalance >= plusNovaCost
@@ -1803,7 +2170,7 @@ export function ProfileModal({
                           handlePurchaseWithNova(
                             'ultraplus',
                             undefined,
-                            'HiChat UltraPlus',
+                            'WChat UltraPlus',
                             ultraNovaCost,
                           )
                         }
@@ -2054,7 +2421,7 @@ export function ProfileModal({
                       }
                       setError(
                         isPlusTheme
-                          ? 'Bu rəngi açmaq üçün HiChat Plus və ya UltraPlus əldə edin.'
+                          ? 'Bu rəngi açmaq üçün WChat Plus və ya UltraPlus əldə edin.'
                           : 'Bütün mesaj rənglərini açmaq üçün UltraPlus əldə edin.',
                       );
                       plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });

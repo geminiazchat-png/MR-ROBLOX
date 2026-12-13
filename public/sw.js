@@ -1,5 +1,5 @@
 /* eslint-disable no-restricted-globals */
-// HiChat Service Worker — Cross-platform Web Push (iOS 16.4+ PWA & Android Chrome)
+// WChat Service Worker — Cross-platform Web Push (iOS 16.4+ PWA & Android Chrome)
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -51,7 +51,7 @@ self.addEventListener('push', (event) => {
     } catch {
       try {
         const txt = event.data.text();
-        data = { kind: 'message', senderName: 'HiChat', preview: txt, msgType: 'text' };
+        data = { kind: 'message', senderName: 'WChat', preview: txt, msgType: 'text' };
       } catch {
         data = null;
       }
@@ -183,7 +183,7 @@ self.addEventListener('push', (event) => {
         return;
       }
 
-      // kind === 'message' — Do not trigger OS notification if user currently has HiChat open & visible
+      // kind === 'message' — Do not trigger OS notification if user currently has WChat open & visible
       try {
         const clientsList = await self.clients.matchAll({
           type: 'window',

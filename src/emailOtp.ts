@@ -2,6 +2,24 @@ export const EMAILJS_PUBLIC_KEY = 'LD5DPvJ20wrLNuK4q';
 export const EMAILJS_SERVICE_ID = 'service_2zl1igd';
 export const EMAILJS_TEMPLATE_ID = 'template_7om9pcg';
 export const EMAILJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js';
+export const OTP_DEVICE_ID_KEY = 'hichat_otp_dev_id_v1';
+
+export function getOrCreateOtpDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(OTP_DEVICE_ID_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const created =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(OTP_DEVICE_ID_KEY, created);
+    return created;
+  } catch {
+    return 'dev_fallback_client';
+  }
+}
 
 interface EmailJsGlobal {
   init: (opts: string | { publicKey: string }) => void;

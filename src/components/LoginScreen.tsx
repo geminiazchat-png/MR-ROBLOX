@@ -21,6 +21,7 @@ import { ASSETS, apiFetch } from '../api';
 import {
   formatCountdownMmSs,
   formatOtpExpiryClock,
+  getOrCreateOtpDeviceId,
   sendRegistrationOtpEmail,
 } from '../emailOtp';
 import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
@@ -35,7 +36,6 @@ interface LoginScreenProps {
 
 const REG_REQ_STORAGE_KEY = 'hichat_reg_req_v1';
 const OTP_DRAFT_STORAGE_KEY = 'hichat_otp_reg_draft_v1';
-const OTP_DEVICE_ID_KEY = 'hichat_otp_dev_id_v1';
 export const TEMP_PASSWORD_STORAGE_KEY = 'hichat_temp_password_v1';
 
 interface SavedRegistrationRequest {
@@ -120,23 +120,6 @@ function saveOtpDraft(draft: SavedOtpDraft | null) {
     }
   } catch {
     // Ignore storage write errors
-  }
-}
-
-function getOrCreateOtpDeviceId(): string {
-  try {
-    const existing = localStorage.getItem(OTP_DEVICE_ID_KEY);
-    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
-      return existing;
-    }
-    const created =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
-    localStorage.setItem(OTP_DEVICE_ID_KEY, created);
-    return created;
-  } catch {
-    return 'dev_fallback_client';
   }
 }
 
@@ -674,7 +657,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           animate={{ scale: 1, opacity: 0.88 }}
           transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
           src={ASSETS.loginHero}
-          alt="HiChat"
+          alt="WChat"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover"
         />
@@ -688,9 +671,9 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           >
             <img
               src={ASSETS.logo}
-              alt="HiChat"
+              alt="WChat"
               referrerPolicy="no-referrer"
-              className="h-12 w-auto object-contain"
+              className="h-14 w-14 object-contain drop-shadow-md"
             />
           </motion.div>
           <motion.h1
@@ -724,9 +707,9 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           <div className="mb-5 flex items-center justify-between gap-2">
             <img
               src={ASSETS.logo}
-              alt="HiChat"
+              alt="WChat"
               referrerPolicy="no-referrer"
-              className="h-9 w-auto object-contain lg:hidden"
+              className="h-10 w-10 object-contain lg:hidden"
             />
             <div className="hidden lg:flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
               <Globe className="h-3.5 w-3.5 text-blue-500" />
@@ -1025,26 +1008,13 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             </>
           ) : (
             <>
-              <div className="mb-4 flex items-start justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-2xl font-bold tracking-tight">
-                    {t.registerTitle}
-                  </h2>
-                  <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                    {t.registerSub}
-                  </p>
-                </div>
-                {quota && (
-                  <span
-                    className={`shrink-0 rounded-lg border px-2 py-1 font-mono-num text-[10px] font-bold ${
-                      quota.limitReached
-                        ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300'
-                        : 'border-emerald-300/70 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    }`}
-                  >
-                    Günlük: {quota.remaining}/{quota.limit}
-                  </span>
-                )}
+              <div className="mb-4">
+                <h2 className="font-display text-2xl font-bold tracking-tight">
+                  {t.registerTitle}
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                  {t.registerSub}
+                </p>
               </div>
 
               {nextDayResumeMsg && (

@@ -435,7 +435,7 @@ export function AdminModal({
       });
       await loadOverview();
       onDataChanged();
-      const label = tier === 'ultraplus' ? 'UltraPlus' : 'HiChat Plus';
+      const label = tier === 'ultraplus' ? 'UltraPlus' : 'WChat Plus';
       flashStatus(
         nextActive
           ? `${u.username} üçün ${label} (1 ay) aktiv edildi!`
@@ -711,8 +711,8 @@ export function AdminModal({
       onDataChanged();
       flashStatus(
         decision === 'approved'
-          ? 'HiChat Plus ödənişi təsdiqləndi və abunəlik aktiv edildi!'
-          : 'HiChat Plus sorğusu rədd edildi.',
+          ? 'WChat Plus ödənişi təsdiqləndi və abunəlik aktiv edildi!'
+          : 'WChat Plus sorğusu rədd edildi.',
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
@@ -1052,7 +1052,7 @@ export function AdminModal({
 
   async function handleBoostFollowers(mode: 'add' | 'remove') {
     if (!selectedRoAccountId) {
-      setErrorMsg('Zəhmət olmasa HiScroll profili seçin');
+      setErrorMsg('Zəhmət olmasa WScroll profili seçin');
       return;
     }
     const qty = Math.floor(Number(followerAmount));
@@ -1284,7 +1284,7 @@ export function AdminModal({
             }`}
           >
             <Clapperboard className="h-3.5 w-3.5" />
-            HiScroll İdarəsi ({roAccounts.length})
+            WScroll İdarəsi ({roAccounts.length})
           </button>
         </div>
 
@@ -1384,7 +1384,7 @@ export function AdminModal({
                           <th className="px-4 py-3 font-semibold">Parol</th>
                           <th className="px-4 py-3 font-semibold">Telefon nömrəsi</th>
                           <th className="px-4 py-3 font-semibold">Tiklər (max 3)</th>
-                          <th className="px-4 py-3 font-semibold">HiChat Plus</th>
+                          <th className="px-4 py-3 font-semibold">WChat Plus</th>
                           <th className="px-4 py-3 font-semibold">Rənglər və Temalar</th>
                           <th className="px-4 py-3 text-right font-semibold">Əməliyyatlar</th>
                         </tr>
@@ -1417,7 +1417,7 @@ export function AdminModal({
                                       />
                                     </div>
                                     <div className="text-[11px] text-slate-500">
-                                      {u.role === 'admin' ? 'Admin (HiChat)' : 'İstifadəçi'}
+                                      {u.role === 'admin' ? 'Admin (WChat)' : 'İstifadəçi'}
                                     </div>
                                   </div>
                                 </div>
@@ -2299,7 +2299,7 @@ export function AdminModal({
                           {me.username} hesabından hamıya duyuru göndər
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Bu mesaj bütün HiChat istifadəçilərinə canlı bildiriş və banner kimi dərhal çatacaq.
+                          Bu mesaj bütün WChat istifadəçilərinə canlı bildiriş və banner kimi dərhal çatacaq.
                         </p>
                       </div>
                     </div>
@@ -2385,12 +2385,12 @@ export function AdminModal({
                   exit={{ opacity: 0, y: -8 }}
                   className="space-y-6"
                 >
-                  {/* HiChat Plus & UltraPlus Ödəniş Sorğuları */}
+                  {/* WChat Plus & UltraPlus Ödəniş Sorğuları */}
                   <div className="space-y-3">
                     <div className="flex items-center gap-2">
                       <UltraPlusBadge sizeClass="h-4 w-4" />
                       <h3 className="font-display text-sm font-bold">
-                        HiChat Plus və UltraPlus Ödəniş Sorğuları
+                        WChat Plus və UltraPlus Ödəniş Sorğuları
                       </h3>
                     </div>
                     {plusRequests.length === 0 ? (
@@ -2946,7 +2946,7 @@ export function AdminModal({
                     );
                     const catTitle =
                       cat === 'plus'
-                        ? 'HiChat Plus & UltraPlus'
+                        ? 'WChat Plus & UltraPlus'
                         : cat === 'nova'
                           ? 'NOVA Paketləri'
                           : cat === 'theme'
@@ -3186,10 +3186,10 @@ export function AdminModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display text-sm font-bold">
-                        HiScroll Takipçi, Baxış və Bəyənmə İdarəetməsi
+                        WScroll Takipçi, Baxış və Bəyənmə İdarəetməsi
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        İstənilən HiScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.
+                        İstənilən WScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.
                       </p>
                     </div>
                     <button
@@ -3204,7 +3204,7 @@ export function AdminModal({
 
                   {roAccounts.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hələ heç bir HiScroll hesabı yaradılmayıb.
+                      Hələ heç bir WScroll hesabı yaradılmayıb.
                     </div>
                   ) : (
                     (() => {
@@ -3221,7 +3221,7 @@ export function AdminModal({
                           <div className="rounded-2xl border border-slate-200 p-4 space-y-4 dark:border-slate-800">
                             <div>
                               <label className="mb-1.5 block text-xs font-bold">
-                                1. HiScroll Profilini seçin
+                                1. WScroll Profilini seçin
                               </label>
                               <select
                                 value={selectedAcc?.id || ''}
@@ -3273,7 +3273,7 @@ export function AdminModal({
                                   onClick={() =>
                                     copyPassword(selectedAcc.id, selectedAcc.passwordPlain)
                                   }
-                                  title="HiScroll şifrəsini kopyala"
+                                  title="WScroll şifrəsini kopyala"
                                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-slate-200/70 dark:border-slate-700 dark:hover:bg-slate-800"
                                 >
                                   {copiedUserId === selectedAcc.id ? (

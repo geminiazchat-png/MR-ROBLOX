@@ -215,7 +215,7 @@ export function CallOverlay({
             <div className="flex min-w-0 items-center gap-2 rounded-2xl bg-black/30 px-3 py-1.5 backdrop-blur-md border border-white/10">
               <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
               <span className="truncate text-xs font-semibold text-white/90">
-                {call.isVideo ? 'HiChat · Görüntülü Zəng' : 'HiChat · Səsli Zəng'}
+                {call.isVideo ? 'WChat · Görüntülü Zəng' : 'WChat · Səsli Zəng'}
               </span>
             </div>
 

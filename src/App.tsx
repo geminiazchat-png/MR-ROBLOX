@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { apiFetch } from './api';
 import { setCallDeviceProfile } from './callKeepAlive';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { DeviceOnboardingModal } from './components/DeviceOnboardingModal';
 import { LoginScreen } from './components/LoginScreen';
+import { PromptNoticeModal } from './components/PromptNoticeModal';
 import {
   getSelectedDevice,
   hasCompletedDeviceOnboarding,
   resetDeviceOnboarding,
 } from './deviceProfile';
+import { peekGoogleRedirectContext } from './firebaseClient';
 import { registerServiceWorker } from './pushNotifications';
 import { UserMe } from './types';
 
@@ -18,8 +20,28 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [deviceModalStep, setDeviceModalStep] = useState<1 | 3>(1);
+  const [devicePromptOpen, setDevicePromptOpen] = useState(false);
+  const [gmailPromptOpen, setGmailPromptOpen] = useState(false);
+  const [gmailOnboardingTrigger, setGmailOnboardingTrigger] = useState(0);
+  const promptedGmailUserIdRef = useRef<string | null>(null);
+
+  const maybePromptMissingGmail = useCallback((user: UserMe, isNewRegistration = false) => {
+    if (
+      !isNewRegistration &&
+      user.firstLoginCompleted &&
+      !user.email &&
+      peekGoogleRedirectContext() !== 'profile' &&
+      promptedGmailUserIdRef.current !== user.id
+    ) {
+      promptedGmailUserIdRef.current = user.id;
+      setGmailPromptOpen(true);
+    }
+  }, []);
 
   const handleLoggedOut = useCallback(() => {
+    promptedGmailUserIdRef.current = null;
+    setDevicePromptOpen(false);
+    setGmailPromptOpen(false);
     setMe(null);
   }, []);
 
@@ -29,6 +51,7 @@ export default function App() {
 
     const openListener = (ev: Event) => {
       const custom = ev as CustomEvent<{ step?: 1 | 3 }>;
+      setDevicePromptOpen(false);
       setDeviceModalStep(custom.detail?.step === 3 ? 3 : 1);
       setDeviceModalOpen(true);
     };
@@ -48,6 +71,7 @@ export default function App() {
         }
         sessionStorage.setItem('rc_tab_alive', '1');
         setMe(res.user);
+        maybePromptMissingGmail(res.user, false);
       })
       .catch(() => {
         setMe(null);
@@ -59,7 +83,7 @@ export default function App() {
     return () => {
       window.removeEventListener('rc-open-device-onboarding', openListener);
     };
-  }, []);
+  }, [maybePromptMissingGmail]);
 
   // Keep <html> .dark class & viewport/iOS status bar synchronized with user's themeMode
   useEffect(() => {
@@ -82,17 +106,24 @@ export default function App() {
   if (booting) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#0B0F17] text-slate-200">
-        <div className="text-sm font-semibold tracking-wide">HiChat yüklənir...</div>
+        <div className="text-sm font-semibold tracking-wide">WChat yüklənir...</div>
       </div>
     );
   }
+
+  const activePromptKind = devicePromptOpen
+    ? 'device'
+    : gmailPromptOpen
+      ? 'gmail'
+      : null;
 
   return (
     <MotionConfig reducedMotion="user">
       {me ? (
         <ChatWorkspace
           initialMe={me}
-          pauseTour={deviceModalOpen}
+          pauseTour={devicePromptOpen || deviceModalOpen || gmailPromptOpen}
+          openGmailOnboardingTrigger={gmailOnboardingTrigger}
           onMeChange={setMe}
           onLoggedOut={handleLoggedOut}
         />
@@ -101,13 +132,34 @@ export default function App() {
           onSuccess={(user, opts) => {
             if (opts?.isNewRegistration) {
               resetDeviceOnboarding();
-              setDeviceModalStep(1);
-              setDeviceModalOpen(true);
+              setDevicePromptOpen(true);
+            } else {
+              maybePromptMissingGmail(user, false);
             }
             setMe(user);
           }}
         />
       )}
+      <PromptNoticeModal
+        kind={activePromptKind}
+        onConfirm={() => {
+          if (activePromptKind === 'device') {
+            setDevicePromptOpen(false);
+            setDeviceModalStep(1);
+            setDeviceModalOpen(true);
+          } else if (activePromptKind === 'gmail') {
+            setGmailPromptOpen(false);
+            setGmailOnboardingTrigger((n) => n + 1);
+          }
+        }}
+        onDismiss={() => {
+          if (activePromptKind === 'device') {
+            setDevicePromptOpen(false);
+          } else if (activePromptKind === 'gmail') {
+            setGmailPromptOpen(false);
+          }
+        }}
+      />
       <DeviceOnboardingModal
         open={deviceModalOpen}
         initialStep={deviceModalStep}
