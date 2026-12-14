@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'motion/react';
 import { ShieldCheck, Smartphone, X } from 'lucide-react';
+import { useTr } from '../i18n';
 
 export type PromptNoticeKind = 'device' | 'gmail';
 
@@ -49,6 +50,8 @@ export function PromptNoticeModal({
   onConfirm,
   onDismiss,
 }: PromptNoticeModalProps) {
+  const tr = useTr();
+
   return (
     <AnimatePresence>
       {kind && (() => {
@@ -75,14 +78,14 @@ export function PromptNoticeModal({
               <div className="relative h-32 sm:h-36 w-full overflow-hidden bg-slate-900">
                 <img
                   src={meta.imageUrl}
-                  alt={meta.imageAlt}
+                  alt={tr(meta.imageAlt)}
                   className="h-full w-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/15 to-transparent" />
                 <button
                   type="button"
                   onClick={onDismiss}
-                  aria-label="Bağla"
+                  aria-label={tr('Bağla')}
                   className="absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white/85 backdrop-blur-sm transition hover:bg-black/65 hover:text-white"
                 >
                   <X className="h-4 w-4" />
@@ -101,10 +104,10 @@ export function PromptNoticeModal({
               {/* Compact info & actions */}
               <div className="p-4 sm:p-5">
                 <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
-                  {meta.title}
+                  {tr(meta.title)}
                 </h3>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {meta.body}
+                  {tr(meta.body)}
                 </p>
 
                 <div className="mt-4 flex items-center gap-2.5">
@@ -113,14 +116,14 @@ export function PromptNoticeModal({
                     onClick={onDismiss}
                     className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
-                    {meta.dismissLabel}
+                    {tr(meta.dismissLabel)}
                   </button>
                   <button
                     type="button"
                     onClick={onConfirm}
                     className={`flex-[1.35] rounded-xl px-4 py-2.5 text-xs font-extrabold text-white shadow-md transition active:scale-[0.98] ${meta.accentClass}`}
                   >
-                    {meta.confirmLabel}
+                    {tr(meta.confirmLabel)}
                   </button>
                 </div>
               </div>

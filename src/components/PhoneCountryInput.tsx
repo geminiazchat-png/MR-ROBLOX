@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
+import { useTr } from '../i18n';
 import { PHONE_COUNTRIES } from '../types';
 import { CountryFlag } from './CountryFlag';
 
@@ -42,6 +43,7 @@ export function PhoneCountryInput({
   helperText,
   autoComplete = 'tel',
 }: PhoneCountryInputProps) {
+  const tr = useTr();
   const { dialCode, local } = splitPhoneCountry(value);
   const selectedCountry =
     PHONE_COUNTRIES.find((c) => c.dialCode === dialCode) || PHONE_COUNTRIES[0];
@@ -98,7 +100,7 @@ export function PhoneCountryInput({
           <button
             type="button"
             disabled={disabled}
-            aria-label="Country code"
+            aria-label={tr('Country code')}
             aria-expanded={open}
             aria-haspopup="listbox"
             onClick={() => !disabled && setOpen((v) => !v)}
@@ -114,7 +116,7 @@ export function PhoneCountryInput({
           {open && !disabled && (
             <ul
               role="listbox"
-              aria-label="Country dial codes"
+              aria-label={tr('Country dial codes')}
               className="absolute left-0 top-full z-50 mt-1.5 max-h-60 min-w-[132px] overflow-y-auto overscroll-contain rounded-xl border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
             >
               {PHONE_COUNTRIES.map((c) => {

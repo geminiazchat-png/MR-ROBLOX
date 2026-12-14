@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTr } from '../i18n';
 import { BorderId } from '../types';
 import { AvatarBorderFrame } from './AvatarBorderFrame';
 
@@ -29,6 +30,7 @@ export function Avatar({
   className = '',
   onClick,
 }: AvatarProps) {
+  const tr = useTr();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
@@ -62,7 +64,7 @@ export function Avatar({
       </AvatarBorderFrame>
       {typeof online === 'boolean' && (
         <span
-          title={online ? 'Onlayn' : 'Oflayn'}
+          title={online ? tr('Onlayn') : tr('Oflayn')}
           className={`absolute -right-0.5 -bottom-0.5 z-20 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900 ${
             online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
           }`}

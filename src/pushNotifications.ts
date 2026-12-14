@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from './api';
+import { translateText } from './i18n';
 
 export type PushCapabilityStatus =
   | 'unsupported'
@@ -181,7 +182,7 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 
 async function subscribeWithRegistration(reg: ServiceWorkerRegistration): Promise<void> {
   const { publicKey } = await apiFetch<{ publicKey: string }>('/api/push/vapid-public-key');
-  if (!publicKey) throw new Error('Bildiriş açarı tapılmadı');
+  if (!publicKey) throw new Error(translateText('Bildiriş açarı tapılmadı'));
 
   let sub = await reg.pushManager.getSubscription();
   if (!sub) {
@@ -193,7 +194,7 @@ async function subscribeWithRegistration(reg: ServiceWorkerRegistration): Promis
 
   const json = sub.toJSON();
   if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
-    throw new Error('Cihaz bildiriş abunəliyi yaradıla bilmədi');
+    throw new Error(translateText('Cihaz bildiriş abunəliyi yaradıla bilmədi'));
   }
 
   await apiFetch('/api/push/subscribe', {
@@ -236,23 +237,25 @@ export async function requestAndEnablePush(): Promise<{
     return {
       ok: false,
       status: current,
-      error:
+      error: translateText(
         'iPhone-da bildiriş almaq üçün əvvəlcə Safari-də Paylaş -> "Ana Ekrana Əlavə Et" edin və tətbiqi Ana ekrandan açın.',
+      ),
     };
   }
   if (current === 'unsupported') {
     return {
       ok: false,
       status: current,
-      error: 'Bu brauzer telefon bildirişlərini dəstəkləmir.',
+      error: translateText('Bu brauzer telefon bildirişlərini dəstəkləmir.'),
     };
   }
   if (current === 'denied') {
     return {
       ok: false,
       status: current,
-      error:
+      error: translateText(
         'Bildiriş icazəsi əvvəllər rədd edilib. Telefonunuzun/brauzerinizin ayarlarından WChat bildirişlərinə icazə verin.',
+      ),
     };
   }
 
@@ -262,7 +265,7 @@ export async function requestAndEnablePush(): Promise<{
       return {
         ok: false,
         status: 'unsupported',
-        error: 'Service Worker işə salına bilmədi.',
+        error: translateText('Service Worker işə salına bilmədi.'),
       };
     }
 
@@ -273,8 +276,8 @@ export async function requestAndEnablePush(): Promise<{
         status: permission === 'denied' ? 'denied' : 'default',
         error:
           permission === 'denied'
-            ? 'Bildiriş icazəsi bloklandı. Ayarlardan icazə verə bilərsiniz.'
-            : 'Bildiriş icazəsi təsdiqlənmədi.',
+            ? translateText('Bildiriş icazəsi bloklandı. Ayarlardan icazə verə bilərsiniz.')
+            : translateText('Bildiriş icazəsi təsdiqlənmədi.'),
       };
     }
 
@@ -285,7 +288,9 @@ export async function requestAndEnablePush(): Promise<{
       ok: false,
       status: getPushCapabilityStatus(),
       error:
-        err instanceof Error ? err.message : 'Bildiriş abunəliyi aktiv edilə bilmədi.',
+        err instanceof Error
+          ? err.message
+          : translateText('Bildiriş abunəliyi aktiv edilə bilmədi.'),
     };
   }
 }

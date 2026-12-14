@@ -3,6 +3,7 @@
 // while keeping calls active until the browser/PWA itself is closed.
 
 import { DeviceType, getSelectedDevice } from './deviceProfile';
+import { translateText } from './i18n';
 
 let audioCtx: AudioContext | null = null;
 let oscNode: OscillatorNode | null = null;
@@ -230,7 +231,7 @@ export function startCallKeepAlive(
         ms.metadata = new MediaMetadata({
           title: peerTitle,
           artist: 'WChat',
-          album: isVideo ? 'Canlı Görüntülü Zəng' : 'Canlı Səsli Zəng',
+          album: translateText(isVideo ? 'Canlı Görüntülü Zəng' : 'Canlı Səsli Zəng'),
         });
       }
       ms.playbackState = 'playing';

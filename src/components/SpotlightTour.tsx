@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowDown, ArrowRight, ArrowUp, KeyRound } from 'lucide-react';
-import { useT } from '../i18n';
+import { useT, useTr } from '../i18n';
 
 interface SpotlightTourProps {
   step: 1 | 2 | 3;
@@ -24,6 +24,7 @@ export function SpotlightTour({
   onAdvanceToSave,
 }: SpotlightTourProps) {
   const t = useT();
+  const tr = useTr();
   const [box, setBox] = useState<TargetBox | null>(null);
 
   const stepInfo = (
@@ -31,18 +32,18 @@ export function SpotlightTour({
       ? {
           1: {
             selector: '[data-tour="profile-btn"]',
-            title: 'Addım 1 / 3 — Profilə daxil olun',
-            body: 'Hesabınızı güvənli etmək üçün Profilə daxil olub Gmail ünvanınızı əlavə edin.',
+            title: tr('Addım 1 / 3 — Profilə daxil olun'),
+            body: tr('Hesabınızı güvənli etmək üçün Profilə daxil olub Gmail ünvanınızı əlavə edin.'),
           },
           2: {
             selector: '[data-tour="profile-gmail-section"]',
-            title: 'Addım 2 / 3 — Gmail və OTP Kodu',
-            body: 'Gmail ünvanınızı daxil edib «OTP Göndər» düyməsinə basın və gələn 8 rəqəmli kodu yazın.',
+            title: tr('Addım 2 / 3 — Gmail və OTP Kodu'),
+            body: tr('Gmail ünvanınızı daxil edib «OTP Göndər» düyməsinə basın və gələn 8 rəqəmli kodu yazın.'),
           },
           3: {
             selector: '[data-tour="profile-save"]',
-            title: 'Addım 3 / 3 — Yadda saxlayın',
-            body: 'Gmail ünvanınızı təsdiqləmək üçün «Yadda saxla» düyməsinə basın.',
+            title: tr('Addım 3 / 3 — Yadda saxlayın'),
+            body: tr('Gmail ünvanınızı təsdiqləmək üçün «Yadda saxla» düyməsinə basın.'),
           },
         }
       : {

@@ -1,3 +1,5 @@
+import { translateText } from './i18n';
+
 export async function requestMediaStream(
   constraints: MediaStreamConstraints,
 ): Promise<MediaStream> {
@@ -7,7 +9,7 @@ export async function requestMediaStream(
     typeof navigator.mediaDevices.getUserMedia !== 'function'
   ) {
     throw new Error(
-      'Brauzeriniz kamera və ya mikrofon girişini dəstəkləmir.',
+      translateText('Brauzeriniz kamera və ya mikrofon girişini dəstəkləmir.'),
     );
   }
 
@@ -38,21 +40,23 @@ function formatMediaErrorMessage(name?: string, rawMessage?: string): string {
   switch (name) {
     case 'NotAllowedError':
     case 'PermissionDeniedError':
-      return 'İcazə rədd edilib. Brauzerin yuxarı hissəsindəki kamera/mikrofon işarəsindən icazəni aktiv edin.';
+      return translateText(
+        'İcazə rədd edilib. Brauzerin yuxarı hissəsindəki kamera/mikrofon işarəsindən icazəni aktiv edin.',
+      );
     case 'NotFoundError':
     case 'DevicesNotFoundError':
-      return 'Cihazınızda aktiv mikrofon və ya kamera tapılmadı.';
+      return translateText('Cihazınızda aktiv mikrofon və ya kamera tapılmadı.');
     case 'NotReadableError':
     case 'TrackStartError':
-      return 'Mikrofon və ya kamera başqa tətbiq tərəfindən istifadə olunur.';
+      return translateText('Mikrofon və ya kamera başqa tətbiq tərəfindən istifadə olunur.');
     case 'SecurityError':
-      return 'Təhlükəsizlik məhdudiyyəti: mikrofon/kamera yalnız HTTPS üzərində işləyir.';
+      return translateText('Təhlükəsizlik məhdudiyyəti: mikrofon/kamera yalnız HTTPS üzərində işləyir.');
     case 'AbortError':
-      return 'Cihaza qoşulma dayandırıldı. Yenidən cəhd edin.';
+      return translateText('Cihaza qoşulma dayandırıldı. Yenidən cəhd edin.');
     default:
       return rawMessage
-        ? `Cihaz xətası: ${rawMessage}`
-        : 'Mikrofon və ya kameraya qoşulmaq mümkün olmadı.';
+        ? translateText('Cihaz xətası: {rawMessage}', undefined, { rawMessage })
+        : translateText('Mikrofon və ya kameraya qoşulmaq mümkün olmadı.');
   }
 }
 

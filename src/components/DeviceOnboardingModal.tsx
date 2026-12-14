@@ -24,6 +24,7 @@ import {
   setSelectedDevice,
 } from '../deviceProfile';
 import { setCallDeviceProfile } from '../callKeepAlive';
+import { useTr } from '../i18n';
 import { usePWAInstall } from '../pushNotifications';
 
 interface DeviceOnboardingModalProps {
@@ -49,6 +50,7 @@ export function DeviceOnboardingModal({
   onComplete,
   onClose,
 }: DeviceOnboardingModalProps) {
+  const tr = useTr();
   const { canInstall, isInstalled, promptInstall } = usePWAInstall();
   const [step, setStep] = useState<1 | 2 | 3>(initialStep);
   const [category, setCategory] = useState<DeviceCategory>(() =>
@@ -96,7 +98,7 @@ export function DeviceOnboardingModal({
     setCallDeviceProfile(device);
 
     if (isInstalled) {
-      setInstallFeedback('Tətbiq artıq Ana Ekrana / Cihaza quraşdırılıb!');
+      setInstallFeedback(tr('Tətbiq artıq Ana Ekrana / Cihaza quraşdırılıb!'));
       return;
     }
 
@@ -105,9 +107,9 @@ export function DeviceOnboardingModal({
       try {
         const accepted = await promptInstall();
         if (accepted) {
-          setInstallFeedback('WChat uğurla Ana Ekrana əlavə edildi!');
+          setInstallFeedback(tr('WChat uğurla Ana Ekrana əlavə edildi!'));
         } else {
-          setInstallFeedback('Quraşdırma ləğv edildi. Aşağıdakı qısa yolla da əlavə edə bilərsiniz.');
+          setInstallFeedback(tr('Quraşdırma ləğv edildi. Aşağıdakı qısa yolla da əlavə edə bilərsiniz.'));
         }
       } finally {
         setInstalling(false);
@@ -117,19 +119,19 @@ export function DeviceOnboardingModal({
 
     if (device === 'iphone') {
       setInstallFeedback(
-        'iPhone Safari-də aşağıdakı Paylaş (↑) düyməsini sıxıb "Ana Ekrana Əlavə Et" seçin.',
+        tr('iPhone Safari-də aşağıdakı Paylaş (↑) düyməsini sıxıb "Ana Ekrana Əlavə Et" seçin.'),
       );
     } else if (device === 'macos') {
       setInstallFeedback(
-        'macOS Safari-də yuxarı menyudan File → "Add to Dock..." (və ya Chrome-da ünvan sətirində Quraşdır ikonu) seçin.',
+        tr('macOS Safari-də yuxarı menyudan File → "Add to Dock..." (və ya Chrome-da ünvan sətirində Quraşdır ikonu) seçin.'),
       );
     } else if (device === 'windows') {
       setInstallFeedback(
-        'Brauzerin yuxarı sağ küncündə (ünvan sətirində) Quraşdır / (+) ikonuna və ya 3-nöqtə → "Tətbiqi quraşdır" seçiminə klikləyin.',
+        tr('Brauzerin yuxarı sağ küncündə (ünvan sətirində) Quraşdır / (+) ikonuna və ya 3-nöqtə → "Tətbiqi quraşdır" seçiminə klikləyin.'),
       );
     } else {
       setInstallFeedback(
-        'Android Chrome-da sağ yuxarıdakı 3-nöqtə (⋮) menyusuna basıb "Ana ekrana əlavə et" / "Tətbiqi quraşdır" seçin.',
+        tr('Android Chrome-da sağ yuxarıdakı 3-nöqtə (⋮) menyusuna basıb "Ana ekrana əlavə et" / "Tətbiqi quraşdır" seçin.'),
       );
     }
   }
@@ -167,7 +169,7 @@ export function DeviceOnboardingModal({
                 type="button"
                 onClick={() => setStep(step === 3 ? 2 : 1)}
                 className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-slate-200 transition hover:bg-white/20"
-                title="Geri"
+                title={tr('Geri')}
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -178,7 +180,7 @@ export function DeviceOnboardingModal({
             )}
             <div>
               <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                WChat • Addım {step} / 3
+                {tr('WChat • Addım {step} / 3', { step })}
               </p>
               <div className="mt-1 flex items-center gap-1.5">
                 {[1, 2, 3].map((idx) => (
@@ -202,7 +204,7 @@ export function DeviceOnboardingModal({
               type="button"
               onClick={onClose}
               className="rounded-xl p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
-              title="Bağla"
+              title={tr('Bağla')}
             >
               <X className="h-5 w-5" />
             </button>
@@ -222,10 +224,10 @@ export function DeviceOnboardingModal({
               >
                 <div className="mb-5 text-center">
                   <h2 className="text-2xl font-extrabold tracking-tight text-white">
-                    Cihaz seç
+                    {tr('Cihaz seç')}
                   </h2>
                   <p className="mt-1 text-sm text-slate-400">
-                    Mobil və ya Kompüter seçin — seçiminiz yadda saxlanılacaq
+                    {tr('Mobil və ya Kompüter seçin — seçiminiz yadda saxlanılacaq')}
                   </p>
                 </div>
 
@@ -241,19 +243,19 @@ export function DeviceOnboardingModal({
                     <div className="relative h-40 w-full overflow-hidden rounded-xl bg-slate-950">
                       <img
                         src={ASSETS.phone}
-                        alt="Telefon"
+                        alt={tr('Telefon')}
                         className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
                       <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-lg bg-indigo-600/90 px-2.5 py-1 text-xs font-bold text-white shadow">
                         <Smartphone className="h-3.5 w-3.5" />
-                        Mobil
+                        {tr('Mobil')}
                       </div>
                     </div>
                     <div className="mt-3 flex items-center justify-between px-1">
                       <div>
-                        <p className="text-lg font-extrabold text-white">Telefon</p>
-                        <p className="text-xs text-slate-400">iPhone və Android cihazlar</p>
+                        <p className="text-lg font-extrabold text-white">{tr('Telefon')}</p>
+                        <p className="text-xs text-slate-400">{tr('iPhone və Android cihazlar')}</p>
                       </div>
                       <ArrowRight className="h-5 w-5 text-slate-400 transition group-hover:translate-x-1 group-hover:text-indigo-400" />
                     </div>
@@ -270,19 +272,19 @@ export function DeviceOnboardingModal({
                     <div className="relative h-40 w-full overflow-hidden rounded-xl bg-slate-950">
                       <img
                         src={ASSETS.computer}
-                        alt="Kompüter"
+                        alt={tr('Kompüter')}
                         className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
                       <div className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-lg bg-sky-600/90 px-2.5 py-1 text-xs font-bold text-white shadow">
                         <Laptop className="h-3.5 w-3.5" />
-                        Masaüstü
+                        {tr('Masaüstü')}
                       </div>
                     </div>
                     <div className="mt-3 flex items-center justify-between px-1">
                       <div>
-                        <p className="text-lg font-extrabold text-white">Kompüter</p>
-                        <p className="text-xs text-slate-400">Windows və macOS sistemləri</p>
+                        <p className="text-lg font-extrabold text-white">{tr('Kompüter')}</p>
+                        <p className="text-xs text-slate-400">{tr('Windows və macOS sistemləri')}</p>
                       </div>
                       <ArrowRight className="h-5 w-5 text-slate-400 transition group-hover:translate-x-1 group-hover:text-sky-400" />
                     </div>
@@ -301,12 +303,12 @@ export function DeviceOnboardingModal({
               >
                 <div className="mb-5 text-center">
                   <h2 className="text-2xl font-extrabold tracking-tight text-white">
-                    {category === 'phone' ? 'Hansı telefonu işlədirsiniz?' : 'Hansı əməliyyat sistemidir?'}
+                    {category === 'phone' ? tr('Hansı telefonu işlədirsiniz?') : tr('Hansı əməliyyat sistemidir?')}
                   </h2>
                   <p className="mt-1 text-sm text-slate-400">
                     {category === 'phone'
-                      ? 'Arxa fon zəng səsi və Ana Ekran təlimatı buna görə seçiləcək'
-                      : 'Kompüterinizə uyğun proqram quraşdırma addımları açılacaq'}
+                      ? tr('Arxa fon zəng səsi və Ana Ekran təlimatı buna görə seçiləcək')
+                      : tr('Kompüterinizə uyğun proqram quraşdırma addımları açılacaq')}
                   </p>
                 </div>
 
@@ -349,17 +351,17 @@ export function DeviceOnboardingModal({
                       <div className="relative h-36 w-full overflow-hidden rounded-xl bg-slate-950">
                         <img
                           src={ASSETS.homescreen}
-                          alt="Digər cihazlar"
+                          alt={tr('Digər cihazlar')}
                           className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
                         <span className="absolute bottom-2.5 left-2.5 rounded-lg bg-emerald-500/85 px-2.5 py-1 text-xs font-bold text-white shadow">
-                          Android / Digər
+                          {tr('Android / Digər')}
                         </span>
                       </div>
                       <div className="mt-3 flex items-center justify-between px-1">
                         <div>
-                          <p className="text-lg font-extrabold text-white">Digər cihazlar</p>
+                          <p className="text-lg font-extrabold text-white">{tr('Digər cihazlar')}</p>
                           <p className="text-xs text-slate-400">Android, Honor, Samsung, Xiaomi</p>
                         </div>
                         <ArrowRight className="h-5 w-5 text-slate-400 group-hover:translate-x-1 group-hover:text-emerald-400" />
@@ -444,14 +446,13 @@ export function DeviceOnboardingModal({
                     className="mb-3 inline-flex items-center gap-2 rounded-2xl border border-indigo-400/35 bg-indigo-500/15 px-3.5 py-1.5 text-xs font-bold text-indigo-300"
                   >
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    Seçilmiş cihaz: {meta.shortLabel}
+                    {tr('Seçilmiş cihaz: {label}', { label: tr(meta.shortLabel) })}
                   </motion.div>
                   <h2 className="text-2xl font-extrabold tracking-tight text-white">
-                    ANA EKRANA EKLE
+                    {tr('ANA EKRANA ƏLAVƏ ET')}
                   </h2>
                   <p className="mt-1 max-w-md text-xs text-slate-400">
-                    Saytı proqram kimi əlavə etdikdə tam ekran açılır, bildirişlər və arxa fon
-                    zəngləri daha stabil işləyir.
+                    {tr('Saytı proqram kimi əlavə etdikdə tam ekran açılır, bildirişlər və arxa fon zəngləri daha stabil işləyir.')}
                   </p>
                 </div>
 
@@ -467,12 +468,12 @@ export function DeviceOnboardingModal({
                   {isInstalled ? (
                     <>
                       <CheckCircle2 className="h-5 w-5 text-emerald-300" />
-                      ARTIQ ANA EKRANDADIR
+                      {tr('ARTIQ ANA EKRANDADIR')}
                     </>
                   ) : (
                     <>
                       <Download className="h-5 w-5" />
-                      {installing ? 'QURAŞDIRILIR...' : 'ANA EKRANA EKLE'}
+                      {installing ? tr('QURAŞDIRILIR...') : tr('ANA EKRANA ƏLAVƏ ET')}
                     </>
                   )}
                 </motion.button>
@@ -499,7 +500,7 @@ export function DeviceOnboardingModal({
                               ? ASSETS.macos
                               : ASSETS.homescreen
                         }
-                        alt={meta.shortLabel}
+                        alt={tr(meta.shortLabel)}
                         className="h-full w-full object-cover"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent sm:bg-gradient-to-r sm:from-transparent sm:to-slate-900/80" />
@@ -507,7 +508,7 @@ export function DeviceOnboardingModal({
 
                     <div className="space-y-2.5 p-4 text-xs text-slate-300">
                       <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
-                        {meta.label} üçün vizual əlavə etmə yolu:
+                        {tr('{label} üçün vizual əlavə etmə yolu:', { label: tr(meta.label) })}
                       </p>
 
                       {device === 'iphone' && (
@@ -517,11 +518,11 @@ export function DeviceOnboardingModal({
                               1
                             </span>
                             <span>
-                              Safari-də ekranın altındakı{' '}
+                              {tr('Safari-də ekranın altındakı')}{' '}
                               <strong className="inline-flex items-center gap-1 text-white">
-                                <Share className="h-3.5 w-3.5 text-sky-400" /> Paylaş
+                                <Share className="h-3.5 w-3.5 text-sky-400" /> {tr('Paylaş')}
                               </strong>{' '}
-                              ikonuna toxunun.
+                              {tr('ikonuna toxunun.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
@@ -529,19 +530,19 @@ export function DeviceOnboardingModal({
                               2
                             </span>
                             <span>
-                              Aşağı sürüşdürüb{' '}
+                              {tr('Aşağı sürüşdürüb')}{' '}
                               <strong className="inline-flex items-center gap-1 text-white">
-                                <PlusSquare className="h-3.5 w-3.5 text-emerald-400" /> Ana Ekrana
-                                Əlavə Et
+                                <PlusSquare className="h-3.5 w-3.5 text-emerald-400" />{' '}
+                                {tr('Ana Ekrana Əlavə Et')}
                               </strong>{' '}
-                              seçin.
+                              {tr('seçin.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
                             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/20 font-bold text-indigo-300">
                               3
                             </span>
-                            <span>Sağ yuxarıda «Əlavə et» düyməsini sıxın.</span>
+                            <span>{tr('Sağ yuxarıda «Əlavə et» düyməsini sıxın.')}</span>
                           </li>
                         </ol>
                       )}
@@ -553,8 +554,8 @@ export function DeviceOnboardingModal({
                               1
                             </span>
                             <span>
-                              Yuxarıdakı <strong>ANA EKRANA EKLE</strong> düyməsinə basın (brauzer
-                              avtomatik pəncərə açacaq).
+                              {tr('Yuxarıdakı')} <strong>{tr('ANA EKRANA ƏLAVƏ ET')}</strong>{' '}
+                              {tr('düyməsinə basın (brauzer avtomatik pəncərə açacaq).')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
@@ -562,11 +563,12 @@ export function DeviceOnboardingModal({
                               2
                             </span>
                             <span>
-                              Əgər avtomatik açılmasa Chrome-un sağ yuxarısındakı{' '}
+                              {tr('Əgər avtomatik açılmasa Chrome-un sağ yuxarısındakı')}{' '}
                               <strong className="inline-flex items-center gap-0.5 text-white">
-                                <MoreVertical className="h-3.5 w-3.5 text-emerald-400" /> menyuya
+                                <MoreVertical className="h-3.5 w-3.5 text-emerald-400" />{' '}
+                                {tr('menyuya')}
                               </strong>{' '}
-                              toxunun.
+                              {tr('toxunun.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
@@ -574,8 +576,8 @@ export function DeviceOnboardingModal({
                               3
                             </span>
                             <span>
-                              <strong>«Ana ekrana əlavə et»</strong> və ya{' '}
-                              <strong>«Tətbiqi quraşdır»</strong> seçin.
+                              <strong>{tr('«Ana ekrana əlavə et»')}</strong> {tr('və ya')}{' '}
+                              <strong>{tr('«Tətbiqi quraşdır»')}</strong> {tr('seçin.')}
                             </span>
                           </li>
                         </ol>
@@ -588,8 +590,9 @@ export function DeviceOnboardingModal({
                               1
                             </span>
                             <span>
-                              Chrome və ya Edge-də yuxarıdakı <strong>ANA EKRANA EKLE</strong>{' '}
-                              düyməsinə klikləyin.
+                              {tr('Chrome və ya Edge-də yuxarıdakı')}{' '}
+                              <strong>{tr('ANA EKRANA ƏLAVƏ ET')}</strong>{' '}
+                              {tr('düyməsinə klikləyin.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
@@ -597,16 +600,18 @@ export function DeviceOnboardingModal({
                               2
                             </span>
                             <span>
-                              Ünvan sətrinin sağ küncündəki{' '}
-                              <strong className="text-white">Quraşdır (Monitor + ox)</strong>{' '}
-                              ikonuna da klikləyə bilərsiniz.
+                              {tr('Ünvan sətrinin sağ küncündəki')}{' '}
+                              <strong className="text-white">
+                                {tr('Quraşdır (Monitor + ox)')}
+                              </strong>{' '}
+                              {tr('ikonuna da klikləyə bilərsiniz.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
                             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-sky-500/20 font-bold text-sky-300">
                               3
                             </span>
-                            <span>«Quraşdır» seçdikdən sonra iş masasında qısa yol yaranacaq.</span>
+                            <span>{tr('«Quraşdır» seçdikdən sonra iş masasında qısa yol yaranacaq.')}</span>
                           </li>
                         </ol>
                       )}
@@ -618,9 +623,9 @@ export function DeviceOnboardingModal({
                               1
                             </span>
                             <span>
-                              <strong>Safari:</strong> Yuxarı menyuda{' '}
+                              <strong>{tr('Safari:')}</strong> {tr('Yuxarı menyuda')}{' '}
                               <strong className="text-white">File → Add to Dock...</strong>{' '}
-                              klikləyin.
+                              {tr('klikləyin.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
@@ -628,16 +633,16 @@ export function DeviceOnboardingModal({
                               2
                             </span>
                             <span>
-                              <strong>Chrome:</strong> Yuxarıdakı{' '}
-                              <strong>ANA EKRANA EKLE</strong> düyməsini və ya ünvan sətirindəki
-                              Quraşdır ikonunu seçin.
+                              <strong>{tr('Chrome:')}</strong> {tr('Yuxarıdakı')}{' '}
+                              <strong>{tr('ANA EKRANA ƏLAVƏ ET')}</strong>{' '}
+                              {tr('düyməsini və ya ünvan sətirindəki Quraşdır ikonunu seçin.')}
                             </span>
                           </li>
                           <li className="flex items-start gap-2">
                             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/20 font-bold text-indigo-300">
                               3
                             </span>
-                            <span>WChat birbaşa Mac Dock panelinə əlavə ediləcək.</span>
+                            <span>{tr('WChat birbaşa Mac Dock panelinə əlavə ediləcək.')}</span>
                           </li>
                         </ol>
                       )}
@@ -651,7 +656,7 @@ export function DeviceOnboardingModal({
                     onClick={() => setStep(1)}
                     className="rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-semibold text-slate-300 transition hover:bg-white/10"
                   >
-                    Cihazı dəyiş
+                    {tr('Cihazı dəyiş')}
                   </button>
                   <motion.button
                     type="button"
@@ -660,7 +665,7 @@ export function DeviceOnboardingModal({
                     onClick={finishOnboarding}
                     className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-emerald-600/25 transition hover:bg-emerald-500"
                   >
-                    Sayta davam et
+                    {tr('Sayta davam et')}
                     <ArrowRight className="h-4 w-4" />
                   </motion.button>
                 </div>

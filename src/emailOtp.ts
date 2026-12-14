@@ -1,3 +1,5 @@
+import { getLocaleForLanguage, translateText } from './i18n';
+
 export const EMAILJS_PUBLIC_KEY = 'LD5DPvJ20wrLNuK4q';
 export const EMAILJS_SERVICE_ID = 'service_2zl1igd';
 export const EMAILJS_TEMPLATE_ID = 'template_7om9pcg';
@@ -45,7 +47,7 @@ let sdkLoadPromise: Promise<EmailJsGlobal> | null = null;
 
 async function ensureEmailJsSdk(): Promise<EmailJsGlobal> {
   if (typeof window === 'undefined') {
-    throw new Error('EmailJS yalnız brauzerdə işləyir');
+    throw new Error(translateText('EmailJS yalnız brauzerdə işləyir'));
   }
   if (window.emailjs && typeof window.emailjs.send === 'function') {
     try {
@@ -67,11 +69,11 @@ async function ensureEmailJsSdk(): Promise<EmailJsGlobal> {
             window.emailjs.init({ publicKey: EMAILJS_PUBLIC_KEY });
             resolve(window.emailjs);
           } else {
-            reject(new Error('EmailJS yüklənə bilmədi'));
+            reject(new Error(translateText('EmailJS yüklənə bilmədi')));
           }
         });
         existing.addEventListener('error', () => {
-          reject(new Error('EmailJS skripti yüklənə bilmədi'));
+          reject(new Error(translateText('EmailJS skripti yüklənə bilmədi')));
         });
         return;
       }
@@ -84,10 +86,10 @@ async function ensureEmailJsSdk(): Promise<EmailJsGlobal> {
           window.emailjs.init({ publicKey: EMAILJS_PUBLIC_KEY });
           resolve(window.emailjs);
         } else {
-          reject(new Error('EmailJS yüklənə bilmədi'));
+          reject(new Error(translateText('EmailJS yüklənə bilmədi')));
         }
       };
-      script.onerror = () => reject(new Error('EmailJS skripti yüklənə bilmədi'));
+      script.onerror = () => reject(new Error(translateText('EmailJS skripti yüklənə bilmədi')));
       document.head.appendChild(script);
     }).catch((err) => {
       sdkLoadPromise = null;
@@ -100,7 +102,7 @@ async function ensureEmailJsSdk(): Promise<EmailJsGlobal> {
 
 export function formatOtpExpiryClock(expiresAt: number): string {
   try {
-    return new Intl.DateTimeFormat('az-AZ', {
+    return new Intl.DateTimeFormat(getLocaleForLanguage(), {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,

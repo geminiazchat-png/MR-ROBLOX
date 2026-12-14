@@ -15,6 +15,7 @@ import {
   KeyRound,
   Laptop,
   Lock,
+  LogOut,
   Mail,
   Moon,
   Phone,
@@ -40,7 +41,15 @@ import {
   sendRegistrationOtpEmail,
 } from '../emailOtp';
 import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
-import { LanguageSwitcher, useT } from '../i18n';
+import {
+  LanguageSwitcher,
+  getLocaleForLanguage,
+  localizeServerMessage,
+  translateText,
+  useLanguage,
+  useT,
+  useTr,
+} from '../i18n';
 import {
   DEVICE_META,
   openDeviceOnboardingModal,
@@ -112,6 +121,7 @@ interface ProfileModalProps {
   onOpenAdmin?: () => void;
   onTourFieldsReadyChange?: (ready: boolean) => void;
   onPushStatusChanged?: (status: PushCapabilityStatus) => void;
+  onLogout?: () => void;
   isTourActive?: boolean;
 }
 
@@ -133,9 +143,12 @@ export function ProfileModal({
   onOpenAdmin,
   onTourFieldsReadyChange,
   onPushStatusChanged,
+  onLogout,
   isTourActive = false,
 }: ProfileModalProps) {
   const t = useT();
+  const [lang] = useLanguage();
+  const tr = useTr();
   const [username, setUsername] = useState(me.username);
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState(me.email || '');
@@ -446,9 +459,9 @@ export function ProfileModal({
     onPushStatusChanged?.(res.status);
     setEnablingPush(false);
     if (res.ok) {
-      setSuccess('Telefon bildirişləri aktiv edildi!');
+      setSuccess(tr('Telefon bildirişləri aktiv edildi!'));
     } else if (res.error) {
-      setError(res.error);
+      setError(localizeServerMessage(res.error, lang));
     }
   }
 
@@ -463,7 +476,11 @@ export function ProfileModal({
       const uploaded = await uploadMediaFile(file);
       setAvatarUrl(uploaded.url);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Şəkil yüklənə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Şəkil yüklənə bilmədi'),
+      );
     } finally {
       setUploadingAvatar(false);
     }
@@ -487,12 +504,18 @@ export function ProfileModal({
     consumeGoogleRedirectResult('profile').then((picked) => {
       if (cancelled || !picked) return;
       handleProfileEmailChange(picked.email);
-      setSuccess(`Google hesabınızdan seçildi: ${picked.email}. İndi OTP kodu göndərərək təsdiqləyin.`);
+      setSuccess(
+        translateText(
+          'Google hesabınızdan seçildi: {email}. İndi OTP kodu göndərərək təsdiqləyin.',
+          lang,
+          { email: picked.email },
+        ),
+      );
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [lang]);
 
   async function handlePickGoogleForProfile() {
     setError('');
@@ -505,7 +528,11 @@ export function ProfileModal({
       handleProfileEmailChange(picked.email);
       setPickingGoogleEmail(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Google hesabı seçilə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Google hesabı seçilə bilmədi'),
+      );
       setPickingGoogleEmail(false);
     }
   }
@@ -516,20 +543,22 @@ export function ProfileModal({
     setError('');
 
     if (!email.trim()) {
-      setOtpError('Gmail ünvanınızı daxil edin.');
+      setOtpError(tr('Gmail ünvanınızı daxil edin.'));
       return;
     }
     if (/\s/.test(email)) {
-      setOtpError('Gmail ünvanında boşluq (SPACE) ola bilməz.');
+      setOtpError(tr('Gmail ünvanında boşluq (SPACE) ola bilməz.'));
       return;
     }
     const cleanEmail = email.trim().toLowerCase();
     if (!isValidComEmail(cleanEmail)) {
-      setOtpError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com).');
+      setOtpError(
+        tr('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir (məs: ad@gmail.com).'),
+      );
       return;
     }
     if (!needsEmailOtp) {
-      setOtpInfo('Bu Gmail ünvanı artıq hesabınızda təsdiqlənib.');
+      setOtpInfo(tr('Bu Gmail ünvanı artıq hesabınızda təsdiqlənib.'));
       return;
     }
 
@@ -566,12 +595,16 @@ export function ProfileModal({
           setOtpCooldownUntil(nextAt);
           setOtpCooldownRemainingMs(payload.cooldownRemainingMs);
         }
-        setOtpError(payload.error || 'OTP kodu göndərilə bilmədi.');
+        setOtpError(
+          payload.error
+            ? localizeServerMessage(payload.error, lang)
+            : tr('OTP kodu göndərilə bilmədi.'),
+        );
         return;
       }
 
       if (!payload.challengeId || !payload.passcode || !payload.expiresAt) {
-        setOtpError('Serverdən natamam OTP məlumatı gəldi.');
+        setOtpError(tr('Serverdən natamam OTP məlumatı gəldi.'));
         return;
       }
 
@@ -597,13 +630,16 @@ export function ProfileModal({
       setOtpRemainingMs(Math.max(0, payload.expiresAt - Date.now()));
       setOtpCode('');
       setOtpInfo(
-        `${cleanEmail} ünvanına 8 rəqəmli təsdiq kodu göndərildi (bitmə saatı: ${formatOtpExpiryClock(payload.expiresAt)}).`,
+        tr('{email} ünvanına 8 rəqəmli təsdiq kodu göndərildi (bitmə saatı: {time}).', {
+          email: cleanEmail,
+          time: formatOtpExpiryClock(payload.expiresAt),
+        }),
       );
     } catch (err: unknown) {
       setOtpError(
         err instanceof Error
-          ? err.message
-          : 'OTP kodu göndərilə bilmədi. Gmail ünvanınızı yoxlayın.',
+          ? localizeServerMessage(err.message, lang)
+          : tr('OTP kodu göndərilə bilmədi. Gmail ünvanınızı yoxlayın.'),
       );
     } finally {
       setOtpSending(false);
@@ -626,9 +662,13 @@ export function ProfileModal({
           }),
         });
         onUpdated(res.user);
-        setSuccess('Ayarlar yadda saxlanıldı!');
+        setSuccess(tr('Ayarlar yadda saxlanıldı!'));
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Yeniləmə alınmadı');
+        setError(
+          err instanceof Error
+            ? localizeServerMessage(err.message, lang)
+            : tr('Yeniləmə alınmadı'),
+        );
       } finally {
         setSaving(false);
       }
@@ -636,38 +676,40 @@ export function ProfileModal({
     }
 
     if (!email.trim()) {
-      setError('Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com).');
+      setError(tr('Gmail ünvanı mütləq daxil edilməlidir (məs: ad@gmail.com).'));
       gmailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
     if (/\s/.test(email)) {
-      setError('Gmail ünvanında boşluq (SPACE) ola bilməz.');
+      setError(tr('Gmail ünvanında boşluq (SPACE) ola bilməz.'));
       return;
     }
     if (!isValidComEmail(email.trim())) {
-      setError('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir.');
+      setError(tr('Gmail ünvanı düzgün olmalı və sonu .com ilə bitməlidir.'));
       return;
     }
 
     if (needsEmailOtp) {
       if (!hasActiveOtpForTypedEmail) {
-        setError('Gmail ünvanını təsdiqləmək üçün əvvəlcə «OTP Göndər» düyməsinə basın.');
+        setError(tr('Gmail ünvanını təsdiqləmək üçün əvvəlcə «OTP Göndər» düyməsinə basın.'));
         gmailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
       if (isProfileOtpExpired) {
-        setError('Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən OTP kodu göndərin.');
+        setError(
+          tr('Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən OTP kodu göndərin.'),
+        );
         return;
       }
       if (!/^\d{8}$/.test(otpCode.trim())) {
-        setError('Gmail ünvanınıza göndərilən 8 rəqəmli OTP təsdiq kodunu tam daxil edin.');
+        setError(tr('Gmail ünvanınıza göndərilən 8 rəqəmli OTP təsdiq kodunu tam daxil edin.'));
         return;
       }
     }
 
     if (isTourActive && !me.firstLoginCompleted) {
       if (password.length < 4 || /\s/.test(password)) {
-        setError('İlk girişdə yeni şifrənizi daxil etməlisiniz (minimum 4 simvol, boşluqsuz).');
+        setError(tr('İlk girişdə yeni şifrənizi daxil etməlisiniz (minimum 4 simvol, boşluqsuz).'));
         return;
       }
     }
@@ -719,12 +761,16 @@ export function ProfileModal({
         setTempPassword('');
       }
       onTourFieldsReadyChange?.(false);
-      setSuccess('Profil məlumatlarınız yadda saxlanıldı!');
+      setSuccess(tr('Profil məlumatlarınız yadda saxlanıldı!'));
       if (isTourActive && (tourMode === 'gmail' ? Boolean(res.user.email) : res.user.firstLoginCompleted)) {
         onClose();
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Yadda saxlanıla bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Yadda saxlanıla bilmədi'),
+      );
     } finally {
       setSaving(false);
     }
@@ -737,9 +783,13 @@ export function ProfileModal({
     try {
       await apiFetch('/api/profile/request-phone-change', { method: 'POST' });
       onPhoneRequested();
-      setSuccess('Nömrə dəyişdirmə istəyi WChat Admin hesabına göndərildi!');
+      setSuccess(tr('Nömrə dəyişdirmə istəyi WChat Admin hesabına göndərildi!'));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'İstək göndərilə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('İstək göndərilə bilmədi'),
+      );
     } finally {
       setReqLoading(false);
     }
@@ -767,14 +817,14 @@ export function ProfileModal({
   async function handleSubmitManualPlusRequest() {
     if (!checkoutPlan) return;
     if (!paymentMethod) {
-      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      setError(tr('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).'));
       return;
     }
     if (!/^\d{4}$/.test(senderLast4)) {
       setError(
         paymentMethod === 'm10'
-          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
-          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+          ? tr('Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).')
+          : tr('Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'),
       );
       return;
     }
@@ -797,9 +847,17 @@ export function ProfileModal({
       setCheckoutPlan(null);
       setPaymentMethod(null);
       setSenderLast4('');
-      setSuccess(`Sifarişiniz qeydə alındı! Yoxlamadan sonra ${planLabel} aktivləşdiriləcək.`);
+      setSuccess(
+        tr('Sifarişiniz qeydə alındı! Yoxlamadan sonra {label} aktivləşdiriləcək.', {
+          label: planLabel,
+        }),
+      );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Sifariş göndərilə bilmədi'),
+      );
     } finally {
       setPlusBusy(false);
     }
@@ -808,7 +866,7 @@ export function ProfileModal({
   async function handleUnlockPlusTheme(themeId: MsgTheme) {
     const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
     if (myTier === 'none') {
-      setError('Bu mesaj rəngini açmaq üçün WChat Plus və ya UltraPlus əldə edin.');
+      setError(tr('Bu mesaj rəngini açmaq üçün WChat Plus və ya UltraPlus əldə edin.'));
       plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
@@ -822,9 +880,13 @@ export function ProfileModal({
       });
       onUpdated(res.user);
       setActiveMsgTheme(res.user.activeMsgTheme);
-      setSuccess('Mesaj rəngi açıldı və aktivləşdirildi!');
+      setSuccess(tr('Mesaj rəngi açıldı və aktivləşdirildi!'));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Rəng açıla bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Rəng açıla bilmədi'),
+      );
     } finally {
       setUnlockingThemeId(null);
     }
@@ -844,14 +906,14 @@ export function ProfileModal({
   async function handleSubmitThemeRequest() {
     if (!checkoutThemeId) return;
     if (!themePayMethod) {
-      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      setError(tr('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).'));
       return;
     }
     if (!/^\d{4}$/.test(themeLast4)) {
       setError(
         themePayMethod === 'm10'
-          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
-          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+          ? tr('Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).')
+          : tr('Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'),
       );
       return;
     }
@@ -871,15 +933,21 @@ export function ProfileModal({
         },
       );
       setPendingThemeReqs((prev) => [res.request, ...prev]);
-      const themeMeta = MSG_GAMING_THEME_CATALOG.find((t) => t.id === checkoutThemeId);
+      const themeMeta = MSG_GAMING_THEME_CATALOG.find((item) => item.id === checkoutThemeId);
       setCheckoutThemeId(null);
       setThemePayMethod(null);
       setThemeLast4('');
       setSuccess(
-        `Sifarişiniz qeydə alındı! Yoxlamadan sonra ${themeMeta?.label || 'tema'} aktivləşdiriləcək.`,
+        tr('Sifarişiniz qeydə alındı! Yoxlamadan sonra {label} aktivləşdiriləcək.', {
+          label: themeMeta ? tr(themeMeta.label) : tr('tema'),
+        }),
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Sifariş göndərilə bilmədi'),
+      );
     } finally {
       setThemePayBusy(false);
     }
@@ -899,14 +967,14 @@ export function ProfileModal({
   async function handleSubmitBorderRequest() {
     if (!checkoutBorderId) return;
     if (!borderPayMethod) {
-      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      setError(tr('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).'));
       return;
     }
     if (!/^\d{4}$/.test(borderLast4)) {
       setError(
         borderPayMethod === 'm10'
-          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
-          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+          ? tr('Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).')
+          : tr('Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'),
       );
       return;
     }
@@ -931,10 +999,16 @@ export function ProfileModal({
       setBorderPayMethod(null);
       setBorderLast4('');
       setSuccess(
-        `Sifarişiniz qeydə alındı! Yoxlamadan sonra ${borderMeta?.label || 'profil kənarlığı'} aktivləşdiriləcək.`,
+        tr('Sifarişiniz qeydə alındı! Yoxlamadan sonra {label} aktivləşdiriləcək.', {
+          label: borderMeta ? tr(borderMeta.label) : tr('profil kənarlığı'),
+        }),
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Sifariş göndərilə bilmədi'),
+      );
     } finally {
       setBorderPayBusy(false);
     }
@@ -954,14 +1028,14 @@ export function ProfileModal({
   async function handleSubmitNovaRequest() {
     if (!checkoutNovaPackId) return;
     if (!novaPayMethod) {
-      setError('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).');
+      setError(tr('Zəhmət olmasa ödəniş üsulunu seçin (m10 və ya Bank kartı).'));
       return;
     }
     if (!/^\d{4}$/.test(novaLast4)) {
       setError(
         novaPayMethod === 'm10'
-          ? 'Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'
-          : 'Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).',
+          ? tr('Nömrənizin son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).')
+          : tr('Göndərən kartın son 4 rəqəmini qeyd edin (yalnız 4 rəqəm, boşluqsuz).'),
       );
       return;
     }
@@ -986,10 +1060,16 @@ export function ProfileModal({
       setNovaPayMethod(null);
       setNovaLast4('');
       setSuccess(
-        `Sifarişiniz qeydə alındı! Yoxlamadan sonra ${packMeta?.label || 'NOVA'} balansınıza əlavə ediləcək.`,
+        tr('Sifarişiniz qeydə alındı! Yoxlamadan sonra {label} balansınıza əlavə ediləcək.', {
+          label: packMeta?.label || 'NOVA',
+        }),
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Sifariş göndərilə bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Sifariş göndərilə bilmədi'),
+      );
     } finally {
       setNovaPayBusy(false);
     }
@@ -1005,7 +1085,10 @@ export function ProfileModal({
     if (myBalance < novaCost) {
       setSuccess('');
       setError(
-        `Kifayət qədər NOVA yoxdur (${novaCost} NOVA lazımdır, balansınız: ${myBalance} NOVA).`,
+        tr('Kifayət qədər NOVA yoxdur ({cost} NOVA lazımdır, balansınız: {balance} NOVA).', {
+          cost: novaCost,
+          balance: myBalance,
+        }),
       );
       novaSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
@@ -1033,9 +1116,18 @@ export function ProfileModal({
       } else if (checkoutPlan === kind) {
         setCheckoutPlan(null);
       }
-      setSuccess(`"${label}" ${res.spentNova} NOVA ilə dərhal aktiv edildi!`);
+      setSuccess(
+        tr('«{label}» {spent} NOVA ilə dərhal aktiv edildi!', {
+          label: tr(label),
+          spent: res.spentNova,
+        }),
+      );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'NOVA ilə alış tamamlana bilmədi');
+      setError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA ilə alış tamamlana bilmədi'),
+      );
     } finally {
       setNovaBusyKey(null);
     }
@@ -1046,12 +1138,12 @@ export function ProfileModal({
     setPromoError('');
     setPromoSuccess('');
     if (/\s/.test(promoCodeInput)) {
-      setPromoError('Kod daxilində boşluq (SPACE) işlətmək olmaz');
+      setPromoError(tr('Kod daxilində boşluq (SPACE) işlətmək olmaz'));
       return;
     }
     const cleanCode = stripSpaces(promoCodeInput);
     if (!cleanCode) {
-      setPromoError('Zəhmət olmasa kodu daxil edin');
+      setPromoError(tr('Zəhmət olmasa kodu daxil edin'));
       return;
     }
     setPromoBusy(true);
@@ -1065,9 +1157,17 @@ export function ProfileModal({
       );
       onUpdated(res.user);
       setPromoCodeInput('');
-      setPromoSuccess(`Təbriklər! +${res.rewardNova} NOVA balansınıza əlavə edildi!`);
+      setPromoSuccess(
+        tr('Təbriklər! +{reward} NOVA balansınıza əlavə edildi!', {
+          reward: res.rewardNova,
+        }),
+      );
     } catch (err: unknown) {
-      setPromoError(err instanceof Error ? err.message : 'Kod tətbiq edilə bilmədi');
+      setPromoError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Kod tətbiq edilə bilmədi'),
+      );
     } finally {
       setPromoBusy(false);
     }
@@ -1078,21 +1178,23 @@ export function ProfileModal({
     setTransferError('');
     setTransferSuccess('');
     if (me.canSendNova === false) {
-      setTransferError('Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.');
+      setTransferError(tr('Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.'));
       return;
     }
     if (!transferTargetId) {
-      setTransferError('Zəhmət olmasa dostunuzu seçin');
+      setTransferError(tr('Zəhmət olmasa dostunuzu seçin'));
       return;
     }
     const cleanAmount = Math.trunc(Number(stripSpaces(transferAmountInput)));
     if (!Number.isFinite(cleanAmount) || cleanAmount < 1) {
-      setTransferError('Ən azı 1 NOVA miqdarı daxil edin');
+      setTransferError(tr('Ən azı 1 NOVA miqdarı daxil edin'));
       return;
     }
     const myBal = Math.max(0, Math.floor(me.novaBalance ?? 0));
     if (cleanAmount > myBal) {
-      setTransferError(`Kifayət qədər NOVA yoxdur (balansınız: ${myBal} NOVA)`);
+      setTransferError(
+        tr('Kifayət qədər NOVA yoxdur (balansınız: {balance} NOVA)', { balance: myBal }),
+      );
       return;
     }
     setTransferBusy(true);
@@ -1108,9 +1210,18 @@ export function ProfileModal({
       });
       onUpdated(res.user);
       setTransferAmountInput('');
-      setTransferSuccess(`${res.recipientUsername} hesabına ${res.sentAmount} NOVA göndərildi.`);
+      setTransferSuccess(
+        tr('{name} hesabına {amount} NOVA göndərildi.', {
+          name: res.recipientUsername,
+          amount: res.sentAmount,
+        }),
+      );
     } catch (err: unknown) {
-      setTransferError(err instanceof Error ? err.message : 'NOVA göndərilə bilmədi');
+      setTransferError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA göndərilə bilmədi'),
+      );
     } finally {
       setTransferBusy(false);
     }
@@ -1149,10 +1260,10 @@ export function ProfileModal({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-extrabold text-blue-700 dark:text-blue-300">
                 <Shield className="h-4 w-4 shrink-0" />
-                <span>Admin İdarə Paneli</span>
+                <span>{tr('Admin İdarə Paneli')}</span>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                Hesablar, sorğular, icazələr və sistem idarəsi
+                {tr('Hesablar, sorğular, icazələr və sistem idarəsi')}
               </p>
             </div>
             <button
@@ -1161,7 +1272,7 @@ export function ProfileModal({
               className="relative inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
             >
               <Shield className="h-3.5 w-3.5" />
-              <span>İDARƏ</span>
+              <span>{tr('İDARƏ')}</span>
               {adminPendingCount > 0 && (
                 <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
                   {adminPendingCount}
@@ -1209,7 +1320,7 @@ export function ProfileModal({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <ImageIcon className="h-3.5 w-3.5" />
-                    {uploadingAvatar ? 'Yüklənir...' : 'Qalereyadan seç'}
+                    {uploadingAvatar ? tr('Yüklənir...') : tr('Qalereyadan seç')}
                   </button>
                   <button
                     type="button"
@@ -1219,7 +1330,7 @@ export function ProfileModal({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <Camera className="h-3.5 w-3.5" />
-                    Kamera ilə çək
+                    {tr('Kamera ilə çək')}
                   </button>
                 </div>
               )}
@@ -1230,7 +1341,7 @@ export function ProfileModal({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Görünüş rejimi
+                {tr('Görünüş rejimi')}
               </label>
               <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
                 <button
@@ -1275,14 +1386,14 @@ export function ProfileModal({
                 {t.tempPasswordTitle}: <span className="font-mono-num select-all">{tempPassword}</span>
               </div>
               <div className="mt-0.5 text-[11px] text-amber-700/90 dark:text-amber-200/80">
-                Təhlükəsizlik üçün aşağıda yeni şifrə təyin edin və Gmail ünvanınızı təsdiqləyin. Telefon istəyə bağlıdır.
+                {tr('Təhlükəsizlik üçün aşağıda yeni şifrə təyin edin və Gmail ünvanınızı təsdiqləyin. Telefon istəyə bağlıdır.')}
               </div>
             </div>
           )}
 
           {me.isGuest && (
             <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 px-3.5 py-2.5 text-xs font-medium text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200">
-              Tək istifadəlik hesab aktivdir — hesabdan çıxdıqda bütün məlumatlarınız avtomatik silinəcək.
+              {tr('Tək istifadəlik hesab aktivdir — hesabdan çıxdıqda bütün məlumatlarınız avtomatik silinəcək.')}
             </div>
           )}
 
@@ -1298,7 +1409,7 @@ export function ProfileModal({
                     <User className="h-4 w-4 text-slate-400" />
                     <span className="font-mono-num">{me.username}</span>
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400">Sabit</span>
+                  <span className="text-[11px] font-medium text-slate-400">{tr('Sabit')}</span>
                 </div>
               </div>
             ) : (
@@ -1324,8 +1435,8 @@ export function ProfileModal({
                     className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
                     {isTourActive && !me.firstLoginCompleted
-                      ? 'Yeni şifrə *'
-                      : 'Yeni şifrə (dəyişmək üçün)'}
+                      ? tr('Yeni şifrə *')
+                      : tr('Yeni şifrə (dəyişmək üçün)')}
                   </label>
                   {isTourActive && !me.firstLoginCompleted && (
                     <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300">
@@ -1339,7 +1450,7 @@ export function ProfileModal({
                   value={password}
                   onChange={setPassword}
                   placeholder="xxxxxxxx"
-                  helperText="Minimum 4 simvol, boşluqsuz."
+                  helperText={tr('Minimum 4 simvol, boşluqsuz.')}
                   icon={<Lock className="h-4 w-4" />}
                 />
               </div>
@@ -1378,13 +1489,13 @@ export function ProfileModal({
                 />
                 {me.role !== 'admin' && me.canChangePhone && me.phone && (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
-                    1 dəfəlik icazə aktivdir. Nömrəni dəyişdirib yadda saxladıqdan sonra növbəti dəyişiklik üçün yenidən icazə almalısınız.
+                    {tr('1 dəfəlik icazə aktivdir. Nömrəni dəyişdirib yadda saxladıqdan sonra növbəti dəyişiklik üçün yenidən icazə almalısınız.')}
                   </div>
                 )}
                 {!phoneEditable && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
                     <span className="text-xs text-slate-600 dark:text-slate-400">
-                      Bunun üçün <strong className="text-slate-900 dark:text-white">WChat Admin</strong>-dən icazə almalısınız
+                      {tr('Bunun üçün {admin}-dən icazə almalısınız', { admin: 'WChat Admin' })}
                     </span>
                     <button
                       type="button"
@@ -1393,7 +1504,11 @@ export function ProfileModal({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      {pendingPhoneRequest ? 'İstək göndərilib' : reqLoading ? 'Göndərilir...' : 'İcazə istə'}
+                      {pendingPhoneRequest
+                        ? tr('İstək göndərilib')
+                        : reqLoading
+                          ? tr('Göndərilir...')
+                          : tr('İcazə istə')}
                     </button>
                   </div>
                 )}
@@ -1416,7 +1531,7 @@ export function ProfileModal({
                     {!needsEmailOtp ? (
                       <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
                         <Check className="h-3 w-3" />
-                        Təsdiqlənib
+                        {tr('Təsdiqlənib')}
                       </span>
                     ) : (
                       <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300">
@@ -1441,8 +1556,8 @@ export function ProfileModal({
                   placeholder="xxxxxxxx@gmail.com"
                   helperText={
                     needsEmailOtp
-                      ? 'Məcburidir: boşluqsuz və sonu .com ilə bitməlidir, sonra 8 rəqəmli OTP kodu ilə təsdiqləyin.'
-                      : 'Təsdiqlənmiş Gmail ünvanınız. Dəyişdirsəniz yenidən OTP kodu tələb olunacaq.'
+                      ? tr('Məcburidir: boşluqsuz və sonu .com ilə bitməlidir, sonra 8 rəqəmli OTP kodu ilə təsdiqləyin.')
+                      : tr('Təsdiqlənmiş Gmail ünvanınız. Dəyişdirsəniz yenidən OTP kodu tələb olunacaq.')
                   }
                   icon={<Mail className="h-4 w-4" />}
                 />
@@ -1464,13 +1579,13 @@ export function ProfileModal({
                           <>
                             <Clock className="h-3.5 w-3.5" />
                             <span className="font-mono-num">
-                              Növbəti kod üçün: {formatCountdownMmSs(otpCooldownRemainingMs)}
+                              {tr('Növbəti kod üçün:')} {formatCountdownMmSs(otpCooldownRemainingMs)}
                             </span>
                           </>
                         ) : (
                           <>
                             <Mail className="h-3.5 w-3.5" />
-                            <span>{otpSending ? 'Kod göndərilir...' : 'OTP Göndər'}</span>
+                            <span>{otpSending ? tr('Kod göndərilir...') : tr('OTP Göndər')}</span>
                           </>
                         )}
                       </button>
@@ -1490,7 +1605,7 @@ export function ProfileModal({
                                   isProfileOtpExpired ? 'text-red-500' : 'text-blue-500'
                                 }`}
                               />
-                              {isProfileOtpExpired ? 'Kodun müddəti bitdi' : '8 rəqəmli OTP Kodu'}
+                              {isProfileOtpExpired ? tr('Kodun müddəti bitdi') : tr('8 rəqəmli OTP Kodu')}
                             </span>
                             <span
                               className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white ${
@@ -1512,7 +1627,7 @@ export function ProfileModal({
                           )}
                           {isProfileOtpExpired && (
                             <p className="mt-1 text-[11px] leading-snug">
-                              15 dəqiqəlik müddət bitdiyi üçün kod etibarsızdır. Yenidən kod göndərin.
+                              {tr('15 dəqiqəlik müddət bitdiyi üçün kod etibarsızdır. Yenidən kod göndərin.')}
                             </p>
                           )}
                         </div>
@@ -1548,10 +1663,12 @@ export function ProfileModal({
                           >
                             <RefreshCw className={`h-3 w-3 ${otpSending ? 'animate-spin' : ''}`} />
                             {otpSending
-                              ? 'Göndərilir...'
+                              ? tr('Göndərilir...')
                               : otpCooldownRemainingMs > 0
-                                ? `Yenidən göndər (${formatCountdownMmSs(otpCooldownRemainingMs)})`
-                                : 'Yenidən kod göndər'}
+                                ? tr('Yenidən göndər ({time})', {
+                                    time: formatCountdownMmSs(otpCooldownRemainingMs),
+                                  })
+                                : tr('Yenidən kod göndər')}
                           </button>
                         </div>
                       </div>
@@ -1578,7 +1695,7 @@ export function ProfileModal({
                     htmlFor="prof-bio"
                     className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
-                    Biyografi (özünüz haqqında)
+                    {tr('Biyografi (özünüz haqqında)')}
                   </label>
                   <span className="font-mono-num text-[10px] text-slate-400">
                     {bio.length}/220
@@ -1600,12 +1717,12 @@ export function ProfileModal({
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
                     <Bell className="h-3.5 w-3.5 text-blue-500" />
-                    Telefon Bildirişləri (iPhone və Android)
+                    {tr('Telefon Bildirişləri (iPhone və Android)')}
                   </span>
                   {pushStatus === 'granted' && (
                     <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
                       <Check className="h-3 w-3" />
-                      Aktivdir
+                      {tr('Aktivdir')}
                     </span>
                   )}
                 </div>
@@ -1613,25 +1730,28 @@ export function ProfileModal({
                 {pushStatus === 'ios-needs-install' ? (
                   <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs text-slate-700 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-slate-200 space-y-1.5">
                     <div className="font-bold text-blue-700 dark:text-blue-300">
-                      iPhone-da bildiriş almaq üçün 2 addım:
+                      {tr('iPhone-da bildiriş almaq üçün 2 addım:')}
                     </div>
-                    <p className="leading-relaxed">
-                      1. Safari-də aşağıdakı <strong className="inline-flex items-center gap-1"><Share className="inline h-3 w-3" /> Paylaş</strong> düyməsinə toxunun və <strong>"Ana Ekrana Əlavə Et"</strong> seçin.
+                    <p className="leading-relaxed flex flex-wrap items-center gap-1">
+                      <Share className="inline h-3 w-3 text-blue-500 shrink-0" />
+                      <span>
+                        {tr('1. Safari-də aşağıdakı Paylaş düyməsinə toxunun və "Ana Ekrana Əlavə Et" seçin.')}
+                      </span>
                     </p>
                     <p className="leading-relaxed">
-                      2. Ana ekranda yaranan <strong>WChat</strong> ikonundan açın və bildirişlərə icazə verin.
+                      {tr('2. Ana ekranda yaranan WChat ikonundan açın və bildirişlərə icazə verin.')}
                     </p>
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
                     <span className="text-xs text-slate-600 dark:text-slate-400">
                       {pushStatus === 'granted'
-                        ? 'Yeni mesaj və zənglər telefonunuza profil şəkli ilə gələcək.'
+                        ? tr('Yeni mesaj və zənglər telefonunuza profil şəkli ilə gələcək.')
                         : pushStatus === 'denied'
-                          ? 'Bildiriş bloklanıb — telefon/brauzer ayarlarından açın.'
+                          ? tr('Bildiriş bloklanıb — telefon/brauzer ayarlarından açın.')
                           : pushStatus === 'unsupported'
-                            ? 'Bu brauzerdə bildiriş dəstəyi yoxdur.'
-                            : 'Mesaj, səs, şəkil, video və zənglər telefona bildiriş kimi gəlsin.'}
+                            ? tr('Bu brauzerdə bildiriş dəstəyi yoxdur.')
+                            : tr('Mesaj, səs, şəkil, video və zənglər telefona bildiriş kimi gəlsin.')}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
                       {(pushStatus === 'default' || pushStatus === 'granted') && (
@@ -1643,10 +1763,10 @@ export function ProfileModal({
                         >
                           <BellRing className="h-3.5 w-3.5" />
                           {enablingPush
-                            ? 'Aktiv edilir...'
+                            ? tr('Aktiv edilir...')
                             : pushStatus === 'granted'
-                              ? 'Cihazı yenilə'
-                              : 'Bildirişləri aktiv et'}
+                              ? tr('Cihazı yenilə')
+                              : tr('Bildirişləri aktiv et')}
                         </button>
                       )}
                       {canInstall && !isInstalled && (
@@ -1656,7 +1776,7 @@ export function ProfileModal({
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Tətbiqi yüklə
+                          {tr('Tətbiqi yüklə')}
                         </button>
                       )}
                     </div>
@@ -1675,12 +1795,14 @@ export function ProfileModal({
                 ) : (
                   <Smartphone className="h-3.5 w-3.5 text-indigo-500" />
                 )}
-                Cihazım və Ana Ekran ({DEVICE_META[selectedDevice].shortLabel})
+                {tr('Cihazım və Ana Ekran ({label})', {
+                  label: tr(DEVICE_META[selectedDevice].shortLabel),
+                })}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900/80">
               <span className="text-xs text-slate-600 dark:text-slate-400">
-                {DEVICE_META[selectedDevice].subtitle}
+                {tr(DEVICE_META[selectedDevice].subtitle)}
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 {canInstall && !isInstalled && (
@@ -1690,7 +1812,7 @@ export function ProfileModal({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Tətbiqi yüklə
+                    {tr('Tətbiqi yüklə')}
                   </button>
                 )}
                 <button
@@ -1698,7 +1820,7 @@ export function ProfileModal({
                   onClick={() => openDeviceOnboardingModal(1)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                 >
-                  Cihazı dəyiş
+                  {tr('Cihazı dəyiş')}
                 </button>
                 <button
                   type="button"
@@ -1706,7 +1828,7 @@ export function ProfileModal({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700"
                 >
                   <PlusSquare className="h-3.5 w-3.5" />
-                  Ana Ekrana Əlavə Et
+                  {tr('Ana Ekrana Əlavə Et')}
                 </button>
               </div>
             </div>
@@ -1718,10 +1840,10 @@ export function ProfileModal({
               <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Hesab Tikləri və Mənaları
+                {tr('Hesab Tikləri və Mənaları')}
               </span>
               <span className="text-[11px] text-slate-400">
-                1 hesaba max 3 tik verilə bilər
+                {tr('1 hesaba max 3 tik verilə bilər')}
               </span>
             </div>
             <div className="grid gap-2 sm:grid-cols-3">
@@ -1739,15 +1861,15 @@ export function ProfileModal({
                     <VerifiedBadge badge={item.id} sizeClass="h-4.5 w-4.5" />
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                        <span>{item.title}</span>
+                        <span>{tr(item.title)}</span>
                         {owned && (
                           <span className="rounded bg-emerald-500/20 px-1 py-0.2 text-[9px] font-bold text-emerald-500">
-                            Sizdə var
+                            {tr('Sizdə var')}
                           </span>
                         )}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {item.meaning}
+                        {tr(item.meaning)}
                       </div>
                     </div>
                   </div>
@@ -1798,13 +1920,16 @@ export function ProfileModal({
                       </div>
                       <div>
                         <div className="flex items-center gap-1.5 font-display text-sm font-extrabold text-slate-900 dark:text-white">
-                          <span>NOVA Balansım</span>
+                          <span>{tr('NOVA Balansım')}</span>
                           <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                            Gündə max {NOVA_DAILY_MAX_EARN} NOVA
+                            {tr('Gündə max {max} NOVA', { max: NOVA_DAILY_MAX_EARN })}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                          40 dəq aktiv vaxtda gündə maksimum {NOVA_DAILY_MAX_EARN} NOVA qazanın və ya NOVA paketi alın
+                          {tr(
+                            '40 dəq aktiv vaxtda gündə maksimum {max} NOVA qazanın və ya NOVA paketi alın',
+                            { max: NOVA_DAILY_MAX_EARN },
+                          )}
                         </p>
                       </div>
                     </div>
@@ -1823,17 +1948,26 @@ export function ProfileModal({
                   <div className="mt-3 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                       <span>
-                        Bugünkü aktiv vaxt: {activeMinutes} / 40 dəq · Limit: {dailyEarned} /{' '}
-                        {NOVA_DAILY_MAX_EARN} NOVA
+                        {tr('Bugünkü aktiv vaxt: {active} / 40 dəq · Limit: {earned} / {max} NOVA', {
+                          active: activeMinutes,
+                          earned: dailyEarned,
+                          max: NOVA_DAILY_MAX_EARN,
+                        })}
                       </span>
                       {dailyLimitReached || !nextMilestone ? (
                         <span className="font-bold text-emerald-600 dark:text-emerald-300">
-                          Bugünkü limit doldu · 00:00-da yenilənir
+                          {tr('Bugünkü limit doldu · 00:00-da yenilənir')}
                         </span>
                       ) : (
                         <span className="text-amber-700 dark:text-amber-300">
-                          Növbəti: {nextMilestone.label} (+{nextMilestone.reward} NOVA
-                          {remainingToNextMin > 0 ? ` · ~${remainingToNextMin} dəq` : ''})
+                          {tr('Növbəti: {label} (+{reward} NOVA{eta})', {
+                            label: tr(nextMilestone.label),
+                            reward: nextMilestone.reward,
+                            eta:
+                              remainingToNextMin > 0
+                                ? tr(' · ~{min} dəq', { min: remainingToNextMin })
+                                : '',
+                          })}
                         </span>
                       )}
                     </div>
@@ -1858,16 +1992,16 @@ export function ProfileModal({
                               : 'border-slate-200/80 bg-white/75 text-slate-700 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-slate-200'
                           }`}
                         >
-                          <span className="text-[11px] font-bold">{m.label}</span>
+                          <span className="text-[11px] font-bold">{tr(m.label)}</span>
                           <span className="text-[9px] font-semibold text-slate-500 dark:text-slate-400">
-                            {m.stepLabel}
+                            {tr(m.stepLabel)}
                           </span>
                           <span className="mt-0.5 inline-flex items-center gap-0.5 font-mono-num text-xs font-extrabold text-amber-600 dark:text-amber-300">
                             <NovaIcon sizeClass="h-3.5 w-3.5" />+{m.reward}
                           </span>
                           {claimed && (
                             <span className="mt-0.5 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
-                              ✓ Alındı
+                              {tr('✓ Alındı')}
                             </span>
                           )}
                         </div>
@@ -1876,9 +2010,10 @@ export function ProfileModal({
                   </div>
 
                   <div className="mt-2.5 rounded-xl border border-amber-400/25 bg-white/65 px-3 py-2 text-[11px] text-slate-600 dark:bg-slate-900/65 dark:text-slate-300">
-                    10 dəq keçdikdə +1, əlavə 10 dəq (20 dəq) +2, əlavə 20 dəq (40 dəq) +5 NOVA
-                    olmaqla gündə max <strong>8 NOVA</strong> qazana bilərsiniz (gecə saat 00:00-dan
-                    sonra yenilənir). {t.novaActiveHint}.
+                    {tr(
+                      '10 dəq keçdikdə +1, əlavə 10 dəq (20 dəq) +2, əlavə 20 dəq (40 dəq) +5 NOVA olmaqla gündə max 8 NOVA qazana bilərsiniz (gecə saat 00:00-dan sonra yenilənir).',
+                    )}{' '}
+                    {t.novaActiveHint}.
                   </div>
 
                   {/* Secret Promo Code Section (Kod Bölməsi) */}
@@ -1886,10 +2021,10 @@ export function ProfileModal({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
                         <Ticket className="h-3.5 w-3.5 text-violet-500" />
-                        <span>Kod Bölməsi</span>
+                        <span>{tr('Kod Bölməsi')}</span>
                       </span>
                       <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        Boşluqsuz daxil edin
+                        {tr('Boşluqsuz daxil edin')}
                       </span>
                     </div>
                     <div
@@ -1910,7 +2045,7 @@ export function ProfileModal({
                             if (promoError) setPromoError('');
                             if (promoSuccess) setPromoSuccess('');
                           }}
-                          placeholder="Kodu daxil edin"
+                          placeholder={tr('Kodu daxil edin')}
                           autoComplete="off"
                           icon={<Ticket className="h-4 w-4 text-violet-500" />}
                         />
@@ -1922,7 +2057,7 @@ export function ProfileModal({
                         className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-700 disabled:opacity-50"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        <span>{promoBusy ? 'Yoxlanılır...' : 'Kodu Tətbiq Et'}</span>
+                        <span>{promoBusy ? tr('Yoxlanılır...') : tr('Kodu Tətbiq Et')}</span>
                       </button>
                     </div>
                     {promoError && (
@@ -1942,20 +2077,20 @@ export function ProfileModal({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
                         <Send className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
-                        <span>Dosta NOVA Göndər</span>
+                        <span>{tr('Dosta NOVA Göndər')}</span>
                       </span>
                       <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        Balans: {myNova} NOVA
+                        {tr('Balans: {balance} NOVA', { balance: myNova })}
                       </span>
                     </div>
 
                     {me.canSendNova === false ? (
                       <div className="rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-[11px] font-semibold text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-300">
-                        Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.
+                        {tr('Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.')}
                       </div>
                     ) : eligibleFriends.length === 0 ? (
                       <div className="rounded-xl border border-slate-200 bg-white/75 px-3 py-2 text-[11px] text-slate-500 dark:border-slate-700/80 dark:bg-slate-900/65 dark:text-slate-400">
-                        NOVA göndərmək üçün əvvəlcə dost siyahınıza istifadəçi əlavə edin.
+                        {tr('NOVA göndərmək üçün əvvəlcə dost siyahınıza istifadəçi əlavə edin.')}
                       </div>
                     ) : (
                       <div
@@ -1968,7 +2103,7 @@ export function ProfileModal({
                         }}
                       >
                         <select
-                          aria-label="Dost seçin"
+                          aria-label={tr('Dost seçin')}
                           value={transferTargetId}
                           onChange={(e) => {
                             setTransferTargetId(e.target.value);
@@ -1996,7 +2131,7 @@ export function ProfileModal({
                             if (transferError) setTransferError('');
                             if (transferSuccess) setTransferSuccess('');
                           }}
-                          placeholder="Miqdar"
+                          placeholder={tr('Miqdar')}
                           className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-mono-num text-xs font-bold text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         />
                         <button
@@ -2006,7 +2141,7 @@ export function ProfileModal({
                           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-cyan-700 disabled:opacity-50"
                         >
                           <Send className="h-3.5 w-3.5" />
-                          <span>{transferBusy ? 'Göndərilir...' : 'Göndər'}</span>
+                          <span>{transferBusy ? tr('Göndərilir...') : tr('Göndər')}</span>
                         </button>
                       </div>
                     )}
@@ -2027,10 +2162,10 @@ export function ProfileModal({
                   <div className="mt-3.5 space-y-2.5 border-t border-amber-400/25 pt-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                        NOVA Al (Paketlər)
+                        {tr('NOVA Al (Paketlər)')}
                       </span>
                       <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        Balansınızı dərhal artırın
+                        {tr('Balansınızı dərhal artırın')}
                       </span>
                     </div>
 
@@ -2061,14 +2196,14 @@ export function ProfileModal({
                               </div>
                               {pack.badge && (
                                 <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-700 dark:text-amber-300">
-                                  {pack.badge}
+                                  {tr(pack.badge)}
                                 </span>
                               )}
                             </div>
 
                             {pendingPackReq ? (
                               <span className="rounded-lg bg-amber-500/20 px-2 py-1.5 text-center text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                                Yoxlanılır...
+                                {tr('Yoxlanılır...')}
                               </span>
                             ) : (
                               <button
@@ -2097,10 +2232,14 @@ export function ProfileModal({
                             key={nr.id}
                             className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
                           >
-                            <strong>{nr.novaAmount} NOVA</strong> paketi üçün ödəniş sorğunuz (
-                            {nr.priceAzn.toFixed(2)} ₼ ·{' '}
-                            {nr.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · son 4: {nr.last4}
-                            ) qeydə alınıb. Yoxlamadan sonra balansınıza əlavə ediləcək.
+                            {tr(
+                              '{amount} NOVA paketi üçün ödəniş sorğunuz ({method} · son 4: {last4}) qeydə alınıb. Yoxlamadan sonra balansınıza əlavə ediləcək.',
+                              {
+                                amount: nr.novaAmount,
+                                method: `${nr.priceAzn.toFixed(2)} ₼ · ${nr.paymentMethod === 'm10' ? 'm10' : tr('Bank kartı')}`,
+                                last4: nr.last4,
+                              },
+                            )}
                           </div>
                         ))}
                       </div>
@@ -2123,8 +2262,10 @@ export function ProfileModal({
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-bold text-slate-900 dark:text-white">
-                                {selectedPackMeta.label} paketi — ödəniş üsulunu seçin (
-                                {livePack.priceAzn.toFixed(2)} ₼)
+                                {tr('{label} paketi — ödəniş üsulunu seçin ({price} ₼)', {
+                                  label: selectedPackMeta.label,
+                                  price: livePack.priceAzn.toFixed(2),
+                                })}
                               </span>
                               <button
                                 type="button"
@@ -2135,7 +2276,7 @@ export function ProfileModal({
                                 }}
                                 className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                               >
-                                Bağla
+                                {tr('Bağla')}
                               </button>
                             </div>
 
@@ -2171,7 +2312,7 @@ export function ProfileModal({
                                 }`}
                               >
                                 <CreditCard className="h-4 w-4 text-blue-500" />
-                                <span>Bank kartı</span>
+                                <span>{tr('Bank kartı')}</span>
                               </button>
                             </div>
 
@@ -2179,7 +2320,9 @@ export function ProfileModal({
                               <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
                                 <div>
                                   <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                                    Ödənişi bu hesaba göndərin ({livePack.priceAzn.toFixed(2)} ₼):
+                                    {tr('Ödənişi bu hesaba göndərin ({price} ₼):', {
+                                      price: livePack.priceAzn.toFixed(2),
+                                    })}
                                   </div>
                                   <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                                     <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
@@ -2202,12 +2345,12 @@ export function ProfileModal({
                                       {copiedRequisite === novaPayMethod ? (
                                         <>
                                           <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                          <span>Kopyalandı</span>
+                                          <span>{tr('Kopyalandı')}</span>
                                         </>
                                       ) : (
                                         <>
                                           <Copy className="h-3.5 w-3.5" />
-                                          <span>Kopyala</span>
+                                          <span>{tr('Kopyala')}</span>
                                         </>
                                       )}
                                     </button>
@@ -2220,8 +2363,8 @@ export function ProfileModal({
                                     className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
                                   >
                                     {novaPayMethod === 'm10'
-                                      ? 'Nömrənizin son 4 rəqəmini qeyd edin'
-                                      : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                                      ? tr('Nömrənizin son 4 rəqəmini qeyd edin')
+                                      : tr('Göndərən kartın son 4 rəqəmini qeyd edin')}
                                   </label>
                                   <input
                                     id="nova-sender-last4"
@@ -2242,8 +2385,9 @@ export function ProfileModal({
                                 </div>
 
                                 <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                  Yoxlamadan sonra {selectedPackMeta.novaAmount} NOVA balansınıza əlavə
-                                  ediləcək.
+                                  {tr('Yoxlamadan sonra {amount} NOVA balansınıza əlavə ediləcək.', {
+                                    amount: selectedPackMeta.novaAmount,
+                                  })}
                                 </div>
 
                                 <div className="flex items-center justify-end gap-2">
@@ -2256,7 +2400,7 @@ export function ProfileModal({
                                     }}
                                     className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                                   >
-                                    Ləğv et
+                                    {tr('Ləğv et')}
                                   </button>
                                   <button
                                     type="button"
@@ -2265,7 +2409,7 @@ export function ProfileModal({
                                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                                   >
                                     <Check className="h-3.5 w-3.5" />
-                                    {novaPayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                                    {novaPayBusy ? tr('Göndərilir...') : tr('Ödənişi etdim')}
                                   </button>
                                 </div>
                               </div>
@@ -2326,14 +2470,14 @@ export function ProfileModal({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                    WChat Plus və UltraPlus Abunəlikləri
+                    {tr('WChat Plus və UltraPlus Abunəlikləri')}
                   </span>
                   {myTier !== 'none' && (plusStatus?.expiresAt || me.plusInfo?.expiresAt) && (
                     <span className="font-mono-num text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                      Bitmə tarixi:{' '}
+                      {tr('Bitmə tarixi:')}{' '}
                       {new Date(
                         (plusStatus?.expiresAt || me.plusInfo?.expiresAt) as number,
-                      ).toLocaleDateString('az-AZ')}
+                      ).toLocaleDateString(getLocaleForLanguage(lang))}
                     </span>
                   )}
                 </div>
@@ -2351,14 +2495,19 @@ export function ProfileModal({
                               <span>WChat Plus</span>
                               {myTier === 'plus' && (
                                 <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                                  Aktivdir
+                                  {tr('Aktivdir')}
                                 </span>
                               )}
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {plusIsIntro
-                                ? `İlk 3 ay ${plusNextPrice.toFixed(2)} ₼ (${plusIntroLeft} ay qalıb)`
-                                : `Sonrakı aylar: ${plusNextPrice.toFixed(2)} ₼ / ay`}
+                                ? tr('İlk 3 ay {price} ₼ ({left} ay qalıb)', {
+                                    price: plusNextPrice.toFixed(2),
+                                    left: plusIntroLeft,
+                                  })
+                                : tr('Sonrakı aylar: {price} ₼ / ay', {
+                                    price: plusNextPrice.toFixed(2),
+                                  })}
                             </div>
                           </div>
                         </div>
@@ -2370,11 +2519,11 @@ export function ProfileModal({
                           )}
                           <div>
                             {plusNextPrice.toFixed(2)} ₼
-                            <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                            <span className="text-[10px] font-semibold opacity-80">{tr('/ay')}</span>
                           </div>
                           {plusLive.isPromoActive && (
                             <span className="mt-0.5 inline-block rounded bg-rose-500/20 px-1.5 py-0.2 text-[9px] font-extrabold text-rose-500">
-                              Kampaniya
+                              {tr('Kampaniya')}
                             </span>
                           )}
                         </div>
@@ -2382,17 +2531,21 @@ export function ProfileModal({
 
                       <div className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
                         <NovaIcon sizeClass="h-3.5 w-3.5" />
-                        <span>Manatla alışda +{plusCashback} NOVA qazandırır</span>
+                        <span>
+                          {tr('Manatla alışda +{cashback} NOVA qazandırır', {
+                            cashback: plusCashback,
+                          })}
+                        </span>
                       </div>
 
                       <ul className="mt-2.5 space-y-1 text-[11px] text-slate-700 dark:text-slate-200">
                         <li className="flex items-center gap-1.5">
                           <PlusBadge sizeClass="h-3.5 w-3.5" />
-                          <span>Adın qarşısında Plus işarəsi</span>
+                          <span>{tr('Adın qarşısında Plus işarəsi')}</span>
                         </li>
                         <li className="flex items-center gap-1.5">
                           <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                          <span>2 özəl Plus mesaj rəngi (Zümrüd &amp; Qürub)</span>
+                          <span>{tr('2 özəl Plus mesaj rəngi (Zümrüd & Qürub)')}</span>
                         </li>
                       </ul>
                     </div>
@@ -2407,8 +2560,8 @@ export function ProfileModal({
                         >
                           <CreditCard className="h-3.5 w-3.5" />
                           {myTier === 'plus'
-                            ? `Plus uzat (${plusNextPrice.toFixed(2)} ₼)`
-                            : `WChat Plus al (${plusNextPrice.toFixed(2)} ₼)`}
+                            ? tr('Plus uzat ({price} ₼)', { price: plusNextPrice.toFixed(2) })
+                            : tr('WChat Plus al ({price} ₼)', { price: plusNextPrice.toFixed(2) })}
                         </button>
                       )}
                       <button
@@ -2426,8 +2579,8 @@ export function ProfileModal({
                         <NovaIcon sizeClass="h-3.5 w-3.5" />
                         <span>
                           {novaBusyKey === 'plus:plus'
-                            ? 'Alınır...'
-                            : `${plusNovaCost} NOVA ilə al`}
+                            ? tr('Alınır...')
+                            : tr('{cost} NOVA ilə al', { cost: plusNovaCost })}
                         </span>
                       </button>
                     </div>
@@ -2444,14 +2597,19 @@ export function ProfileModal({
                               <span>UltraPlus</span>
                               {myTier === 'ultraplus' && (
                                 <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                                  Aktivdir
+                                  {tr('Aktivdir')}
                                 </span>
                               )}
                             </div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
                               {ultraIsIntro
-                                ? `İlk 3 ay ${ultraNextPrice.toFixed(2)} ₼ (${ultraIntroLeft} ay qalıb)`
-                                : `Sonrakı aylar: ${ultraNextPrice.toFixed(2)} ₼ / ay`}
+                                ? tr('İlk 3 ay {price} ₼ ({left} ay qalıb)', {
+                                    price: ultraNextPrice.toFixed(2),
+                                    left: ultraIntroLeft,
+                                  })
+                                : tr('Sonrakı aylar: {price} ₼ / ay', {
+                                    price: ultraNextPrice.toFixed(2),
+                                  })}
                             </div>
                           </div>
                         </div>
@@ -2463,11 +2621,11 @@ export function ProfileModal({
                           )}
                           <div>
                             {ultraNextPrice.toFixed(2)} ₼
-                            <span className="text-[10px] font-semibold opacity-80">/ay</span>
+                            <span className="text-[10px] font-semibold opacity-80">{tr('/ay')}</span>
                           </div>
                           {ultraLive.isPromoActive && (
                             <span className="mt-0.5 inline-block rounded bg-rose-500/20 px-1.5 py-0.2 text-[9px] font-extrabold text-rose-500">
-                              Kampaniya
+                              {tr('Kampaniya')}
                             </span>
                           )}
                         </div>
@@ -2475,18 +2633,22 @@ export function ProfileModal({
 
                       <div className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
                         <NovaIcon sizeClass="h-3.5 w-3.5" />
-                        <span>Manatla alışda +{ultraCashback} NOVA qazandırır</span>
+                        <span>
+                          {tr('Manatla alışda +{cashback} NOVA qazandırır', {
+                            cashback: ultraCashback,
+                          })}
+                        </span>
                       </div>
 
                       <ul className="mt-2.5 space-y-1 text-[11px] text-slate-700 dark:text-slate-200">
                         <li className="flex items-center gap-1.5">
                           <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
-                          <span>Adın qarşısında parlaq UltraPlus nişanı</span>
+                          <span>{tr('Adın qarşısında parlaq UltraPlus nişanı')}</span>
                         </li>
                         <li className="flex items-center gap-1.5">
                           <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                          <span>
-                            <strong>Bütün mesaj rəngləri və canlı profil kənarlıqları</strong> dərhal açılır
+                          <span className="font-semibold">
+                            {tr('Bütün mesaj rəngləri və canlı profil kənarlıqları dərhal açılır')}
                           </span>
                         </li>
                       </ul>
@@ -2502,8 +2664,8 @@ export function ProfileModal({
                         >
                           <Crown className="h-3.5 w-3.5" />
                           {myTier === 'ultraplus'
-                            ? `UltraPlus uzat (${ultraNextPrice.toFixed(2)} ₼)`
-                            : `UltraPlus al (${ultraNextPrice.toFixed(2)} ₼)`}
+                            ? tr('UltraPlus uzat ({price} ₼)', { price: ultraNextPrice.toFixed(2) })
+                            : tr('UltraPlus al ({price} ₼)', { price: ultraNextPrice.toFixed(2) })}
                         </button>
                       )}
                       <button
@@ -2526,8 +2688,8 @@ export function ProfileModal({
                         <NovaIcon sizeClass="h-3.5 w-3.5" />
                         <span>
                           {novaBusyKey === 'ultraplus:ultraplus'
-                            ? 'Alınır...'
-                            : `${ultraNovaCost} NOVA ilə al`}
+                            ? tr('Alınır...')
+                            : tr('{cost} NOVA ilə al', { cost: ultraNovaCost })}
                         </span>
                       </button>
                     </div>
@@ -2537,16 +2699,25 @@ export function ProfileModal({
                 {/* Pending Order Status (NO mention of admin) */}
                 {plusStatus?.pendingRequest && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
-                    {plusStatus.pendingRequest.plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} ödəniş sorğunuz (
-                    {plusStatus.pendingRequest.priceAzn.toFixed(2)} ₼
-                    {plusStatus.pendingRequest.paymentMethod
-                      ? ` · ${plusStatus.pendingRequest.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'}`
-                      : ''}
-                    {plusStatus.pendingRequest.last4
-                      ? ` · son 4: ${plusStatus.pendingRequest.last4}`
-                      : ''}
-                    ) qeydə alınıb. Yoxlamadan sonra{' '}
-                    {plusStatus.pendingRequest.plan === 'ultraplus' ? 'UltraPlus' : 'Plus'} aktivləşdiriləcək.
+                    {tr(
+                      '{plan} ödəniş sorğunuz{method}{last4} qeydə alınıb. Yoxlamadan sonra {plan} aktivləşdiriləcək.',
+                      {
+                        plan:
+                          plusStatus.pendingRequest.plan === 'ultraplus' ? 'UltraPlus' : 'Plus',
+                        method: ` (${plusStatus.pendingRequest.priceAzn.toFixed(2)} ₼${
+                          plusStatus.pendingRequest.paymentMethod
+                            ? ` · ${
+                                plusStatus.pendingRequest.paymentMethod === 'm10'
+                                  ? 'm10'
+                                  : tr('Bank kartı')
+                              }`
+                            : ''
+                        }`,
+                        last4: plusStatus.pendingRequest.last4
+                          ? ` · ${tr('son 4: {last4}', { last4: plusStatus.pendingRequest.last4 })})`
+                          : ')',
+                      },
+                    )}
                   </div>
                 )}
 
@@ -2555,7 +2726,10 @@ export function ProfileModal({
                   <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/90 p-3.5 text-xs dark:border-slate-700 dark:bg-slate-900/90">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-slate-900 dark:text-white">
-                        {selectedPlanLabel} ödəniş üsulunu seçin ({selectedPrice.toFixed(2)} ₼)
+                        {tr('{plan} ödəniş üsulunu seçin ({price} ₼)', {
+                          plan: selectedPlanLabel,
+                          price: selectedPrice.toFixed(2),
+                        })}
                       </span>
                       <button
                         type="button"
@@ -2566,7 +2740,7 @@ export function ProfileModal({
                         }}
                         className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                       >
-                        Bağla
+                        {tr('Bağla')}
                       </button>
                     </div>
 
@@ -2602,7 +2776,7 @@ export function ProfileModal({
                         }`}
                       >
                         <CreditCard className="h-4 w-4 text-blue-500" />
-                        <span>Bank kartı</span>
+                        <span>{tr('Bank kartı')}</span>
                       </button>
                     </div>
 
@@ -2610,7 +2784,7 @@ export function ProfileModal({
                       <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
                         <div>
                           <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                            Ödənişi bu karta göndərin:
+                            {tr('Ödənişi bu karta göndərin:')}
                           </div>
                           <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                             <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
@@ -2633,12 +2807,12 @@ export function ProfileModal({
                               {copiedRequisite === paymentMethod ? (
                                 <>
                                   <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                  <span>Kopyalandı</span>
+                                  <span>{tr('Kopyalandı')}</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="h-3.5 w-3.5" />
-                                  <span>Kopyala</span>
+                                  <span>{tr('Kopyala')}</span>
                                 </>
                               )}
                             </button>
@@ -2651,8 +2825,8 @@ export function ProfileModal({
                             className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
                           >
                             {paymentMethod === 'm10'
-                              ? 'Nömrənizin son 4 rəqəmini qeyd edin'
-                              : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                              ? tr('Nömrənizin son 4 rəqəmini qeyd edin')
+                              : tr('Göndərən kartın son 4 rəqəmini qeyd edin')}
                           </label>
                           <input
                             id="plus-sender-last4"
@@ -2673,7 +2847,9 @@ export function ProfileModal({
                         </div>
 
                         <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                          Yoxlamadan sonra {selectedPlanLabel} aktivləşdiriləcək.
+                          {tr('Yoxlamadan sonra {plan} aktivləşdiriləcək.', {
+                            plan: selectedPlanLabel,
+                          })}
                         </div>
 
                         <div className="flex items-center justify-end gap-2">
@@ -2686,7 +2862,7 @@ export function ProfileModal({
                             }}
                             className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                           >
-                            Ləğv et
+                            {tr('Ləğv et')}
                           </button>
                           <button
                             type="button"
@@ -2695,7 +2871,7 @@ export function ProfileModal({
                             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                           >
                             <Check className="h-3.5 w-3.5" />
-                            {plusBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                            {plusBusy ? tr('Göndərilir...') : tr('Ödənişi etdim')}
                           </button>
                         </div>
                       </div>
@@ -2710,10 +2886,10 @@ export function ProfileModal({
           <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Mesaj Rəngləri (Plus / UltraPlus)
+                {tr('Mesaj Rəngləri (Plus / UltraPlus)')}
               </span>
               <span className="text-[11px] text-slate-400">
-                Göndərdiyiniz mesajlarda görünür
+                {tr('Göndərdiyiniz mesajlarda görünür')}
               </span>
             </div>
 
@@ -2729,11 +2905,11 @@ export function ProfileModal({
                 }`}
               >
                 <div className="flex w-full items-center justify-between">
-                  <span className="text-xs font-bold">Standart</span>
+                  <span className="text-xs font-bold">{tr('Standart')}</span>
                   {activeMsgTheme === 'none' && <Check className="h-3.5 w-3.5 text-blue-600" />}
                 </div>
                 <div className="w-full rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-medium text-white">
-                  Salam dostum!
+                  {tr('Salam dostum!')}
                 </div>
               </button>
 
@@ -2764,8 +2940,8 @@ export function ProfileModal({
                       }
                       setError(
                         isPlusTheme
-                          ? 'Bu rəngi açmaq üçün WChat Plus və ya UltraPlus əldə edin.'
-                          : 'Bütün mesaj rənglərini açmaq üçün UltraPlus əldə edin.',
+                          ? tr('Bu rəngi açmaq üçün WChat Plus və ya UltraPlus əldə edin.')
+                          : tr('Bütün mesaj rənglərini açmaq üçün UltraPlus əldə edin.'),
                       );
                       plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
@@ -2789,7 +2965,7 @@ export function ProfileModal({
                         ) : (
                           !unlocked && <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
                         )}
-                        <span className="truncate">{themeItem.label}</span>
+                        <span className="truncate">{tr(themeItem.label)}</span>
                       </span>
                       {!unlocked ? (
                         <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -2800,7 +2976,7 @@ export function ProfileModal({
                     {themeItem.wrappedInner ? (
                       <div className={`${themeItem.cssClass} w-full`}>
                         <div className="rounded-[15px] bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-white">
-                          {themeItem.preview}
+                          {tr(themeItem.preview)}
                         </div>
                       </div>
                     ) : (
@@ -2808,14 +2984,14 @@ export function ProfileModal({
                         className={`${themeItem.cssClass} w-full px-2.5 py-1.5 text-[11px] font-semibold`}
                       >
                         {unlockingThemeId === themeItem.id
-                          ? 'Açılır...'
+                          ? tr('Açılır...')
                           : canClaimWithPlus
-                            ? 'Plus ilə aç'
+                            ? tr('Plus ilə aç')
                             : isPlusTheme && myTier === 'none'
-                              ? 'Plus tələb edir'
+                              ? tr('Plus tələb edir')
                               : !unlocked
-                                ? 'UltraPlus ilə açılır'
-                                : themeItem.preview}
+                                ? tr('UltraPlus ilə açılır')
+                                : tr(themeItem.preview)}
                       </div>
                     )}
                   </button>
@@ -2828,10 +3004,10 @@ export function ProfileModal({
           <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                Mesaj Temaları
+                {tr('Mesaj Temaları')}
               </span>
               <span className="text-[11px] text-slate-400">
-                Özəl dizayn çərçivələri (1.99 ₼ · 3.99 ₼)
+                {tr('Özəl dizayn çərçivələri (1.99 ₼ · 3.99 ₼)')}
               </span>
             </div>
 
@@ -2854,7 +3030,10 @@ export function ProfileModal({
                       } else if (pendingReq) {
                         setError('');
                         setSuccess(
-                          `"${gTheme.label}" sifarişiniz yoxlamadadır. Yoxlamadan sonra tema aktivləşdiriləcək.`,
+                          tr(
+                            '«{label}» sifarişiniz yoxlamadadır. Yoxlamadan sonra tema aktivləşdiriləcək.',
+                            { label: tr(gTheme.label) },
+                          ),
                         );
                       }
                     }}
@@ -2870,22 +3049,22 @@ export function ProfileModal({
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="truncate text-xs font-extrabold text-slate-900 dark:text-white">
-                        {gTheme.label}
+                        {tr(gTheme.label)}
                       </span>
                       {unlocked ? (
                         selected ? (
                           <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                             <Check className="h-3 w-3" />
-                            Seçildi
+                            {tr('Seçildi')}
                           </span>
                         ) : (
                           <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                            Açıqdır
+                            {tr('Açıqdır')}
                           </span>
                         )
                       ) : pendingReq ? (
                         <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                          Yoxlanılır
+                          {tr('Yoxlanılır')}
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white dark:bg-indigo-600">
@@ -2902,15 +3081,18 @@ export function ProfileModal({
 
                     <div className="w-full px-1 py-2">
                       <MessageThemeFrame theme={gTheme.id} compact>
-                        <div className="font-semibold">Salam! {gTheme.label}</div>
+                        <div className="font-semibold">
+                          {tr('Salam! {label}', { label: tr(gTheme.label) })}
+                        </div>
                       </MessageThemeFrame>
                     </div>
 
                     <div className="flex w-full flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-                      <span>{gTheme.preview}</span>
+                      <span>{tr(gTheme.preview)}</span>
                       {!unlocked && (
                         <span className="inline-flex items-center gap-1 font-bold text-amber-600 dark:text-amber-300">
-                          <NovaIcon sizeClass="h-3 w-3" />+{cashbackNova} NOVA qazandırır
+                          <NovaIcon sizeClass="h-3 w-3" />
+                          {tr('+{cashback} NOVA qazandırır', { cashback: cashbackNova })}
                         </span>
                       )}
                     </div>
@@ -2938,7 +3120,7 @@ export function ProfileModal({
                           }`}
                         >
                           <NovaIcon sizeClass="h-3 w-3" />
-                          <span>{themeBusy ? 'Alınır...' : `${costNova} NOVA`}</span>
+                          <span>{themeBusy ? tr('Alınır...') : `${costNova} NOVA`}</span>
                         </button>
                       </div>
                     )}
@@ -2950,15 +3132,21 @@ export function ProfileModal({
             {/* Pending Gaming Theme Orders (NO mention of admin) */}
             {pendingThemeReqs.length > 0 && (
               <div className="space-y-1.5">
-                {pendingThemeReqs.map((tr) => (
+                {pendingThemeReqs.map((trItem) => (
                   <div
-                    key={tr.id}
+                    key={trItem.id}
                     className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
                   >
-                    <strong>{tr.themeLabel}</strong> teması üçün ödəniş sorğunuz (
-                    {tr.priceAzn.toFixed(2)} ₼ ·{' '}
-                    {tr.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · son 4: {tr.last4}) qeydə
-                    alınıb. Yoxlamadan sonra tema aktivləşdiriləcək.
+                    {tr(
+                      '{label} teması üçün ödəniş sorğunuz ({method} · son 4: {last4}) qeydə alınıb. Yoxlamadan sonra tema aktivləşdiriləcək.',
+                      {
+                        label: tr(trItem.themeLabel),
+                        method: `${trItem.priceAzn.toFixed(2)} ₼ · ${
+                          trItem.paymentMethod === 'm10' ? 'm10' : tr('Bank kartı')
+                        }`,
+                        last4: trItem.last4,
+                      },
+                    )}
                   </div>
                 ))}
               </div>
@@ -2967,7 +3155,7 @@ export function ProfileModal({
             {/* 2-Step Checkout for Selected Gaming Theme */}
             {checkoutThemeId && (() => {
               const selectedThemeMeta = MSG_GAMING_THEME_CATALOG.find(
-                (t) => t.id === checkoutThemeId,
+                (item) => item.id === checkoutThemeId,
               );
               if (!selectedThemeMeta) return null;
               const liveTheme = getLivePrice(
@@ -2981,8 +3169,10 @@ export function ProfileModal({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedThemeMeta.label} teması — ödəniş üsulunu seçin (
-                      {liveTheme.priceAzn.toFixed(2)} ₼)
+                      {tr('{label} teması — ödəniş üsulunu seçin ({price} ₼)', {
+                        label: tr(selectedThemeMeta.label),
+                        price: liveTheme.priceAzn.toFixed(2),
+                      })}
                     </span>
                     <button
                       type="button"
@@ -2993,7 +3183,7 @@ export function ProfileModal({
                       }}
                       className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                     >
-                      Bağla
+                      {tr('Bağla')}
                     </button>
                   </div>
 
@@ -3029,7 +3219,7 @@ export function ProfileModal({
                       }`}
                     >
                       <CreditCard className="h-4 w-4 text-blue-500" />
-                      <span>Bank kartı</span>
+                      <span>{tr('Bank kartı')}</span>
                     </button>
                   </div>
 
@@ -3037,7 +3227,12 @@ export function ProfileModal({
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
                       <div>
                         <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          Ödənişi bu karta göndərin ({getLivePrice(`theme:${selectedThemeMeta.id}`, selectedThemeMeta.priceAzn).priceAzn.toFixed(2)} ₼):
+                          {tr('Ödənişi bu karta göndərin ({price} ₼):', {
+                            price: getLivePrice(
+                              `theme:${selectedThemeMeta.id}`,
+                              selectedThemeMeta.priceAzn,
+                            ).priceAzn.toFixed(2),
+                          })}
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                           <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
@@ -3060,12 +3255,12 @@ export function ProfileModal({
                             {copiedRequisite === themePayMethod ? (
                               <>
                                 <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                <span>Kopyalandı</span>
+                                <span>{tr('Kopyalandı')}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3.5 w-3.5" />
-                                <span>Kopyala</span>
+                                <span>{tr('Kopyala')}</span>
                               </>
                             )}
                           </button>
@@ -3078,8 +3273,8 @@ export function ProfileModal({
                           className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
                         >
                           {themePayMethod === 'm10'
-                            ? 'Nömrənizin son 4 rəqəmini qeyd edin'
-                            : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                            ? tr('Nömrənizin son 4 rəqəmini qeyd edin')
+                            : tr('Göndərən kartın son 4 rəqəmini qeyd edin')}
                         </label>
                         <input
                           id="theme-sender-last4"
@@ -3100,7 +3295,7 @@ export function ProfileModal({
                       </div>
 
                       <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                        Yoxlamadan sonra tema aktivləşdiriləcək.
+                        {tr('Yoxlamadan sonra tema aktivləşdiriləcək.')}
                       </div>
 
                       <div className="flex items-center justify-end gap-2">
@@ -3113,7 +3308,7 @@ export function ProfileModal({
                           }}
                           className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
-                          Ləğv et
+                          {tr('Ləğv et')}
                         </button>
                         <button
                           type="button"
@@ -3122,7 +3317,7 @@ export function ProfileModal({
                           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
                           <Check className="h-3.5 w-3.5" />
-                          {themePayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                          {themePayBusy ? tr('Göndərilir...') : tr('Ödənişi etdim')}
                         </button>
                       </div>
                     </div>
@@ -3136,7 +3331,7 @@ export function ProfileModal({
           <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                Profil Kənarlıqları
+                {tr('Profil Kənarlıqları')}
               </span>
               <div className="flex items-center gap-2">
                 {activeAvatarBorder !== 'none' && (
@@ -3145,11 +3340,11 @@ export function ProfileModal({
                     onClick={() => setActiveAvatarBorder('none')}
                     className="rounded-lg border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
-                    Kənarlığı çıxart
+                    {tr('Kənarlığı çıxart')}
                   </button>
                 )}
                 <span className="text-[11px] text-slate-400">
-                  Canlı avatar çərçivələri (5.99 · 8.99 · 11.99 ₼ · UltraPlus ilə hamısı açıq)
+                  {tr('Canlı avatar çərçivələri (5.99 · 8.99 · 11.99 ₼ · UltraPlus ilə hamısı açıq)')}
                 </span>
               </div>
             </div>
@@ -3173,7 +3368,10 @@ export function ProfileModal({
                       } else if (pendingReq) {
                         setError('');
                         setSuccess(
-                          `"${bItem.label}" sifarişiniz yoxlamadadır. Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.`,
+                          tr(
+                            '«{label}» sifarişiniz yoxlamadadır. Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.',
+                            { label: tr(bItem.label) },
+                          ),
                         );
                       }
                     }}
@@ -3199,15 +3397,15 @@ export function ProfileModal({
                         />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 truncate text-xs font-extrabold text-slate-900 dark:text-white">
-                            <span className="truncate">{bItem.label}</span>
+                            <span className="truncate">{tr(bItem.label)}</span>
                           </div>
                           <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                            {bItem.preview}
+                            {tr(bItem.preview)}
                           </div>
                           {!unlocked && (
                             <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-300">
                               <NovaIcon sizeClass="h-3 w-3" />
-                              <span>Alışda +{cashbackNova} NOVA</span>
+                              <span>{tr('Alışda +{cashback} NOVA', { cashback: cashbackNova })}</span>
                             </div>
                           )}
                         </div>
@@ -3218,16 +3416,16 @@ export function ProfileModal({
                           selected ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
                               <Check className="h-3 w-3" />
-                              Aktiv
+                              {tr('Aktiv')}
                             </span>
                           ) : (
                             <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
-                              Tax
+                              {tr('Tax')}
                             </span>
                           )
                         ) : pendingReq ? (
                           <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                            Yoxlanılır
+                            {tr('Yoxlanılır')}
                           </span>
                         ) : (
                           <div className="flex flex-col items-end">
@@ -3242,7 +3440,7 @@ export function ProfileModal({
                             </span>
                             {live.isPromoActive && (
                               <span className="mt-0.5 text-[9px] font-extrabold text-rose-500">
-                                Kampaniya
+                                {tr('Kampaniya')}
                               </span>
                             )}
                           </div>
@@ -3273,7 +3471,7 @@ export function ProfileModal({
                           }`}
                         >
                           <NovaIcon sizeClass="h-3 w-3" />
-                          <span>{borderBusy ? 'Alınır...' : `${costNova} NOVA`}</span>
+                          <span>{borderBusy ? tr('Alınır...') : `${costNova} NOVA`}</span>
                         </button>
                       </div>
                     )}
@@ -3289,10 +3487,16 @@ export function ProfileModal({
                     key={br.id}
                     className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-semibold text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
                   >
-                    <strong>{br.borderLabel}</strong> profil kənarlığı üçün ödəniş sorğunuz (
-                    {br.priceAzn.toFixed(2)} ₼ ·{' '}
-                    {br.paymentMethod === 'm10' ? 'm10' : 'Bank kartı'} · son 4: {br.last4}) qeydə
-                    alınıb. Yoxlamadan sonra kənarlıq aktivləşdiriləcək.
+                    {tr(
+                      '{label} profil kənarlığı üçün ödəniş sorğunuz ({method} · son 4: {last4}) qeydə alınıb. Yoxlamadan sonra kənarlıq aktivləşdiriləcək.',
+                      {
+                        label: tr(br.borderLabel),
+                        method: `${br.priceAzn.toFixed(2)} ₼ · ${
+                          br.paymentMethod === 'm10' ? 'm10' : tr('Bank kartı')
+                        }`,
+                        last4: br.last4,
+                      },
+                    )}
                   </div>
                 ))}
               </div>
@@ -3314,8 +3518,10 @@ export function ProfileModal({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedBorderMeta.label} kənarlığı — ödəniş üsulunu seçin (
-                      {liveBorder.priceAzn.toFixed(2)} ₼)
+                      {tr('{label} kənarlığı — ödəniş üsulunu seçin ({price} ₼)', {
+                        label: tr(selectedBorderMeta.label),
+                        price: liveBorder.priceAzn.toFixed(2),
+                      })}
                     </span>
                     <button
                       type="button"
@@ -3326,7 +3532,7 @@ export function ProfileModal({
                       }}
                       className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                     >
-                      Bağla
+                      {tr('Bağla')}
                     </button>
                   </div>
 
@@ -3362,7 +3568,7 @@ export function ProfileModal({
                       }`}
                     >
                       <CreditCard className="h-4 w-4 text-blue-500" />
-                      <span>Bank kartı</span>
+                      <span>{tr('Bank kartı')}</span>
                     </button>
                   </div>
 
@@ -3370,7 +3576,9 @@ export function ProfileModal({
                     <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950/70">
                       <div>
                         <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          Ödənişi bu karta göndərin ({liveBorder.priceAzn.toFixed(2)} ₼):
+                          {tr('Ödənişi bu karta göndərin ({price} ₼):', {
+                            price: liveBorder.priceAzn.toFixed(2),
+                          })}
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
                           <span className="font-mono-num text-sm font-extrabold tracking-wide text-slate-900 dark:text-white select-all">
@@ -3393,12 +3601,12 @@ export function ProfileModal({
                             {copiedRequisite === borderPayMethod ? (
                               <>
                                 <Check className="h-3.5 w-3.5 text-emerald-500" />
-                                <span>Kopyalandı</span>
+                                <span>{tr('Kopyalandı')}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3.5 w-3.5" />
-                                <span>Kopyala</span>
+                                <span>{tr('Kopyala')}</span>
                               </>
                             )}
                           </button>
@@ -3411,8 +3619,8 @@ export function ProfileModal({
                           className="block text-[11px] font-bold text-slate-700 dark:text-slate-200"
                         >
                           {borderPayMethod === 'm10'
-                            ? 'Nömrənizin son 4 rəqəmini qeyd edin'
-                            : 'Göndərən kartın son 4 rəqəmini qeyd edin'}
+                            ? tr('Nömrənizin son 4 rəqəmini qeyd edin')
+                            : tr('Göndərən kartın son 4 rəqəmini qeyd edin')}
                         </label>
                         <input
                           id="border-sender-last4"
@@ -3433,7 +3641,7 @@ export function ProfileModal({
                       </div>
 
                       <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                        Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.
+                        {tr('Yoxlamadan sonra profil kənarlığı aktivləşdiriləcək.')}
                       </div>
 
                       <div className="flex items-center justify-end gap-2">
@@ -3446,7 +3654,7 @@ export function ProfileModal({
                           }}
                           className="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
                         >
-                          Ləğv et
+                          {tr('Ləğv et')}
                         </button>
                         <button
                           type="button"
@@ -3455,7 +3663,7 @@ export function ProfileModal({
                           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
                           <Check className="h-3.5 w-3.5" />
-                          {borderPayBusy ? 'Göndərilir...' : 'Ödənişi etdim'}
+                          {borderPayBusy ? tr('Göndərilir...') : tr('Ödənişi etdim')}
                         </button>
                       </div>
                     </div>
@@ -3484,7 +3692,7 @@ export function ProfileModal({
               onClick={onClose}
               className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
             >
-              Bağla
+              {tr('Bağla')}
             </button>
             <motion.button
               whileTap={{ scale: 0.98 }}
@@ -3493,9 +3701,25 @@ export function ProfileModal({
               data-tour="profile-save"
               className="rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
             >
-              {saving ? 'Yadda saxlanılır...' : 'Yadda saxla'}
+              {saving ? tr('Yadda saxlanılır...') : tr('Yadda saxla')}
             </motion.button>
           </div>
+
+          {onLogout && (
+            <div className="border-t border-slate-200 pt-3 dark:border-slate-800 lg:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onLogout();
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs font-bold text-rose-600 transition hover:bg-rose-500/15 dark:text-rose-400"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>{tr('Hesabdan çıxış et')}</span>
+              </button>
+            </div>
+          )}
         </form>
       </motion.div>
     </div>

@@ -12,6 +12,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { formatDuration } from '../api';
+import { localizeServerMessage, useLanguage, useTr } from '../i18n';
 import { PublicUser } from '../types';
 import { Avatar } from './Avatar';
 import { VerifiedBadges } from './VerifiedBadge';
@@ -51,6 +52,8 @@ export function CallOverlay({
   onToggleMute,
   onToggleVideo,
 }: CallOverlayProps) {
+  const tr = useTr();
+  const [lang] = useLanguage();
   const [elapsed, setElapsed] = useState(0);
   const [minimized, setMinimized] = useState(false);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
@@ -201,7 +204,7 @@ export function CallOverlay({
                     />
                   </div>
                   <div className="text-sm font-medium text-slate-300">
-                    Qarşı tərəfin kamerası gözlənilir...
+                    {tr('Qarşı tərəfin kamerası gözlənilir...')}
                   </div>
                 </div>
               )}
@@ -215,7 +218,7 @@ export function CallOverlay({
             <div className="flex min-w-0 items-center gap-2 rounded-2xl bg-black/30 px-3 py-1.5 backdrop-blur-md border border-white/10">
               <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
               <span className="truncate text-xs font-semibold text-white/90">
-                {call.isVideo ? 'WChat · Görüntülü Zəng' : 'WChat · Səsli Zəng'}
+                {call.isVideo ? tr('WChat · Görüntülü Zəng') : tr('WChat · Səsli Zəng')}
               </span>
             </div>
 
@@ -225,12 +228,12 @@ export function CallOverlay({
                 e.stopPropagation();
                 setMinimized(true);
               }}
-              title="Pəncərəni bağla (zəng davam edəcək)"
-              aria-label="Pəncərəni bağla (zəng davam edəcək)"
+              title={tr('Pəncərəni bağla (zəng davam edəcək)')}
+              aria-label={tr('Pəncərəni bağla (zəng davam edəcək)')}
               className="inline-flex items-center gap-1.5 rounded-2xl border border-white/20 bg-white/15 px-3 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md transition hover:bg-white/25 active:scale-95"
             >
               <Minimize2 className="h-4 w-4" />
-              <span>Kiçilt</span>
+              <span>{tr('Kiçilt')}</span>
             </button>
           </div>
 
@@ -278,13 +281,13 @@ export function CallOverlay({
                   {call.status === 'incoming' && (
                     <span className="text-emerald-400">
                       {call.isVideo
-                        ? 'Gələn canlı görüntülü zəng...'
-                        : 'Gələn canlı səsli zəng...'}
+                        ? tr('Gələn canlı görüntülü zəng...')
+                        : tr('Gələn canlı səsli zəng...')}
                     </span>
                   )}
                   {call.status === 'outgoing' && (
                     <span className="text-sky-300">
-                      {call.isVideo ? 'Görüntülü zəng gedir...' : 'Zəng gedir...'}
+                      {call.isVideo ? tr('Görüntülü zəng gedir...') : tr('Zəng gedir...')}
                     </span>
                   )}
                   {call.status === 'connected' && (
@@ -320,7 +323,7 @@ export function CallOverlay({
 
                 {call.error && (
                   <div className="mt-3 rounded-xl bg-red-500/20 px-3.5 py-1.5 text-xs font-semibold text-red-200">
-                    {call.error}
+                    {localizeServerMessage(call.error, lang)}
                   </div>
                 )}
               </div>
@@ -364,7 +367,7 @@ export function CallOverlay({
                 {(call.videoOff || localVideoCount === 0) && (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-2 text-center text-[11px] font-semibold text-slate-400">
                     <VideoOff className="h-5 w-5 text-slate-500" />
-                    <span>Kamera bağlıdır</span>
+                    <span>{tr('Kamera bağlıdır')}</span>
                   </div>
                 )}
               </div>
@@ -383,7 +386,7 @@ export function CallOverlay({
                 className="flex items-center justify-center gap-2 rounded-2xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-lg hover:bg-amber-300"
               >
                 <Volume2 className="h-4 w-4" />
-                Səsi aktivləşdirmək üçün toxunun
+                {tr('Səsi aktivləşdirmək üçün toxunun')}
               </button>
             )}
 
@@ -397,7 +400,7 @@ export function CallOverlay({
                       e.stopPropagation();
                       onReject();
                     }}
-                    title="Rədd et"
+                    title={tr('Rədd et')}
                     className="flex h-15 w-15 items-center justify-center rounded-full bg-red-600 text-white shadow-xl hover:bg-red-700"
                   >
                     <PhoneOff className="h-6 w-6" />
@@ -409,7 +412,7 @@ export function CallOverlay({
                       e.stopPropagation();
                       onAccept();
                     }}
-                    title="Cavab ver"
+                    title={tr('Cavab ver')}
                     className="flex h-15 w-15 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xl hover:bg-emerald-600"
                   >
                     {call.isVideo ? <Video className="h-6 w-6" /> : <Phone className="h-6 w-6" />}
@@ -425,7 +428,7 @@ export function CallOverlay({
                         e.stopPropagation();
                         onToggleVideo();
                       }}
-                      title={call.videoOff ? 'Kameranı aç' : 'Kameranı bağla'}
+                      title={call.videoOff ? tr('Kameranı aç') : tr('Kameranı bağla')}
                       className={`flex h-13 w-13 items-center justify-center rounded-full transition-colors ${
                         call.videoOff
                           ? 'bg-white text-slate-900'
@@ -447,7 +450,7 @@ export function CallOverlay({
                         e.stopPropagation();
                         onToggleMute();
                       }}
-                      title={call.muted ? 'Mikrofonu aç' : 'Səsi bağla'}
+                      title={call.muted ? tr('Mikrofonu aç') : tr('Səsi bağla')}
                       className={`flex h-13 w-13 items-center justify-center rounded-full transition-colors ${
                         call.muted
                           ? 'bg-white text-slate-900'
@@ -468,7 +471,7 @@ export function CallOverlay({
                       e.stopPropagation();
                       onHangup();
                     }}
-                    title="Zəngi bitir"
+                    title={tr('Zəngi bitir')}
                     className="flex h-15 w-15 items-center justify-center rounded-full bg-red-600 text-white shadow-xl hover:bg-red-700"
                   >
                     <PhoneOff className="h-6 w-6" />
@@ -504,7 +507,7 @@ export function CallOverlay({
                 className="mb-2 flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 shadow-sm hover:bg-amber-400"
               >
                 <Volume2 className="h-4 w-4" />
-                Səsi aktivləşdirmək üçün toxunun
+                {tr('Səsi aktivləşdirmək üçün toxunun')}
               </button>
             )}
 
@@ -537,12 +540,12 @@ export function CallOverlay({
                   <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                     {call.status === 'connected' ? (
                       <>
-                        <span>{call.isVideo ? 'Görüntülü zəng' : 'Səsli zəng'}</span>
+                        <span>{call.isVideo ? tr('Görüntülü zəng') : tr('Səsli zəng')}</span>
                         <span>·</span>
                         <span className="font-mono-num">{formatDuration(elapsed)}</span>
                       </>
                     ) : (
-                      <span>{call.status === 'incoming' ? 'Gələn zəng...' : 'Zəng gedir...'}</span>
+                      <span>{call.status === 'incoming' ? tr('Gələn zəng...') : tr('Zəng gedir...')}</span>
                     )}
                   </div>
                 </div>
@@ -552,17 +555,17 @@ export function CallOverlay({
                 <button
                   type="button"
                   onClick={() => setMinimized(false)}
-                  title="Tam ekran aç"
+                  title={tr('Tam ekran aç')}
                   className="inline-flex h-9 items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <Maximize2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Tam ekran</span>
+                  <span className="hidden sm:inline">{tr('Tam ekran')}</span>
                 </button>
                 {call.status === 'connected' && call.isVideo && (
                   <button
                     type="button"
                     onClick={onToggleVideo}
-                    title={call.videoOff ? 'Kameranı aç' : 'Kameranı bağla'}
+                    title={call.videoOff ? tr('Kameranı aç') : tr('Kameranı bağla')}
                     className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
                       call.videoOff
                         ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400'
@@ -576,7 +579,7 @@ export function CallOverlay({
                   <button
                     type="button"
                     onClick={onToggleMute}
-                    title={call.muted ? 'Mikrofonu aç' : 'Səsi bağla'}
+                    title={call.muted ? tr('Mikrofonu aç') : tr('Səsi bağla')}
                     className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
                       call.muted
                         ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400'
@@ -589,7 +592,7 @@ export function CallOverlay({
                 <button
                   type="button"
                   onClick={call.status === 'incoming' ? onReject : onHangup}
-                  title="Zəngi bitir"
+                  title={tr('Zəngi bitir')}
                   className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-600 text-white hover:bg-red-700"
                 >
                   <PhoneOff className="h-4 w-4" />

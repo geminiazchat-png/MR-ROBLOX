@@ -1,4 +1,10 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import {
+  getLocaleForLanguage,
+  getStoredLanguage,
+  localizeServerMessage,
+  translateText,
+} from './i18n';
 
 export const ASSETS = {
   logo: '/wchat-logo.png',
@@ -103,13 +109,19 @@ export async function apiFetch<T = unknown>(
       data = JSON.parse(rawText);
     } catch {
       if (res.ok) {
-        throw new Error('Serverdən gözlənilməz cavab formatı gəldi');
+        throw new Error(translateText('Serverdən gözlənilməz cavab formatı gəldi'));
       }
     }
   }
   if (!res.ok) {
-    const errMsg = typeof data.error === 'string' ? data.error : `Xəta baş verdi (${res.status})`;
-    throw new Error(errMsg);
+    const lang = getStoredLanguage();
+    const rawErr = typeof data.error === 'string' ? data.error : '';
+    const errMsg = rawErr
+      ? localizeServerMessage(rawErr, lang)
+      : translateText('Xəta baş verdi ({status})', lang, { status: res.status });
+    const err = new Error(errMsg) as Error & { rawMessage?: string };
+    if (rawErr) err.rawMessage = rawErr;
+    throw err;
   }
   return data as T;
 }
@@ -216,10 +228,11 @@ export async function uploadMediaFile(
     }
   } catch (err: unknown) {
     // Only halt early on explicit unsupported-format validation errors; otherwise fall back to /api/upload
-    if (
-      err instanceof Error &&
-      err.message.includes('Dəstəklənməyən')
-    ) {
+    const rawMsg =
+      err instanceof Error
+        ? (err as Error & { rawMessage?: string }).rawMessage || err.message
+        : '';
+    if (rawMsg.includes('Dəstəklənməyən')) {
       throw err;
     }
   }
@@ -242,7 +255,12 @@ export async function uploadMediaFile(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || 'Fayl yüklənə bilmədi');
+    const lang = getStoredLanguage();
+    const errMsg =
+      typeof data.error === 'string'
+        ? localizeServerMessage(data.error, lang)
+        : translateText('Fayl yüklənə bilmədi', lang);
+    throw new Error(errMsg);
   }
   return data;
 }
@@ -273,17 +291,18 @@ export function formatPhoneMask(raw: string, prevValue = ''): string {
 }
 
 export function formatTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString('az-AZ', {
+  return new Date(ts).toLocaleTimeString(getLocaleForLanguage(), {
     hour: '2-digit',
     minute: '2-digit',
   });
 }
 
 export function formatLastSeen(ts?: number | null): string {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return 'Oflayn';
+  const lang = getStoredLanguage();
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return translateText('Oflayn', lang);
   const d = new Date(ts);
   const now = new Date();
-  const timeStr = d.toLocaleTimeString('az-AZ', {
+  const timeStr = d.toLocaleTimeString(getLocaleForLanguage(lang), {
     hour: '2-digit',
     minute: '2-digit',
   });
@@ -292,17 +311,23 @@ export function formatLastSeen(ts?: number | null): string {
   const dayDiff = Math.round((startOfToday - startOfTarget) / (24 * 60 * 60 * 1000));
 
   if (dayDiff === 0) {
-    return `Son görülmə: bugün ${timeStr}`;
+    return translateText('Son görülmə: bugün {time}', lang, { time: timeStr });
   }
   if (dayDiff === 1) {
-    return `Son görülmə: dünən ${timeStr}`;
+    return translateText('Son görülmə: dünən {time}', lang, { time: timeStr });
   }
   const dd = String(d.getDate()).padStart(2, '0');
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   if (d.getFullYear() === now.getFullYear()) {
-    return `Son görülmə: ${dd}.${mm} · ${timeStr}`;
+    return translateText('Son görülmə: {date} · {time}', lang, {
+      date: `${dd}.${mm}`,
+      time: timeStr,
+    });
   }
-  return `Son görülmə: ${dd}.${mm}.${d.getFullYear()} · ${timeStr}`;
+  return translateText('Son görülmə: {date} · {time}', lang, {
+    date: `${dd}.${mm}.${d.getFullYear()}`,
+    time: timeStr,
+  });
 }
 
 export function formatDuration(seconds: number): string {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { Camera, RefreshCw, Send, Square, Video, X } from 'lucide-react';
 import { formatDuration, uploadMediaFile } from '../api';
+import { translateText, useTr } from '../i18n';
 import { pickVideoRecorderOptions, requestMediaStream } from '../media';
 
 interface CameraModalProps {
@@ -11,6 +12,7 @@ interface CameraModalProps {
 }
 
 export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraModalProps) {
+  const tr = useTr();
   const [mode, setMode] = useState<'photo' | 'video'>('photo');
   const [facing, setFacing] = useState<'user' | 'environment'>('user');
   const [recording, setRecording] = useState(false);
@@ -54,7 +56,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
         setError(
           err instanceof Error
             ? err.message
-            : 'Kameraya və ya mikrofona qoşulmaq mümkün olmadı.',
+            : translateText('Kameraya və ya mikrofona qoşulmaq mümkün olmadı.'),
         );
       }
     }
@@ -119,7 +121,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
         setRecSeconds((s) => s + 1);
       }, 1000);
     } catch {
-      setError('Bu brauzerdə video yazma formatı dəstəklənmir.');
+      setError(translateText('Bu brauzerdə video yazma formatı dəstəklənmir.'));
     }
   }
 
@@ -154,7 +156,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
       URL.revokeObjectURL(previewBlob.url);
       onCaptured(uploaded.url, previewBlob.type);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Göndərilə bilmədi');
+      setError(err instanceof Error ? err.message : tr('Göndərilə bilmədi'));
     } finally {
       setUploading(false);
     }
@@ -172,12 +174,13 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
           <div className="flex items-center gap-2">
             <Camera className="h-4 w-4 text-blue-600 dark:text-blue-400" />
             <h3 className="font-display text-sm font-bold">
-              {photoOnly ? 'Kamera ilə profil şəkli' : 'Kameradan şəkil və ya video'}
+              {photoOnly ? tr('Kamera ilə profil şəkli') : tr('Kameradan şəkil və ya video')}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label={tr('Bağla')}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
@@ -197,7 +200,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
               }`}
             >
               <Camera className="h-3.5 w-3.5" />
-              Şəkil
+              {tr('Şəkil')}
             </button>
             <button
               type="button"
@@ -210,7 +213,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
               }`}
             >
               <Video className="h-3.5 w-3.5" />
-              Video
+              {tr('Video')}
             </button>
           </div>
         )}
@@ -220,7 +223,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
             previewBlob.type === 'image' ? (
               <img
                 src={previewBlob.url}
-                alt="Çəkilmiş şəkil"
+                alt={tr('Çəkilmiş şəkil')}
                 className="h-full w-full object-contain"
               />
             ) : (
@@ -265,7 +268,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Yenidən çək
+                {tr('Yenidən çək')}
               </button>
               <motion.button
                 whileTap={{ scale: 0.97 }}
@@ -275,7 +278,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
                 className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
                 <Send className="h-3.5 w-3.5" />
-                {uploading ? 'Yüklənir...' : photoOnly ? 'İstifadə et' : 'Göndər'}
+                {uploading ? tr('Yüklənir...') : photoOnly ? tr('İstifadə et') : tr('Göndər')}
               </motion.button>
             </>
           ) : (
@@ -287,7 +290,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Kameranı çevir
+                {tr('Kameranı çevir')}
               </button>
 
               {mode === 'photo' ? (
@@ -298,7 +301,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
                   className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700"
                 >
                   <Camera className="h-4 w-4" />
-                  Şəkil çək
+                  {tr('Şəkil çək')}
                 </motion.button>
               ) : recording ? (
                 <motion.button
@@ -308,7 +311,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
                   className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-red-700"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" />
-                  Videonu dayandır
+                  {tr('Videonu dayandır')}
                 </motion.button>
               ) : (
                 <motion.button
@@ -318,7 +321,7 @@ export function CameraModal({ photoOnly = false, onClose, onCaptured }: CameraMo
                   className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-red-700"
                 >
                   <Video className="h-4 w-4" />
-                  Video çəkilişə başla
+                  {tr('Video çəkilişə başla')}
                 </motion.button>
               )}
             </>

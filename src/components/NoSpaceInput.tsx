@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { formatPhoneMask, stripSpaces } from '../api';
+import { useTr } from '../i18n';
 
 interface NoSpaceInputProps {
   id?: string;
@@ -29,6 +30,7 @@ export function NoSpaceInput({
   helperText,
   icon,
 }: NoSpaceInputProps) {
+  const tr = useTr();
   const [showPwd, setShowPwd] = useState(false);
   const inputType = type === 'password' && showPwd ? 'text' : type;
 
@@ -96,7 +98,7 @@ export function NoSpaceInput({
             type="button"
             tabIndex={-1}
             onClick={() => setShowPwd((v) => !v)}
-            aria-label={showPwd ? 'Şifrəni gizlət' : 'Şifrəni göstər'}
+            aria-label={showPwd ? tr('Şifrəni gizlət') : tr('Şifrəni göstər')}
             className="absolute inset-y-0 right-2.5 flex items-center rounded-lg px-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
           >
             {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

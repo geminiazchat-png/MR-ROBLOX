@@ -90,7 +90,14 @@ import {
   UserMe,
 } from '../types';
 import { peekGoogleRedirectContext, signOutGoogle } from '../firebaseClient';
-import { LanguageSwitcher, useT } from '../i18n';
+import {
+  LanguageSwitcher,
+  localizeServerMessage,
+  translateText,
+  useLanguage,
+  useT,
+  useTr,
+} from '../i18n';
 import { AdminModal } from './AdminModal';
 import { Avatar } from './Avatar';
 import { ActiveCallSession, CallOverlay } from './CallOverlay';
@@ -302,7 +309,11 @@ export function ChatWorkspace({
   const [toast, setToast] = useState<{ title: string; body: string } | null>(null);
 
   // Phone Push Notifications & PWA Install state
+  const [lang] = useLanguage();
+  const langRef = useRef(lang);
+  langRef.current = lang;
   const t = useT();
+  const tr = useTr();
   const [pushStatus, setPushStatus] = useState<PushCapabilityStatus>(() =>
     getPushCapabilityStatus(),
   );
@@ -747,18 +758,26 @@ export function ChatWorkspace({
             meRef.current = res.user;
             onMeChangeRef.current(res.user);
             loadBootstrap();
-            showToast('WChat Plus aktiv edildi!', 'Plus nişanı və 2 özəl mesaj rəngi artıq aktivdir.');
+            showToast(
+              translateText('WChat Plus aktiv edildi!', langRef.current),
+              translateText('Plus nişanı və 2 özəl mesaj rəngi artıq aktivdir.', langRef.current),
+            );
           })
           .catch((err: unknown) => {
             showToast(
-              'Ödəniş təsdiqlənmədi',
-              err instanceof Error ? err.message : 'Plus ödənişi yoxlanıla bilmədi',
+              translateText('Ödəniş təsdiqlənmədi', langRef.current),
+              err instanceof Error
+                ? localizeServerMessage(err.message, langRef.current)
+                : translateText('Plus ödənişi yoxlanıla bilmədi', langRef.current),
             );
           });
       } else if (plusCancelled) {
         url.searchParams.delete('plus_cancelled');
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-        showToast('Ödəniş ləğv edildi', 'WChat Plus sifarişi tamamlanmadı.');
+        showToast(
+          translateText('Ödəniş ləğv edildi', langRef.current),
+          translateText('WChat Plus sifarişi tamamlanmadı.', langRef.current),
+        );
       }
     } catch {
       // Ignore URL parsing errors
@@ -889,8 +908,14 @@ export function ChatWorkspace({
           if (res?.awardedNova && res.awardedNova > 0 && res.awardedMilestones?.length) {
             const labels = res.awardedMilestones.map((m) => m.label).join(', ');
             showToast(
-              `+${res.awardedNova} NOVA qazandınız!`,
-              `Saytda keçirdiyiniz aktiv vaxt (${labels}) üçün balansınıza əlavə edildi.`,
+              translateText('+{amount} NOVA qazandınız!', langRef.current, {
+                amount: res.awardedNova,
+              }),
+              translateText(
+                'Saytda keçirdiyiniz aktiv vaxt ({labels}) üçün balansınıza əlavə edildi.',
+                langRef.current,
+                { labels },
+              ),
             );
           }
         })
@@ -1158,9 +1183,9 @@ export function ChatWorkspace({
           assembledRemote.addTrack(ev.track);
         }
         for (const s of ev.streams || []) {
-          for (const tr of s.getTracks()) {
-            if (!assembledRemote.getTracks().some((t) => t.id === tr.id)) {
-              assembledRemote.addTrack(tr);
+          for (const track of s.getTracks()) {
+            if (!assembledRemote.getTracks().some((t) => t.id === track.id)) {
+              assembledRemote.addTrack(track);
             }
           }
         }
@@ -1199,10 +1224,13 @@ export function ChatWorkspace({
                 sendRealtimeSignal({
                   type: 'call:end',
                   targetUserId,
-                  reason: 'Bağlantı kəsildi',
+                  reason: translateText('Bağlantı kəsildi', langRef.current),
                 });
                 cleanupDirectCall();
-                showToast('Zəng kəsildi', 'Şəbəkə bağlantısı qurula bilmədi.');
+                showToast(
+                  translateText('Zəng kəsildi', langRef.current),
+                  translateText('Şəbəkə bağlantısı qurula bilmədi.', langRef.current),
+                );
               }
             }, 8000);
           }
@@ -1274,9 +1302,9 @@ export function ChatWorkspace({
           assembled.addTrack(ev.track);
         }
         for (const s of ev.streams || []) {
-          for (const tr of s.getTracks()) {
-            if (!assembled.getTracks().some((t) => t.id === tr.id)) {
-              assembled.addTrack(tr);
+          for (const track of s.getTracks()) {
+            if (!assembled.getTracks().some((t) => t.id === track.id)) {
+              assembled.addTrack(track);
             }
           }
         }
@@ -1503,7 +1531,10 @@ export function ChatWorkspace({
           canSee = groupsRef.current.some((g) => g.id === gid);
         }
         if (!canSee) return;
-        const senderName = data.username || data.fromUser?.username || 'İstifadəçi';
+        const senderName =
+          data.username ||
+          data.fromUser?.username ||
+          translateText('İstifadəçi', langRef.current);
         setTypingByRoom((prev) => ({
           ...prev,
           [rk]: data.isTyping ? senderName : '',
@@ -1513,14 +1544,20 @@ export function ChatWorkspace({
         onMeChangeRef.current(data.user);
         if (data.notification && !meRef.current.isGuest) {
           setNotifications((prev) => [data.notification, ...prev]);
-          showToast(data.notification.title, data.notification.body);
+          showToast(
+            localizeServerMessage(data.notification.title, langRef.current),
+            localizeServerMessage(data.notification.body, langRef.current),
+          );
         }
       } else if (data.type === 'admin:phone-request' || data.type === 'admin:registration-request') {
         if (meRef.current.isGuest) return;
         setAdminPendingCount((c) => c + 1);
         if (data.notification) {
           setNotifications((prev) => [data.notification, ...prev]);
-          showToast(data.notification.title, data.notification.body);
+          showToast(
+            localizeServerMessage(data.notification.title, langRef.current),
+            localizeServerMessage(data.notification.body, langRef.current),
+          );
         }
       } else if (data.type === 'phone:resolved') {
         if (meRef.current.isGuest) return;
@@ -1531,7 +1568,10 @@ export function ChatWorkspace({
         }
         if (data.notification) {
           setNotifications((prev) => [data.notification, ...prev]);
-          showToast(data.notification.title, data.notification.body);
+          showToast(
+            localizeServerMessage(data.notification.title, langRef.current),
+            localizeServerMessage(data.notification.body, langRef.current),
+          );
         }
       } else if (data.type === 'announcement:received') {
         if (meRef.current.isGuest) return;
@@ -1546,12 +1586,13 @@ export function ChatWorkspace({
             }
           | undefined;
         if (ann && ann.body) {
+          const fallbackTitle = `📢 ${ann.senderUsername || 'MV_TOFİQ'} — Duyuru`;
           setNotifications((prev) => {
             if (prev.some((n) => n.id === ann.id)) return prev;
             return [
               {
                 id: ann.id,
-                title: ann.title || '📢 MV_TOFİQ — Duyuru',
+                title: ann.title || fallbackTitle,
                 body: ann.body,
                 type: 'announcement',
                 isRead: false,
@@ -1562,13 +1603,18 @@ export function ChatWorkspace({
           });
           setActiveAnnouncement({
             id: ann.id,
-            title: ann.title || '📢 MV_TOFİQ — Duyuru',
+            title: ann.title || fallbackTitle,
             body: ann.body,
             senderUsername: ann.senderUsername,
             senderAvatarUrl: ann.senderAvatarUrl,
             createdAt: ann.createdAt || Date.now(),
           });
-          showToast(ann.title || '📢 Duyuru', ann.body);
+          showToast(
+            ann.title
+              ? localizeServerMessage(ann.title, langRef.current)
+              : translateText('📢 Duyuru', langRef.current),
+            localizeServerMessage(ann.body, langRef.current),
+          );
         }
       } else if (data.type === 'auth:kicked') {
         sessionStorage.removeItem('rc_tab_alive');
@@ -1582,7 +1628,7 @@ export function ChatWorkspace({
           sendRealtimeSignal({
             type: 'call:reject',
             targetUserId: data.fromUserId,
-            reason: 'Məşğul',
+            reason: translateText('Məşğul', langRef.current),
           });
           return;
         }
@@ -1590,7 +1636,7 @@ export function ChatWorkspace({
           data.fromUser ||
           usersRef.current.find((u) => u.id === data.fromUserId) || {
             id: data.fromUserId,
-            username: 'İstifadəçi',
+            username: translateText('İstifadəçi', langRef.current),
             role: 'user',
             avatarUrl: '',
             unlockedThemes: [],
@@ -1675,18 +1721,21 @@ export function ChatWorkspace({
           sendRealtimeSignal({
             type: 'call:end',
             targetUserId: peerId,
-            reason: 'Admin zəngi sonlandırdı',
+            reason: translateText('Admin zəngi sonlandırdı', langRef.current),
           });
         }
         cleanupDirectCall();
         showToast(
-          'Zəngdən çıxarıldınız',
-          `${data.byAdmin || 'Admin'} sizi zəngdən çıxardı.`,
+          translateText('Zəngdən çıxarıldınız', langRef.current),
+          translateText('{name} sizi zəngdən çıxardı.', langRef.current, {
+            name: data.byAdmin || translateText('Admin', langRef.current),
+          }),
         );
       } else if (data.type === 'call:admin-control') {
         const curCall = callStateRef.current;
         if (!curCall) return;
         const action = data.action as 'mute' | 'unmute' | 'video-off' | 'video-on';
+        const byAdminName = data.byAdmin || translateText('Admin', langRef.current);
         if (action === 'mute' || action === 'unmute') {
           const isMuted = action === 'mute';
           localStreamRef.current?.getAudioTracks().forEach((t) => {
@@ -1694,8 +1743,12 @@ export function ChatWorkspace({
           });
           setCallState((prev) => (prev ? { ...prev, muted: isMuted } : prev));
           showToast(
-            'Admin müdaxiləsi',
-            `${data.byAdmin || 'Admin'} mikrofonunuzu ${isMuted ? 'bağladı' : 'açdı'}.`,
+            translateText('Admin müdaxiləsi', langRef.current),
+            translateText(
+              isMuted ? '{name} mikrofonunuzu bağladı.' : '{name} mikrofonunuzu açdı.',
+              langRef.current,
+              { name: byAdminName },
+            ),
           );
         } else if (action === 'video-off' || action === 'video-on') {
           const isOff = action === 'video-off';
@@ -1704,8 +1757,12 @@ export function ChatWorkspace({
           });
           setCallState((prev) => (prev ? { ...prev, videoOff: isOff } : prev));
           showToast(
-            'Admin müdaxiləsi',
-            `${data.byAdmin || 'Admin'} kameranızı ${isOff ? 'bağladı' : 'açdı'}.`,
+            translateText('Admin müdaxiləsi', langRef.current),
+            translateText(
+              isOff ? '{name} kameranızı bağladı.' : '{name} kameranızı açdı.',
+              langRef.current,
+              { name: byAdminName },
+            ),
           );
         }
       } else if (data.type === 'call:reject' || data.type === 'call:end') {
@@ -1720,9 +1777,17 @@ export function ChatWorkspace({
         if (!callStateRef.current) return;
         cleanupDirectCall();
         if (data.type === 'call:reject') {
-          showToast('Zəng cavabsız qaldı', data.reason || 'Qarşı tərəf zəngi rədd etdi.');
+          showToast(
+            translateText('Zəng cavabsız qaldı', langRef.current),
+            data.reason
+              ? localizeServerMessage(data.reason, langRef.current)
+              : translateText('Qarşı tərəf zəngi rədd etdi.', langRef.current),
+          );
         } else if (data.reason) {
-          showToast('Zəng bitdi', data.reason);
+          showToast(
+            translateText('Zəng bitdi', langRef.current),
+            localizeServerMessage(data.reason, langRef.current),
+          );
         }
       } else if (data.type === 'voice:rooms-sync') {
         setGroupVoiceRooms(data.rooms || {});
@@ -1820,6 +1885,7 @@ export function ChatWorkspace({
         const curGid = joinedVoiceGroupRef.current;
         if (!curGid || (data.groupId && data.groupId !== curGid)) return;
         const action = data.action as 'mute' | 'unmute' | 'video-off' | 'video-on';
+        const byAdminName = data.byAdmin || translateText('Admin', langRef.current);
         if (action === 'mute' || action === 'unmute') {
           const isMuted = action === 'mute';
           groupStreamRef.current?.getAudioTracks().forEach((t) => {
@@ -1827,8 +1893,14 @@ export function ChatWorkspace({
           });
           setGroupMuted(isMuted);
           showToast(
-            'Admin müdaxiləsi',
-            `${data.byAdmin || 'Admin'} qrup zəngində mikrofonunuzu ${isMuted ? 'bağladı' : 'açdı'}.`,
+            translateText('Admin müdaxiləsi', langRef.current),
+            translateText(
+              isMuted
+                ? '{name} qrup zəngində mikrofonunuzu bağladı.'
+                : '{name} qrup zəngində mikrofonunuzu açdı.',
+              langRef.current,
+              { name: byAdminName },
+            ),
           );
         } else if (action === 'video-off' || action === 'video-on') {
           const isOff = action === 'video-off';
@@ -1846,8 +1918,14 @@ export function ChatWorkspace({
           });
           trackSupabasePresenceRef.current();
           showToast(
-            'Admin müdaxiləsi',
-            `${data.byAdmin || 'Admin'} qrup zəngində kameranızı ${isOff ? 'bağladı' : 'açdı'}.`,
+            translateText('Admin müdaxiləsi', langRef.current),
+            translateText(
+              isOff
+                ? '{name} qrup zəngində kameranızı bağladı.'
+                : '{name} qrup zəngində kameranızı açdı.',
+              langRef.current,
+              { name: byAdminName },
+            ),
           );
         }
       } else if (data.type === 'voice:kicked') {
@@ -1855,8 +1933,10 @@ export function ChatWorkspace({
           leaveGroupVoice();
         }
         showToast(
-          'Zəngdən çıxarıldınız',
-          `${data.byAdmin || 'Admin'} sizi canlı otaqdan çıxardı.`,
+          translateText('Zəngdən çıxarıldınız', langRef.current),
+          translateText('{name} sizi canlı otaqdan çıxardı.', langRef.current, {
+            name: data.byAdmin || translateText('Admin', langRef.current),
+          }),
         );
       } else if (data.type === 'voice:group-peers') {
         for (const peerId of data.peerIds || []) {
@@ -1942,7 +2022,7 @@ export function ChatWorkspace({
       : null;
     const title = callState
       ? callState.peer.username
-      : activeGrp?.name || 'Qrup zəngi';
+      : activeGrp?.name || translateText('Qrup zəngi', langRef.current);
     const isVid = Boolean(callState?.isVideo || joinedGroupWithVideo);
 
     startCallKeepAlive(title, isVid, () => {
@@ -2287,8 +2367,9 @@ export function ChatWorkspace({
 
             const adminCalls: AdminActiveCallRecord[] = [];
             for (const [pairKey, dc] of directCallPairs.entries()) {
-              const uA = usersRef.current.find((u) => u.id === dc.userA)?.username || 'İstifadəçi';
-              const uB = usersRef.current.find((u) => u.id === dc.userB)?.username || 'İstifadəçi';
+              const fallbackUser = translateText('İstifadəçi', langRef.current);
+              const uA = usersRef.current.find((u) => u.id === dc.userA)?.username || fallbackUser;
+              const uB = usersRef.current.find((u) => u.id === dc.userB)?.username || fallbackUser;
               adminCalls.push({
                 id: `dcall-${pairKey}`,
                 kind: 'direct',
@@ -2300,7 +2381,9 @@ export function ChatWorkspace({
             }
             for (const [gid, pIds] of Object.entries(nextVoiceRooms)) {
               if (pIds.length === 0) continue;
-              const gName = groupsRef.current.find((g) => g.id === gid)?.name || 'Qrup otağı';
+              const gName =
+                groupsRef.current.find((g) => g.id === gid)?.name ||
+                translateText('Qrup otağı', langRef.current);
               adminCalls.push({
                 id: `gcall-${gid}`,
                 kind: 'group',
@@ -2407,20 +2490,20 @@ export function ChatWorkspace({
         } catch (audioErr: unknown) {
           stopCallKeepAlive();
           showToast(
-            'Mikrofon xətası',
+            translateText('Mikrofon xətası', langRef.current),
             audioErr instanceof Error
-              ? audioErr.message
-              : 'Zəng üçün mikrofona qoşulmaq mümkün olmadı.',
+              ? localizeServerMessage(audioErr.message, langRef.current)
+              : translateText('Zəng üçün mikrofona qoşulmaq mümkün olmadı.', langRef.current),
           );
           return;
         }
       } else {
         stopCallKeepAlive();
         showToast(
-          'Mikrofon xətası',
+          translateText('Mikrofon xətası', langRef.current),
           firstErr instanceof Error
-            ? firstErr.message
-            : 'Zəng üçün cihaza qoşulmaq mümkün olmadı.',
+            ? localizeServerMessage(firstErr.message, langRef.current)
+            : translateText('Zəng üçün cihaza qoşulmaq mümkün olmadı.', langRef.current),
         );
         return;
       }
@@ -2430,7 +2513,10 @@ export function ChatWorkspace({
       const ready = await waitForRealtimeConnection(2000);
       if (!ready) {
         stream.getTracks().forEach((t) => t.stop());
-        showToast('Bağlantı gözlənilir', 'Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
+        showToast(
+          translateText('Bağlantı gözlənilir', langRef.current),
+          translateText('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.', langRef.current),
+        );
         return;
       }
 
@@ -2468,7 +2554,9 @@ export function ChatWorkspace({
         offer: sentOffer,
       });
       if (!sent) {
-        throw new Error('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.');
+        throw new Error(
+          translateText('Canlı bağlantı aktiv deyil, bir az sonra yenidən cəhd edin.', langRef.current),
+        );
       }
       apiFetch('/api/calls/notify', {
         method: 'POST',
@@ -2483,8 +2571,10 @@ export function ChatWorkspace({
     } catch (err: unknown) {
       cleanupDirectCall();
       showToast(
-        'Zəng xətası',
-        err instanceof Error ? err.message : 'Zəng başladılarkən xəta baş verdi.',
+        translateText('Zəng xətası', langRef.current),
+        err instanceof Error
+          ? localizeServerMessage(err.message, langRef.current)
+          : translateText('Zəng başladılarkən xəta baş verdi.', langRef.current),
       );
     }
   }
@@ -2509,16 +2599,20 @@ export function ChatWorkspace({
         } catch (audioErr: unknown) {
           rejectIncomingCall();
           showToast(
-            'Mikrofon xətası',
-            audioErr instanceof Error ? audioErr.message : 'Mikrofona qoşulmaq mümkün olmadı.',
+            translateText('Mikrofon xətası', langRef.current),
+            audioErr instanceof Error
+              ? localizeServerMessage(audioErr.message, langRef.current)
+              : translateText('Mikrofona qoşulmaq mümkün olmadı.', langRef.current),
           );
           return;
         }
       } else {
         rejectIncomingCall();
         showToast(
-          'Mikrofon xətası',
-          firstErr instanceof Error ? firstErr.message : 'Mikrofona qoşulmaq mümkün olmadı.',
+          translateText('Mikrofon xətası', langRef.current),
+          firstErr instanceof Error
+            ? localizeServerMessage(firstErr.message, langRef.current)
+            : translateText('Mikrofona qoşulmaq mümkün olmadı.', langRef.current),
         );
         return;
       }
@@ -2567,8 +2661,10 @@ export function ChatWorkspace({
     } catch (err: unknown) {
       rejectIncomingCall();
       showToast(
-        'Zəng xətası',
-        err instanceof Error ? err.message : 'Zəngə cavab vermək mümkün olmadı.',
+        translateText('Zəng xətası', langRef.current),
+        err instanceof Error
+          ? localizeServerMessage(err.message, langRef.current)
+          : translateText('Zəngə cavab vermək mümkün olmadı.', langRef.current),
       );
     }
   }
@@ -2577,7 +2673,11 @@ export function ChatWorkspace({
   function rejectIncomingCall() {
     const targetId = pendingOfferRef.current?.fromUserId || callStateRef.current?.peer.id;
     if (targetId) {
-      sendRealtimeSignal({ type: 'call:reject', targetUserId: targetId, reason: 'Rədd edildi' });
+      sendRealtimeSignal({
+        type: 'call:reject',
+        targetUserId: targetId,
+        reason: translateText('Rədd edildi', langRef.current),
+      });
       apiFetch('/api/calls/notify', {
         method: 'POST',
         body: JSON.stringify({
@@ -2633,7 +2733,7 @@ export function ChatWorkspace({
       return;
     }
     if (joinedVoiceGroupId) leaveGroupVoice();
-    const grpTitle = groupsRef.current.find((g) => g.id === groupId)?.name || 'Qrup zəngi';
+    const grpTitle = groupsRef.current.find((g) => g.id === groupId)?.name || tr('Qrup zəngi');
     ensureVoipAudioSession();
     primeCallKeepAlive(grpTitle, withVideo);
     unlockRemoteAudio();
@@ -2648,16 +2748,20 @@ export function ChatWorkspace({
         } catch (audioErr: unknown) {
           stopCallKeepAlive();
           showToast(
-            'Mikrofon xətası',
-            audioErr instanceof Error ? audioErr.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
+            tr('Mikrofon xətası'),
+            audioErr instanceof Error
+              ? localizeServerMessage(audioErr.message, lang)
+              : tr('Qrup zənginə qoşulmaq mümkün olmadı.'),
           );
           return;
         }
       } else {
         stopCallKeepAlive();
         showToast(
-          'Mikrofon xətası',
-          err instanceof Error ? err.message : 'Qrup zənginə qoşulmaq mümkün olmadı.',
+          tr('Mikrofon xətası'),
+          err instanceof Error
+            ? localizeServerMessage(err.message, lang)
+            : tr('Qrup zənginə qoşulmaq mümkün olmadı.'),
         );
         return;
       }
@@ -2736,8 +2840,8 @@ export function ChatWorkspace({
       trackSupabasePresence();
     } catch (err: unknown) {
       showToast(
-        'Kamera xətası',
-        err instanceof Error ? err.message : 'Kamera açıla bilmədi.',
+        tr('Kamera xətası'),
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Kamera açıla bilmədi.'),
       );
     }
   }
@@ -2753,12 +2857,12 @@ export function ChatWorkspace({
       body: JSON.stringify({ targetUserId, action, kind: 'group', groupId }),
     })
       .then(() => {
-        const uname = usersMap.get(targetUserId)?.username || 'İstifadəçi';
+        const uname = usersMap.get(targetUserId)?.username || tr('İstifadəçi');
         showToast(
-          'Admin əməliyyatı',
-          action === 'mute'
-            ? `${uname} üçün mikrofon bağlandı.`
-            : `${uname} üçün kamera bağlandı.`,
+          tr('Admin əməliyyatı'),
+          tr(action === 'mute' ? '{name} üçün mikrofon bağlandı.' : '{name} üçün kamera bağlandı.', {
+            name: uname,
+          }),
         );
       })
       .catch(() => {});
@@ -2781,14 +2885,14 @@ export function ChatWorkspace({
     const senderName =
       msg.senderId === me.id
         ? me.username
-        : usersMap.get(msg.senderId)?.username || 'İstifadəçi';
+        : usersMap.get(msg.senderId)?.username || tr('İstifadəçi');
     const fallbackLabel =
       msg.type === 'image'
-        ? 'Şəkil'
+        ? tr('Şəkil')
         : msg.type === 'video'
-          ? 'Video'
+          ? tr('Video')
           : msg.type === 'audio'
-            ? 'Səsli mesaj'
+            ? tr('Səsli mesaj')
             : '';
     const rawText = (msg.content || '').trim() || fallbackLabel;
     const normalized = rawText.replace(/\s+/g, ' ');
@@ -2907,9 +3011,17 @@ export function ChatWorkspace({
       setFriendSearchResults((prev) =>
         prev.map((u) => (u.id === targetUser.id ? { ...u, isFriend: true } : u)),
       );
-      showToast('Dostluğa əlavə edildi', `${targetUser.username} dost siyahınıza əlavə olundu.`);
+      showToast(
+        tr('Dostluğa əlavə edildi'),
+        tr('{name} dost siyahınıza əlavə olundu.', { name: targetUser.username }),
+      );
     } catch (err: unknown) {
-      showToast('Xəta', err instanceof Error ? err.message : 'Əlavə etmək mümkün olmadı');
+      showToast(
+        tr('Xəta'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Əlavə etmək mümkün olmadı'),
+      );
     } finally {
       setFriendBusyId(null);
     }
@@ -2926,9 +3038,17 @@ export function ChatWorkspace({
       setFriendSearchResults((prev) =>
         prev.map((u) => (u.id === targetUser.id ? { ...u, isFriend: false } : u)),
       );
-      showToast('Dostluqdan çıxarıldı', `${targetUser.username} dost siyahınızdan silindi.`);
+      showToast(
+        tr('Dostluqdan çıxarıldı'),
+        tr('{name} dost siyahınızdan silindi.', { name: targetUser.username }),
+      );
     } catch (err: unknown) {
-      showToast('Xəta', err instanceof Error ? err.message : 'Silmək mümkün olmadı');
+      showToast(
+        tr('Xəta'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Silmək mümkün olmadı'),
+      );
     } finally {
       setFriendBusyId(null);
     }
@@ -2971,7 +3091,7 @@ export function ChatWorkspace({
     if (!groupEditorModal) return;
     const cleanName = groupEditorName.trim();
     if (!cleanName) {
-      setGroupEditorError('Qrup adı yazın.');
+      setGroupEditorError(tr('Qrup adı yazın.'));
       return;
     }
     setGroupEditorSaving(true);
@@ -2993,7 +3113,7 @@ export function ChatWorkspace({
         setActiveTarget({ kind: 'group', groupId: res.group.id });
         setMobileSidebarOpen(false);
         setGroupEditorModal(null);
-        showToast('Qrup yaradıldı', `${res.group.name} qrupu açıldı.`);
+        showToast(tr('Qrup yaradıldı'), tr('{name} qrupu açıldı.', { name: res.group.name }));
       } else if (groupEditorModal.groupId) {
         const res = await apiFetch<{ group: GroupChat }>(
           `/api/groups/${encodeURIComponent(groupEditorModal.groupId)}`,
@@ -3008,10 +3128,17 @@ export function ChatWorkspace({
         );
         setGroups((prev) => prev.map((g) => (g.id === res.group.id ? res.group : g)));
         setGroupEditorModal(null);
-        showToast('Qrup yeniləndi', `${res.group.name} dəyişiklikləri saxlanıldı.`);
+        showToast(
+          tr('Qrup yeniləndi'),
+          tr('{name} dəyişiklikləri saxlanıldı.', { name: res.group.name }),
+        );
       }
     } catch (err: unknown) {
-      setGroupEditorError(err instanceof Error ? err.message : 'Qrup yadda saxlanılmadı');
+      setGroupEditorError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Qrup yadda saxlanılmadı'),
+      );
     } finally {
       setGroupEditorSaving(false);
     }
@@ -3030,9 +3157,13 @@ export function ChatWorkspace({
       );
       setGroupEditorModal(null);
       setShowGroupMembersModal(false);
-      showToast('Qrup silindi', 'Qrup uğurla silindi.');
+      showToast(tr('Qrup silindi'), tr('Qrup uğurla silindi.'));
     } catch (err: unknown) {
-      setGroupEditorError(err instanceof Error ? err.message : 'Qrup silinmədi');
+      setGroupEditorError(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Qrup silinmədi'),
+      );
     } finally {
       setGroupEditorSaving(false);
     }
@@ -3060,8 +3191,10 @@ export function ChatWorkspace({
       });
     } catch (err: unknown) {
       showToast(
-        'Silinmədi',
-        err instanceof Error ? err.message : 'Mesaj silinə bilmədi.',
+        tr('Silinmədi'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Mesaj silinə bilmədi.'),
       );
     }
   }
@@ -3101,8 +3234,10 @@ export function ChatWorkspace({
     sendChatMessage('text', clean).catch((err: unknown) => {
       setTextInput((cur) => (cur ? cur : clean));
       showToast(
-        'Mesaj göndərilmədi',
-        err instanceof Error ? err.message : 'Mesaj göndərilərkən xəta baş verdi.',
+        tr('Mesaj göndərilmədi'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Mesaj göndərilərkən xəta baş verdi.'),
       );
     });
   }
@@ -3145,7 +3280,10 @@ export function ChatWorkspace({
       const msgType = uploaded.mediaType === 'video' ? 'video' : 'image';
       await sendChatMessage(msgType, '', uploaded.url);
     } catch (err: unknown) {
-      showToast('Yükləmə xətası', err instanceof Error ? err.message : 'Fayl göndərilmədi');
+      showToast(
+        tr('Yükləmə xətası'),
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Fayl göndərilmədi'),
+      );
     } finally {
       setUploadingMedia(false);
     }
@@ -3158,8 +3296,10 @@ export function ChatWorkspace({
       stream = await requestMediaStream({ audio: true });
     } catch (err: unknown) {
       showToast(
-        'Mikrofon xətası',
-        err instanceof Error ? err.message : 'Səsli mesaj yazmaq üçün mikrofona qoşulmaq alınmadı.',
+        tr('Mikrofon xətası'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Səsli mesaj yazmaq üçün mikrofona qoşulmaq alınmadı.'),
       );
       return;
     }
@@ -3176,8 +3316,10 @@ export function ChatWorkspace({
     } catch (err: unknown) {
       stream.getTracks().forEach((t) => t.stop());
       showToast(
-        'Səs yazma xətası',
-        err instanceof Error ? err.message : 'Brauzer səs yazmanı başlatmaqda çətinlik çəkdi.',
+        tr('Səs yazma xətası'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Brauzer səs yazmanı başlatmaqda çətinlik çəkdi.'),
       );
     }
   }
@@ -3197,15 +3339,20 @@ export function ChatWorkspace({
     try {
       const result = await ctrl.stop();
       if (!result || result.blob.size < 64) {
-        showToast('Səs yazılmadı', 'Səsli mesaj çox qısa oldu və ya səs siqnalı gəlmədi.');
+        showToast(
+          tr('Səs yazılmadı'),
+          tr('Səsli mesaj çox qısa oldu və ya səs siqnalı gəlmədi.'),
+        );
         return;
       }
       const uploaded = await uploadMediaFile(result.blob, result.filename);
       await sendChatMessage('audio', '', uploaded.url);
     } catch (err: unknown) {
       showToast(
-        'Səsli mesaj xətası',
-        err instanceof Error ? err.message : 'Səsli mesaj göndərilə bilmədi.',
+        tr('Səsli mesaj xətası'),
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Səsli mesaj göndərilə bilmədi.'),
       );
     } finally {
       setUploadingMedia(false);
@@ -3255,9 +3402,12 @@ export function ChatWorkspace({
     setPushStatus(res.status);
     setEnablingPush(false);
     if (res.ok) {
-      showToast('Bildirişlər aktivdir', 'Yeni mesaj və zənglər telefonunuza göndəriləcək.');
+      showToast(
+        tr('Bildirişlər aktivdir'),
+        tr('Yeni mesaj və zənglər telefonunuza göndəriləcək.'),
+      );
     } else if (res.error) {
-      showToast('Telefon bildirişi', res.error);
+      showToast(tr('Telefon bildirişi'), localizeServerMessage(res.error, lang));
     }
   }
 
@@ -3360,7 +3510,7 @@ export function ChatWorkspace({
                 type="button"
                 onClick={() => setMobileSidebarOpen((v) => !v)}
                 className="rounded-xl p-1.5 sm:p-2 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
-                aria-label="Menyu"
+                aria-label={tr('Menyu')}
               >
                 <Menu className="h-5 w-5" />
               </button>
@@ -3433,8 +3583,8 @@ export function ChatWorkspace({
                   setProfileInitialSection('nova');
                   setShowProfile(true);
                 }}
-                aria-label="NOVA Balansı"
-                title="NOVA Balansım və Mağaza"
+                aria-label={tr('NOVA Balansı')}
+                title={tr('NOVA Balansım və Mağaza')}
                 className="inline-flex h-8 sm:h-9 items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-violet-500/10 to-cyan-500/12 px-2 sm:px-2.5 text-xs font-extrabold text-amber-700 shadow-sm transition hover:brightness-105 dark:border-amber-400/35 dark:text-amber-300 whitespace-nowrap shrink-0"
               >
                 <NovaIcon sizeClass="h-4 w-4 shrink-0" />
@@ -3462,12 +3612,12 @@ export function ChatWorkspace({
                 onClick={() =>
                   window.dispatchEvent(new CustomEvent('rc-open-device-onboarding', { detail: { step: 3 } }))
                 }
-                aria-label="Ana Ekrana Əlavə Et"
-                title="Ana Ekrana Əlavə Et"
+                aria-label={tr('Ana Ekrana Əlavə Et')}
+                title={tr('Ana Ekrana Əlavə Et')}
                 className="inline-flex h-8 w-8 sm:h-9 sm:w-9 lg:w-auto items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-0 lg:px-3 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 whitespace-nowrap shrink-0"
               >
                 <PlusSquare className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden lg:inline">Ana Ekrana Əlavə Et</span>
+                <span className="hidden lg:inline">{tr('Ana Ekrana Əlavə Et')}</span>
               </button>
             ) : (
               <div className="relative">
@@ -3506,11 +3656,11 @@ export function ChatWorkspace({
                       <div className="mb-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] dark:border-slate-800 dark:bg-slate-900/90">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-slate-800 dark:text-slate-200">
-                            Telefon bildirişləri
+                            {tr('Telefon bildirişləri')}
                           </span>
                           {pushStatus === 'granted' ? (
                             <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                              Aktiv
+                              {tr('Aktiv')}
                             </span>
                           ) : (
                             <button
@@ -3520,10 +3670,10 @@ export function ChatWorkspace({
                               className="rounded-lg bg-blue-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
                             >
                               {pushStatus === 'ios-needs-install'
-                                ? 'iPhone təlimatı'
+                                ? tr('iPhone təlimatı')
                                 : enablingPush
-                                  ? 'Gözləyin...'
-                                  : 'Aktiv et'}
+                                  ? tr('Gözləyin...')
+                                  : tr('Aktiv et')}
                             </button>
                           )}
                         </div>
@@ -3534,14 +3684,14 @@ export function ChatWorkspace({
                             className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                           >
                             <Download className="h-3.5 w-3.5" />
-                            Tətbiqi telefona yüklə
+                            {tr('Tətbiqi telefona yüklə')}
                           </button>
                         )}
                       </div>
                       <div className="max-h-72 space-y-2 overflow-y-auto overscroll-contain">
                         {notifications.length === 0 ? (
                           <div className="py-6 text-center text-xs text-slate-400">
-                            Yeni bildiriş yoxdur
+                            {tr('Yeni bildiriş yoxdur')}
                           </div>
                         ) : (
                           notifications.map((n) => (
@@ -3553,9 +3703,11 @@ export function ChatWorkspace({
                                   : 'border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/70'
                               }`}
                             >
-                              <div className="font-bold text-slate-900 dark:text-white">{n.title}</div>
+                              <div className="font-bold text-slate-900 dark:text-white">
+                                {localizeServerMessage(n.title, lang)}
+                              </div>
                               <div className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                                {n.body}
+                                {localizeServerMessage(n.body, lang)}
                               </div>
                               <div className="mt-1 text-[10px] text-slate-400 font-mono-num">
                                 {formatTime(n.createdAt)}
@@ -3582,7 +3734,7 @@ export function ChatWorkspace({
                 className="relative hidden lg:inline-flex h-8 sm:h-auto items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
               >
                 <Shield className="h-3.5 w-3.5" />
-                İDARƏ
+                {tr('İDARƏ')}
                 {adminPendingCount > 0 && (
                   <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
                     {adminPendingCount}
@@ -3596,7 +3748,7 @@ export function ChatWorkspace({
               onClick={handleLogout}
               title={t.logoutBtn}
               aria-label={t.logoutBtn}
-              className="inline-flex h-8 w-8 sm:h-9 sm:w-9 lg:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-0 lg:px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="hidden lg:inline-flex lg:h-9 lg:w-auto items-center justify-center gap-1.5 rounded-xl border border-slate-200 lg:px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
               <LogOut className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden lg:inline mobile-compact-hide">{t.logoutBtn}</span>
@@ -3648,16 +3800,16 @@ export function ChatWorkspace({
               </div>
               <div className="min-w-0">
                 <div className="font-display text-xs font-extrabold text-amber-950 dark:text-amber-300">
-                  {activeAnnouncement.title}
+                  {localizeServerMessage(activeAnnouncement.title, lang)}
                 </div>
                 <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-slate-800 dark:text-slate-100">
-                  {activeAnnouncement.body}
+                  {localizeServerMessage(activeAnnouncement.body, lang)}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              aria-label="Duyurunu bağla"
+              aria-label={tr('Duyurunu bağla')}
               onClick={() => {
                 markDismissedAnnouncement(activeAnnouncement.id);
                 setActiveAnnouncement(null);
@@ -3718,15 +3870,15 @@ export function ChatWorkspace({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Dost və ya qrup axtar..."
+                  placeholder={tr('Dost və ya qrup axtar...')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-base sm:text-xs outline-none focus:border-blue-600 dark:border-slate-700/80 dark:bg-slate-900"
                 />
               </div>
               <button
                 type="button"
                 onClick={() => setShowPlusMenu((v) => !v)}
-                title="Yeni qrup yarat və ya istifadəçi əlavə et"
-                aria-label="Əlavə et"
+                title={tr('Yeni qrup yarat və ya istifadəçi əlavə et')}
+                aria-label={tr('Əlavə et')}
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors ${
                   showPlusMenu
                     ? 'border-blue-600 bg-blue-600 text-white'
@@ -3751,7 +3903,7 @@ export function ChatWorkspace({
                     className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-blue-50 hover:text-blue-700 dark:text-slate-100 dark:hover:bg-slate-800"
                   >
                     <Users className="h-4 w-4 text-blue-500" />
-                    <span>Qrup yarat</span>
+                    <span>{tr('Qrup yarat')}</span>
                   </button>
                   <button
                     type="button"
@@ -3759,7 +3911,7 @@ export function ChatWorkspace({
                     className="mt-0.5 flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-emerald-50 hover:text-emerald-700 dark:text-slate-100 dark:hover:bg-slate-800"
                   >
                     <UserPlus className="h-4 w-4 text-emerald-500" />
-                    <span>İstifadəçi əlavə et</span>
+                    <span>{tr('İstifadəçi əlavə et')}</span>
                   </button>
                 </motion.div>
               )}
@@ -3771,14 +3923,14 @@ export function ChatWorkspace({
             <div>
               <div className="mb-1.5 flex items-center justify-between px-2">
                 <span className="text-[11px] font-semibold text-slate-400">
-                  Qruplar ({filteredGroups.length})
+                  {tr('Qruplar ({count})', { count: filteredGroups.length })}
                 </span>
               </div>
               {filteredGroups.length === 0 ? (
                 <div className="px-2 py-2 text-[11px] text-slate-400">
                   {me.role === 'admin'
-                    ? 'İDARƏ bölməsindən qrup yarada bilərsiniz.'
-                    : 'Hələ heç bir qrupa əlavə edilməmisiniz.'}
+                    ? tr('İDARƏ bölməsindən qrup yarada bilərsiniz.')
+                    : tr('Hələ heç bir qrupa əlavə edilməmisiniz.')}
                 </div>
               ) : (
                 <div className="space-y-1">
@@ -3824,11 +3976,11 @@ export function ChatWorkspace({
                               ? last.type === 'text'
                                 ? last.content
                                 : last.type === 'image'
-                                  ? 'Şəkil'
+                                  ? tr('Şəkil')
                                   : last.type === 'video'
-                                    ? 'Video'
-                                    : 'Səsli mesaj'
-                              : `${g.memberIds.length} üzv`}
+                                    ? tr('Video')
+                                    : tr('Səsli mesaj')
+                              : tr('{count} üzv', { count: g.memberIds.length })}
                           </div>
                         </div>
                       </button>
@@ -3841,18 +3993,18 @@ export function ChatWorkspace({
             {/* Direct Message Users (Friends & Active Conversations) */}
             <div>
               <div className="mb-1.5 flex items-center justify-between px-2 text-[11px] font-semibold text-slate-400">
-                <span>Dostlar ({otherUsers.length})</span>
+                <span>{tr('Dostlar ({count})', { count: otherUsers.length })}</span>
                 <button
                   type="button"
                   onClick={openAddFriendModal}
                   className="text-[11px] font-bold text-blue-600 hover:underline dark:text-blue-400"
                 >
-                  + Əlavə et
+                  + {tr('Əlavə et')}
                 </button>
               </div>
               {otherUsers.length === 0 ? (
                 <div className="px-2 py-2 text-[11px] text-slate-400">
-                  Hələ dostluqda istifadəçi yoxdur. Yuxarıdakı + düyməsindən istifadəçi adı ilə əlavə edin.
+                  {tr('Hələ dostluqda istifadəçi yoxdur. Yuxarıdakı + düyməsindən istifadəçi adı ilə əlavə edin.')}
                 </div>
               ) : (
                 <div className="space-y-1">
@@ -3915,7 +4067,7 @@ export function ChatWorkspace({
                                   }}
                                   className="ml-1 shrink-0 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                                 >
-                                  Əlavə et
+                                  {tr('Əlavə et')}
                                 </button>
                               )}
                             </span>
@@ -3937,12 +4089,12 @@ export function ChatWorkspace({
                               ? last.type === 'text'
                                 ? last.content
                                 : last.type === 'image'
-                                  ? 'Şəkil göndərdi'
+                                  ? tr('Şəkil göndərdi')
                                   : last.type === 'video'
-                                    ? 'Video göndərdi'
-                                    : 'Səsli mesaj'
+                                    ? tr('Video göndərdi')
+                                    : tr('Səsli mesaj')
                               : isOnline
-                                ? 'Onlayn'
+                                ? tr('Onlayn')
                                 : formatLastSeen(lastSeenTs)}
                           </div>
                           {last && (
@@ -3953,7 +4105,7 @@ export function ChatWorkspace({
                                   : 'text-slate-400 dark:text-slate-500'
                               }`}
                             >
-                              {isOnline ? 'Onlayn' : formatLastSeen(lastSeenTs)}
+                              {isOnline ? tr('Onlayn') : formatLastSeen(lastSeenTs)}
                             </div>
                           )}
                         </div>
@@ -3992,10 +4144,12 @@ export function ChatWorkspace({
                 </div>
                 <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
                   {me.isGuest
-                    ? 'Tək istifadəlik hesab'
+                    ? tr('Tək istifadəlik hesab')
                     : (() => {
-                        const activeTheme = MSG_THEME_CATALOG.find((t) => t.id === me.activeMsgTheme);
-                        return activeTheme ? `${activeTheme.label} aktiv` : 'Profil və ayarlar';
+                        const activeTheme = MSG_THEME_CATALOG.find((th) => th.id === me.activeMsgTheme);
+                        return activeTheme
+                          ? tr('{label} aktiv', { label: tr(activeTheme.label) })
+                          : tr('Profil və ayarlar');
                       })()}
                 </div>
               </div>
@@ -4003,7 +4157,7 @@ export function ChatWorkspace({
             <button
               type="button"
               onClick={() => setShowProfile(true)}
-              title="Profil ayarları"
+              title={tr('Profil ayarları')}
               className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
             >
               <Settings className="h-4 w-4" />
@@ -4020,10 +4174,10 @@ export function ChatWorkspace({
                   <MessageSquare className="h-7 w-7" />
                 </div>
                 <h2 className="mt-4 font-display text-lg font-bold">
-                  WChat-a xoş gəldiniz
+                  {tr('WChat-a xoş gəldiniz')}
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                  Yazışmaq və ya səsli zəng etmək üçün sol siyahıdan istifadəçi və ya qrup seçin.
+                  {tr('Yazışmaq və ya səsli zəng etmək üçün sol siyahıdan istifadəçi və ya qrup seçin.')}
                 </p>
                 {me.role === 'admin' && (
                   <button
@@ -4032,7 +4186,7 @@ export function ChatWorkspace({
                     className="mt-5 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
                   >
                     <Shield className="h-4 w-4" />
-                    İDARƏ bölməsini aç
+                    {tr('İDARƏ bölməsini aç')}
                   </button>
                 )}
               </div>
@@ -4047,7 +4201,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={() => setInspectedUser(activeDmUser)}
-                        title="Profil məlumatlarına bax"
+                        title={tr('Profil məlumatlarına bax')}
                         className="flex items-center gap-2.5 sm:gap-3 min-w-0 rounded-xl p-1 -m-1 text-left transition hover:bg-slate-100 dark:hover:bg-slate-800/70"
                       >
                         <Avatar
@@ -4070,9 +4224,9 @@ export function ChatWorkspace({
                           </h2>
                           <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                             {activeRoomKey && typingByRoom[activeRoomKey]
-                              ? `${typingByRoom[activeRoomKey]} yazır...`
+                              ? tr('{name} yazır...', { name: typingByRoom[activeRoomKey] })
                               : onlineIds.includes(activeDmUser.id)
-                                ? 'Onlayn · Canlı söhbət'
+                                ? tr('Onlayn · Canlı söhbət')
                                 : formatLastSeen(
                                     lastSeenByUser[activeDmUser.id] ?? activeDmUser.lastSeenAt,
                                   )}
@@ -4088,7 +4242,7 @@ export function ChatWorkspace({
                           className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
                         >
                           <UserPlus className="h-3.5 w-3.5" />
-                          <span>Əlavə et</span>
+                          <span>{tr('Əlavə et')}</span>
                         </button>
                       )}
                     </div>
@@ -4100,12 +4254,12 @@ export function ChatWorkspace({
                         type="button"
                         disabled={Boolean(callState)}
                         onClick={() => startDirectCall(activeDmUser, false)}
-                        aria-label="Səsli zəng"
-                        title="Səsli zəng"
+                        aria-label={tr('Səsli zəng')}
+                        title={tr('Səsli zəng')}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Phone className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline mobile-compact-hide">Səsli zəng</span>
+                        <span className="hidden sm:inline mobile-compact-hide">{tr('Səsli zəng')}</span>
                       </motion.button>
                       <motion.button
                         whileHover={{ scale: 1.03 }}
@@ -4113,12 +4267,12 @@ export function ChatWorkspace({
                         type="button"
                         disabled={Boolean(callState)}
                         onClick={() => startDirectCall(activeDmUser, true)}
-                        aria-label="Görüntülü zəng"
-                        title="Görüntülü zəng"
+                        aria-label={tr('Görüntülü zəng')}
+                        title={tr('Görüntülü zəng')}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
                       >
                         <Video className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline mobile-compact-hide">Görüntülü</span>
+                        <span className="hidden sm:inline mobile-compact-hide">{tr('Görüntülü')}</span>
                       </motion.button>
                     </div>
                   </>
@@ -4130,7 +4284,7 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         onClick={() => setShowGroupMembersModal(true)}
-                        title="Qrup üzvləri və məlumat"
+                        title={tr('Qrup üzvləri və məlumat')}
                         className="flex items-center gap-2.5 sm:gap-3 min-w-0 rounded-xl p-1 -m-1 text-left transition hover:bg-slate-100 dark:hover:bg-slate-800/70"
                       >
                         <Avatar
@@ -4145,8 +4299,8 @@ export function ChatWorkspace({
                           </h2>
                           <p className="truncate text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                             {activeRoomKey && typingByRoom[activeRoomKey]
-                              ? `${typingByRoom[activeRoomKey]} yazır...`
-                              : `${activeGroup.memberIds.length} üzv`}
+                              ? tr('{name} yazır...', { name: typingByRoom[activeRoomKey] })
+                              : tr('{count} üzv', { count: activeGroup.memberIds.length })}
                           </p>
                         </div>
                       </button>
@@ -4155,11 +4309,11 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           onClick={() => openEditGroupModal(activeGroup)}
-                          title="Qrupu redaktə et"
+                          title={tr('Qrupu redaktə et')}
                           className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">Redaktə et</span>
+                          <span className="hidden sm:inline">{tr('Redaktə et')}</span>
                         </button>
                       )}
                     </div>
@@ -4173,7 +4327,7 @@ export function ChatWorkspace({
                           className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-2.5 py-2 sm:px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-red-700 whitespace-nowrap"
                         >
                           <PhoneOff className="h-3.5 w-3.5" />
-                          <span>Çıx</span>
+                          <span>{tr('Çıx')}</span>
                         </motion.button>
                       ) : (
                         <>
@@ -4181,24 +4335,24 @@ export function ChatWorkspace({
                             whileTap={{ scale: 0.96 }}
                             type="button"
                             onClick={() => toggleGroupVoice(activeGroup.id, false)}
-                            aria-label="Səsli otaq"
-                            title="Səsli otaq"
+                            aria-label={tr('Səsli otaq')}
+                            title={tr('Səsli otaq')}
                             className="inline-flex items-center gap-1 sm:gap-1.5 rounded-xl bg-emerald-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 whitespace-nowrap"
                           >
                             <Users className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline mobile-compact-hide">Səsli otaq</span>
+                            <span className="hidden sm:inline mobile-compact-hide">{tr('Səsli otaq')}</span>
                             <span>({(groupVoiceRooms[activeGroup.id] || []).length})</span>
                           </motion.button>
                           <motion.button
                             whileTap={{ scale: 0.96 }}
                             type="button"
                             onClick={() => toggleGroupVoice(activeGroup.id, true)}
-                            aria-label="Görüntülü otaq"
-                            title="Görüntülü otaq"
+                            aria-label={tr('Görüntülü otaq')}
+                            title={tr('Görüntülü otaq')}
                             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-2.5 py-2 sm:px-3 text-xs font-semibold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap"
                           >
                             <Video className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline mobile-compact-hide">Görüntülü otaq</span>
+                            <span className="hidden sm:inline mobile-compact-hide">{tr('Görüntülü otaq')}</span>
                           </motion.button>
                         </>
                       )}
@@ -4213,7 +4367,7 @@ export function ChatWorkspace({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
                       <Volume2 className="h-4 w-4 shrink-0" />
-                      <span>Canlı otaq ({(groupVoiceRooms[activeGroup.id] || []).length}):</span>
+                      <span>{tr('Canlı otaq ({count}):', { count: (groupVoiceRooms[activeGroup.id] || []).length })}</span>
                     </div>
 
                     {joinedVoiceGroupId === activeGroup.id && (
@@ -4224,12 +4378,12 @@ export function ChatWorkspace({
                           className="inline-flex items-center gap-1 rounded-lg border border-blue-400/50 bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700"
                         >
                           <Maximize2 className="h-3 w-3" />
-                          Tam ekran
+                          {tr('Tam ekran')}
                         </button>
                         <button
                           type="button"
                           onClick={toggleGroupMute}
-                          title={groupMuted ? 'Mikrofonu aç' : 'Səsi bağla'}
+                          title={groupMuted ? tr('Mikrofonu aç') : tr('Səsi bağla')}
                           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
                             groupMuted
                               ? 'border-amber-500/50 bg-amber-500/20 text-amber-800 dark:text-amber-300'
@@ -4241,7 +4395,7 @@ export function ChatWorkspace({
                         <button
                           type="button"
                           onClick={toggleGroupVideo}
-                          title={groupVideoOff ? 'Kameranı aç' : 'Kameranı bağla'}
+                          title={groupVideoOff ? tr('Kameranı aç') : tr('Kameranı bağla')}
                           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold ${
                             groupVideoOff || !joinedGroupWithVideo
                               ? 'border-amber-500/50 bg-amber-500/20 text-amber-800 dark:text-amber-300'
@@ -4261,7 +4415,7 @@ export function ChatWorkspace({
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(groupVoiceRooms[activeGroup.id] || []).map((pid) => {
                       const pu = usersMap.get(pid);
-                      const uname = pu?.username || 'İstifadəçi';
+                      const uname = pu?.username || tr('İstifadəçi');
                       const hasVid = (groupVideoUsers[activeGroup.id] || []).includes(pid);
                       return (
                         <div
@@ -4282,7 +4436,7 @@ export function ChatWorkspace({
                               <button
                                 type="button"
                                 onClick={() => controlGroupCallParticipant(activeGroup.id, pid, 'mute')}
-                                title="Səsini bağla"
+                                title={tr('Səsini bağla')}
                                 className="inline-flex items-center rounded-md bg-amber-500/20 px-1.5 py-0.5 text-amber-800 hover:bg-amber-500/35 dark:text-amber-300"
                               >
                                 <MicOff className="h-2.5 w-2.5" />
@@ -4290,7 +4444,7 @@ export function ChatWorkspace({
                               <button
                                 type="button"
                                 onClick={() => controlGroupCallParticipant(activeGroup.id, pid, 'video-off')}
-                                title="Kameranı bağla"
+                                title={tr('Kameranı bağla')}
                                 className="inline-flex items-center rounded-md bg-blue-500/20 px-1.5 py-0.5 text-blue-700 hover:bg-blue-500/35 dark:text-blue-300"
                               >
                                 <VideoOff className="h-2.5 w-2.5" />
@@ -4298,11 +4452,11 @@ export function ChatWorkspace({
                               <button
                                 type="button"
                                 onClick={() => kickUserFromGroupCall(activeGroup.id, pid)}
-                                title="Zəngdən at"
+                                title={tr('Zəngdən at')}
                                 className="inline-flex items-center gap-1 rounded-md bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-red-700"
                               >
                                 <PhoneOff className="h-2.5 w-2.5" />
-                                At
+                                {tr('At')}
                               </button>
                             </div>
                           )}
@@ -4334,7 +4488,7 @@ export function ChatWorkspace({
                               className="h-full w-full object-cover"
                             />
                             <span className="absolute bottom-1 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                              Siz
+                              {tr('Siz')}
                             </span>
                           </div>
                         )}
@@ -4364,7 +4518,7 @@ export function ChatWorkspace({
                                   className="h-full w-full object-cover"
                                 />
                                 <span className="absolute bottom-1 left-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                                  {pu?.username || 'İstifadəçi'}
+                                  {pu?.username || tr('İstifadəçi')}
                                 </span>
                               </div>
                             );
@@ -4380,10 +4534,10 @@ export function ChatWorkspace({
                   <div className="flex h-full flex-col items-center justify-center text-center">
                     <div className="rounded-2xl border border-slate-200 bg-white p-6 max-w-sm dark:border-slate-800 dark:bg-[#131A26]">
                       <h3 className="font-display text-sm font-bold">
-                        Söhbətə başlayın
+                        {tr('Söhbətə başlayın')}
                       </h3>
                       <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                        Canlı mesaj yazın, qalereya və ya kameradan şəkil-video göndərin, yaxud səsli mesaj paylaşın.
+                        {tr('Canlı mesaj yazın, qalereya və ya kameradan şəkil-video göndərin, yaxud səsli mesaj paylaşın.')}
                       </p>
                     </div>
                   </div>
@@ -4459,14 +4613,14 @@ export function ChatWorkspace({
                               }`}
                             >
                               <span>{cat.icon}</span>
-                              <span className="text-[11px]">{cat.label}</span>
+                              <span className="text-[11px]">{tr(cat.label)}</span>
                             </button>
                           ))}
                         </div>
                         <button
                           type="button"
                           onClick={() => setShowEmojiPicker(false)}
-                          aria-label="Bağla"
+                          aria-label={tr('Bağla')}
                           className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white shrink-0"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -4505,14 +4659,14 @@ export function ChatWorkspace({
                           {replyingTo.senderName}
                         </div>
                         <div className="truncate text-slate-600 dark:text-slate-300">
-                          {replyingTo.snippet || 'Media'}
+                          {replyingTo.snippet || tr('Media')}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setReplyingTo(null)}
-                        aria-label="Cavabdan imtina et"
-                        title="Ləğv et"
+                        aria-label={tr('Cavabdan imtina et')}
+                        title={tr('Ləğv et')}
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -4525,7 +4679,7 @@ export function ChatWorkspace({
                   <div className="flex min-w-0 items-center justify-between gap-2 sm:gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 sm:px-4 dark:border-red-900/50 dark:bg-red-950/30">
                     <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-red-600 dark:text-red-400">
                       <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-red-600 animate-pulse" />
-                      <span className="truncate">Səsli mesaj...</span>
+                      <span className="truncate">{tr('Səsli mesaj...')}</span>
                       <span className="font-mono-num shrink-0">{formatDuration(audioSeconds)}</span>
                     </div>
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -4534,7 +4688,7 @@ export function ChatWorkspace({
                         onClick={cancelVoiceNote}
                         className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-white/70 dark:text-slate-300 dark:hover:bg-slate-800"
                       >
-                        Ləğv et
+                        {tr('Ləğv et')}
                       </button>
                       <motion.button
                         whileTap={{ scale: 0.95 }}
@@ -4543,7 +4697,7 @@ export function ChatWorkspace({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
                       >
                         <Square className="h-3 w-3 fill-current" />
-                        Göndər
+                        {tr('Göndər')}
                       </motion.button>
                     </div>
                   </div>
@@ -4560,7 +4714,7 @@ export function ChatWorkspace({
                       type="button"
                       disabled={uploadingMedia}
                       onClick={() => galleryInputRef.current?.click()}
-                      title="Qalereyadan şəkil və ya video"
+                      title={tr('Qalereyadan şəkil və ya video')}
                       className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       <ImageIcon className="h-4 w-4" />
@@ -4570,7 +4724,7 @@ export function ChatWorkspace({
                       type="button"
                       disabled={uploadingMedia}
                       onClick={() => setCameraModal({ mode: 'chat' })}
-                      title="Kameradan şəkil və ya video"
+                      title={tr('Kameradan şəkil və ya video')}
                       className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       <Camera className="h-4 w-4" />
@@ -4580,7 +4734,7 @@ export function ChatWorkspace({
                       type="button"
                       disabled={uploadingMedia}
                       onClick={startVoiceNote}
-                      title="Səsli mesaj göndər"
+                      title={tr('Səsli mesaj göndər')}
                       className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       <Mic className="h-4 w-4" />
@@ -4589,8 +4743,8 @@ export function ChatWorkspace({
                     <button
                       type="button"
                       onClick={() => setShowEmojiPicker((v) => !v)}
-                      title="Emoji əlavə et"
-                      aria-label="Emoji əlavə et"
+                      title={tr('Emoji əlavə et')}
+                      aria-label={tr('Emoji əlavə et')}
                       className={`flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
                         showEmojiPicker
                           ? 'border-blue-600 bg-blue-600 text-white'
@@ -4607,8 +4761,8 @@ export function ChatWorkspace({
                       onChange={(e) => handleTyping(e.target.value)}
                       placeholder={
                         uploadingMedia
-                          ? 'Media yüklənir...'
-                          : 'Mesajınızı yazın...'
+                          ? tr('Media yüklənir...')
+                          : tr('Mesajınızı yazın...')
                       }
                       className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 sm:px-4 sm:py-2.5 text-base sm:text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                     />
@@ -4621,7 +4775,7 @@ export function ChatWorkspace({
                     >
                       <Send className="h-4 w-4" />
                       <span className="hidden sm:inline mobile-compact-hide">
-                        Göndər
+                        {tr('Göndər')}
                       </span>
                     </motion.button>
                   </form>
@@ -4707,6 +4861,7 @@ export function ChatWorkspace({
             onOpenCameraForAvatar={(onCaptured) =>
               setCameraModal({ mode: 'avatar', onCaptured })
             }
+            onLogout={handleLogout}
           />
         )}
       </AnimatePresence>
@@ -4775,9 +4930,11 @@ export function ChatWorkspace({
                 <div className="flex min-w-0 items-center gap-2.5 rounded-2xl border border-white/10 bg-black/35 px-3.5 py-1.5 backdrop-blur-md">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
                   <span className="truncate font-display text-xs sm:text-sm font-bold">
-                    {joinedGrp?.name || 'Qrup Zəngi'}
+                    {joinedGrp?.name || tr('Qrup Zəngi')}
                   </span>
-                  <span className="text-xs text-white/60">· {allIds.length} nəfər</span>
+                  <span className="text-xs text-white/60">
+                    {tr('· {count} nəfər', { count: allIds.length })}
+                  </span>
                 </div>
 
                 <button
@@ -4786,11 +4943,11 @@ export function ChatWorkspace({
                     e.stopPropagation();
                     setGroupCallFullscreen(false);
                   }}
-                  title="Pəncərəni kiçilt (zəng davam edəcək)"
+                  title={tr('Pəncərəni kiçilt (zəng davam edəcək)')}
                   className="inline-flex items-center gap-1.5 rounded-2xl border border-white/20 bg-white/15 px-3 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md hover:bg-white/25"
                 >
                   <Minimize2 className="h-4 w-4" />
-                  <span>Kiçilt</span>
+                  <span>{tr('Kiçilt')}</span>
                 </button>
               </div>
 
@@ -4808,7 +4965,9 @@ export function ChatWorkspace({
                   {allIds.map((pid) => {
                     const isSelf = pid === me.id;
                     const pu = isSelf ? me : usersMap.get(pid);
-                    const uname = isSelf ? `${me.username} (Siz)` : pu?.username || 'İstifadəçi';
+                    const uname = isSelf
+                      ? tr('{name} (Siz)', { name: me.username })
+                      : pu?.username || tr('İstifadəçi');
                     const remoteStream = !isSelf ? groupRemoteStreams[pid] : undefined;
                     const showLocalVid =
                       isSelf &&
@@ -4869,7 +5028,7 @@ export function ChatWorkspace({
                               />
                             </div>
                             <span className="text-xs font-medium text-slate-400">
-                              Kamera bağlıdır
+                              {tr('Kamera bağlıdır')}
                             </span>
                           </div>
                         )}
@@ -4894,7 +5053,7 @@ export function ChatWorkspace({
                                   e.stopPropagation();
                                   controlGroupCallParticipant(joinedVoiceGroupId, pid, 'mute');
                                 }}
-                                title="Səsini bağla"
+                                title={tr('Səsini bağla')}
                                 className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/85 text-slate-950 shadow hover:bg-amber-400"
                               >
                                 <MicOff className="h-3.5 w-3.5" />
@@ -4905,7 +5064,7 @@ export function ChatWorkspace({
                                   e.stopPropagation();
                                   controlGroupCallParticipant(joinedVoiceGroupId, pid, 'video-off');
                                 }}
-                                title="Kameranı bağla"
+                                title={tr('Kameranı bağla')}
                                 className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-500/85 text-white shadow hover:bg-blue-400"
                               >
                                 <VideoOff className="h-3.5 w-3.5" />
@@ -4916,7 +5075,7 @@ export function ChatWorkspace({
                                   e.stopPropagation();
                                   kickUserFromGroupCall(joinedVoiceGroupId, pid);
                                 }}
-                                title="Zəngdən at"
+                                title={tr('Zəngdən at')}
                                 className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-600 text-white shadow hover:bg-red-700"
                               >
                                 <PhoneOff className="h-3.5 w-3.5" />
@@ -4940,7 +5099,11 @@ export function ChatWorkspace({
                       e.stopPropagation();
                       toggleGroupVideo();
                     }}
-                    title={groupVideoOff || !joinedGroupWithVideo ? 'Kameranı aç' : 'Kameranı bağla'}
+                    title={
+                      groupVideoOff || !joinedGroupWithVideo
+                        ? tr('Kameranı aç')
+                        : tr('Kameranı bağla')
+                    }
                     className={`flex h-13 w-13 items-center justify-center rounded-full transition-colors ${
                       groupVideoOff || !joinedGroupWithVideo
                         ? 'bg-white text-slate-900'
@@ -4961,7 +5124,7 @@ export function ChatWorkspace({
                       e.stopPropagation();
                       toggleGroupMute();
                     }}
-                    title={groupMuted ? 'Mikrofonu aç' : 'Səsi bağla'}
+                    title={groupMuted ? tr('Mikrofonu aç') : tr('Səsi bağla')}
                     className={`flex h-13 w-13 items-center justify-center rounded-full transition-colors ${
                       groupMuted
                         ? 'bg-white text-slate-900'
@@ -4978,7 +5141,7 @@ export function ChatWorkspace({
                       e.stopPropagation();
                       leaveGroupVoice();
                     }}
-                    title="Otaqdan çıx"
+                    title={tr('Otaqdan çıx')}
                     className="flex h-15 w-15 items-center justify-center rounded-full bg-red-600 text-white shadow-xl hover:bg-red-700"
                   >
                     <PhoneOff className="h-6 w-6" />
@@ -5010,7 +5173,7 @@ export function ChatWorkspace({
               <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
                 <div className="flex items-center gap-2 font-display text-sm font-bold">
                   <BellRing className="h-4 w-4 text-blue-500" />
-                  <span>iPhone Bildiriş Təlimatı</span>
+                  <span>{tr('iPhone Bildiriş Təlimatı')}</span>
                 </div>
                 <button
                   type="button"
@@ -5022,22 +5185,24 @@ export function ChatWorkspace({
               </div>
               <div className="mt-4 space-y-3 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
                 <p>
-                  Apple iOS qaydalarına görə bildirişlərin gəlməsi üçün sayt Ana Ekrana əlavə olunmalıdır:
+                  {tr('Apple iOS qaydalarına görə bildirişlərin gəlməsi üçün sayt Ana Ekrana əlavə olunmalıdır:')}
                 </p>
                 <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
-                  <strong>1.</strong> Safari-də ekranın altındakı{' '}
+                  {tr('1. Safari-də ekranın altındakı')}{' '}
                   <span className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400">
-                    <Share className="inline h-3.5 w-3.5" /> Paylaş
+                    <Share className="inline h-3.5 w-3.5" /> {tr('Paylaş')}
                   </span>{' '}
-                  düyməsinə toxunun.
+                  {tr('düyməsinə toxunun.')}
                 </div>
                 <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
-                  <strong>2.</strong> Açılan menyudan{' '}
-                  <strong>"Ana Ekrana Əlavə Et" (Add to Home Screen)</strong> seçib <strong>Əlavə et</strong> deyin.
+                  <strong>2.</strong> {tr('Açılan menyudan')}{' '}
+                  <strong>{tr('"Ana Ekrana Əlavə Et" (Add to Home Screen)')}</strong>{' '}
+                  {tr('seçib')} <strong>{tr('Əlavə et')}</strong> {tr('deyin.')}
                 </div>
                 <div className="rounded-xl bg-slate-100 p-3 dark:bg-slate-900">
-                  <strong>3.</strong> Ana ekranda yaranan <strong>WChat</strong> ikonundan açın və{' '}
-                  <strong>"Aktiv et"</strong> düyməsinə basın.
+                  <strong>3.</strong> {tr('Ana ekranda yaranan')} <strong>WChat</strong>{' '}
+                  {tr('ikonundan açın və')} <strong>"{tr('Aktiv et')}"</strong>{' '}
+                  {tr('düyməsinə basın.')}
                 </div>
               </div>
               <button
@@ -5045,7 +5210,7 @@ export function ChatWorkspace({
                 onClick={() => setShowIosGuideModal(false)}
                 className="mt-4 w-full rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
               >
-                Başa düşdüm
+                {tr('Başa düşdüm')}
               </button>
             </motion.div>
           </motion.div>
@@ -5064,7 +5229,7 @@ export function ChatWorkspace({
           >
             <img
               src={lightboxUrl}
-              alt="Böyüdülmüş şəkil"
+              alt={tr('Böyüdülmüş şəkil')}
               referrerPolicy="no-referrer"
               className="max-h-[90vh] max-w-[92vw] rounded-2xl object-contain"
             />
@@ -5092,7 +5257,7 @@ export function ChatWorkspace({
               <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
                 <div className="flex items-center gap-2 font-display text-sm font-bold">
                   <UserPlus className="h-4 w-4 text-emerald-500" />
-                  <span>İstifadəçi əlavə et</span>
+                  <span>{tr('İstifadəçi əlavə et')}</span>
                 </div>
                 <button
                   type="button"
@@ -5111,7 +5276,7 @@ export function ChatWorkspace({
                     autoFocus
                     value={friendSearchQuery}
                     onChange={(e) => setFriendSearchQuery(e.target.value)}
-                    placeholder="İstifadəçi adını yazın..."
+                    placeholder={tr('İstifadəçi adını yazın...')}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
                   />
                 </div>
@@ -5119,15 +5284,15 @@ export function ChatWorkspace({
                 <div className="mt-3 max-h-72 space-y-2 overflow-y-auto overscroll-contain">
                   {!friendSearchQuery.trim() ? (
                     <div className="py-8 text-center text-xs text-slate-400">
-                      Axtarmaq üçün istifadəçi adı daxil edin.
+                      {tr('Axtarmaq üçün istifadəçi adı daxil edin.')}
                     </div>
                   ) : friendSearchLoading ? (
                     <div className="py-8 text-center text-xs text-slate-400">
-                      Axtarılır...
+                      {tr('Axtarılır...')}
                     </div>
                   ) : friendSearchResults.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-400">
-                      Bu adda istifadəçi tapılmadı.
+                      {tr('Bu adda istifadəçi tapılmadı.')}
                     </div>
                   ) : (
                     friendSearchResults.map((u) => {
@@ -5157,7 +5322,7 @@ export function ChatWorkspace({
                                 />
                               </div>
                               <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                                {u.bio || (onlineIds.includes(u.id) ? 'Onlayn' : formatLastSeen(u.lastSeenAt))}
+                                {u.bio || (onlineIds.includes(u.id) ? tr('Onlayn') : formatLastSeen(u.lastSeenAt))}
                               </div>
                             </div>
                           </div>
@@ -5172,7 +5337,7 @@ export function ChatWorkspace({
                               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
                             >
                               <Check className="h-3 w-3" />
-                              Mesaj yaz
+                              {tr('Mesaj yaz')}
                             </button>
                           ) : (
                             <button
@@ -5182,7 +5347,7 @@ export function ChatWorkspace({
                               className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                             >
                               <Plus className="h-3 w-3" />
-                              Əlavə et
+                              {tr('Əlavə et')}
                             </button>
                           )}
                         </div>
@@ -5218,8 +5383,8 @@ export function ChatWorkspace({
                   <Users className="h-4 w-4 text-blue-500" />
                   <span>
                     {groupEditorModal.mode === 'create'
-                      ? 'Yeni qrup yarat'
-                      : 'Qrupu redaktə et'}
+                      ? tr('Yeni qrup yarat')
+                      : tr('Qrupu redaktə et')}
                   </span>
                 </div>
                 <button
@@ -5233,7 +5398,7 @@ export function ChatWorkspace({
 
               <form onSubmit={handleSaveUserGroup} className="flex flex-1 flex-col overflow-y-auto p-5 space-y-4">
                 <div className="flex items-center gap-3">
-                  <Avatar src={groupEditorAvatar} name={groupEditorName || 'Qrup'} size="lg" />
+                  <Avatar src={groupEditorAvatar} name={groupEditorName || tr('Qrup')} size="lg" />
                   <div className="flex-1 min-w-0 space-y-2">
                     <input
                       type="text"
@@ -5241,7 +5406,7 @@ export function ChatWorkspace({
                       maxLength={60}
                       value={groupEditorName}
                       onChange={(e) => setGroupEditorName(e.target.value)}
-                      placeholder="Qrupun adını yazın..."
+                      placeholder={tr('Qrupun adını yazın...')}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
                     />
                     <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">
@@ -5261,7 +5426,9 @@ export function ChatWorkspace({
                             setGroupEditorAvatar(up.url);
                           } catch (err: unknown) {
                             setGroupEditorError(
-                              err instanceof Error ? err.message : 'Şəkil yüklənmədi',
+                              err instanceof Error
+                                ? localizeServerMessage(err.message, lang)
+                                : tr('Şəkil yüklənmədi'),
                             );
                           } finally {
                             setGroupEditorAvatarUploading(false);
@@ -5270,7 +5437,7 @@ export function ChatWorkspace({
                       />
                       <ImageIcon className="h-3.5 w-3.5" />
                       <span>
-                        {groupEditorAvatarUploading ? 'Yüklənir...' : 'Qrup şəkli seç'}
+                        {groupEditorAvatarUploading ? tr('Yüklənir...') : tr('Qrup şəkli seç')}
                       </span>
                     </label>
                   </div>
@@ -5278,7 +5445,7 @@ export function ChatWorkspace({
 
                 <div>
                   <label className="mb-1.5 block text-xs font-bold">
-                    Üzvləri seçin ({groupEditorMembers.length})
+                    {tr('Üzvləri seçin ({count})', { count: groupEditorMembers.length })}
                   </label>
                   <div className="relative mb-2">
                     <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-400" />
@@ -5286,7 +5453,7 @@ export function ChatWorkspace({
                       type="text"
                       value={groupEditorMemberSearch}
                       onChange={(e) => setGroupEditorMemberSearch(e.target.value)}
-                      placeholder="İstifadəçi axtar..."
+                      placeholder={tr('İstifadəçi axtar...')}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900"
                     />
                   </div>
@@ -5338,7 +5505,7 @@ export function ChatWorkspace({
                               />
                               {u.role === 'admin' && (
                                 <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[9px] font-bold text-blue-600 dark:text-blue-400">
-                                  Admin
+                                  {tr('Admin')}
                                 </span>
                               )}
                             </div>
@@ -5372,7 +5539,7 @@ export function ChatWorkspace({
                       className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Sil
+                      {tr('Sil')}
                     </button>
                   ) : (
                     <div />
@@ -5384,7 +5551,7 @@ export function ChatWorkspace({
                       onClick={() => setGroupEditorModal(null)}
                       className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
-                      Ləğv et
+                      {tr('Ləğv et')}
                     </button>
                     <button
                       type="submit"
@@ -5392,10 +5559,10 @@ export function ChatWorkspace({
                       className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       {groupEditorSaving
-                        ? 'Saxlanılır...'
+                        ? tr('Saxlanılır...')
                         : groupEditorModal.mode === 'create'
-                          ? 'Qrupu yarat'
-                          : 'Saxla'}
+                          ? tr('Qrupu yarat')
+                          : tr('Saxla')}
                     </button>
                   </div>
                 </div>
@@ -5428,9 +5595,9 @@ export function ChatWorkspace({
                   <div className="min-w-0">
                     <div className="truncate font-display text-sm font-bold">{activeGroup.name}</div>
                     <div className="text-[11px] text-slate-500">
-                      {activeGroup.memberIds.length} üzv · Yaradıcı:{' '}
+                      {tr('{count} üzv · Yaradıcı:', { count: activeGroup.memberIds.length })}{' '}
                       {usersMap.get(activeGroup.createdBy)?.username ||
-                        (activeGroup.createdBy === me.id ? me.username : 'Admin')}
+                        (activeGroup.createdBy === me.id ? me.username : tr('Admin'))}
                     </div>
                   </div>
                 </div>
@@ -5478,19 +5645,19 @@ export function ChatWorkspace({
                             />
                             {uid === activeGroup.createdBy && (
                               <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[9px] font-bold text-blue-600 dark:text-blue-400">
-                                Yaradıcı
+                                {tr('Yaradıcı')}
                               </span>
                             )}
                           </div>
                           <div className="truncate text-[10px] text-slate-500">
                             {isOnline
-                              ? 'Onlayn'
+                              ? tr('Onlayn')
                               : formatLastSeen(lastSeenByUser[uid] ?? member.lastSeenAt)}
                           </div>
                         </div>
                       </div>
                       <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                        Profil
+                        {tr('Profil')}
                       </span>
                     </button>
                   );
@@ -5508,7 +5675,7 @@ export function ChatWorkspace({
                     className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
-                    Qrupu redaktə et
+                    {tr('Qrupu redaktə et')}
                   </button>
                 </div>
               )}
@@ -5558,7 +5725,7 @@ export function ChatWorkspace({
                     </div>
                     <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                       {inspectedUser.id === me.id || onlineIds.includes(inspectedUser.id)
-                        ? 'Onlayn'
+                        ? tr('Onlayn')
                         : formatLastSeen(
                             lastSeenByUser[inspectedUser.id] ?? inspectedUser.lastSeenAt,
                           )}
@@ -5576,12 +5743,12 @@ export function ChatWorkspace({
 
               <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/70">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Biyografi
+                  {tr('Biyografi')}
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
                   {inspectedUser.bio?.trim()
                     ? inspectedUser.bio
-                    : 'Biyografi əlavə edilməyib.'}
+                    : tr('Biyografi əlavə edilməyib.')}
                 </p>
               </div>
 
@@ -5597,7 +5764,7 @@ export function ChatWorkspace({
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700"
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
-                    Mesaj yaz
+                    {tr('Mesaj yaz')}
                   </button>
                   {friendSet.has(inspectedUser.id) ? (
                     <button
@@ -5607,7 +5774,7 @@ export function ChatWorkspace({
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                     >
                       <UserMinus className="h-3.5 w-3.5" />
-                      Dostluqdan çıxart
+                      {tr('Dostluqdan çıxart')}
                     </button>
                   ) : (
                     <button
@@ -5617,7 +5784,7 @@ export function ChatWorkspace({
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       <UserPlus className="h-3.5 w-3.5" />
-                      Əlavə et
+                      {tr('Əlavə et')}
                     </button>
                   )}
                 </div>
@@ -5631,7 +5798,7 @@ export function ChatWorkspace({
                   className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 py-2.5 text-xs font-bold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
                   <Settings className="h-3.5 w-3.5" />
-                  Profil ayarlarına keç
+                  {tr('Profil ayarlarına keç')}
                 </button>
               )}
             </motion.div>

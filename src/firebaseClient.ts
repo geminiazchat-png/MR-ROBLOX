@@ -9,6 +9,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import firebaseConfig from '../firebase-applet-config.json';
+import { translateText } from './i18n';
 
 const GOOGLE_REDIRECT_CTX_KEY = 'hichat_google_redirect_ctx_v1';
 export type GooglePickerContext = 'login' | 'profile';
@@ -28,7 +29,7 @@ function shouldUseSameOriginAuthProxy(): boolean {
 function getFirebaseAuth(): Auth {
   if (cachedAuth) return cachedAuth;
   if (!firebaseConfig?.apiKey || !firebaseConfig?.projectId) {
-    throw new Error('Google giriş konfiqurasiyası mövcud deyil.');
+    throw new Error(translateText('Google giriş konfiqurasiyası mövcud deyil.'));
   }
   const existing = getApps();
   const effectiveConfig = shouldUseSameOriginAuthProxy()
@@ -149,7 +150,11 @@ export async function pickGmailWithGoogle(
 
   if (domains && hostname && !matchesAuthorizedDomain(hostname, domains)) {
     throw new Error(
-      `Bu domen (${hostname}) Google giriş siyahısında aktiv deyil. Gmail ünvanınızı aşağıdakı xanaya yazaraq daxil ola bilərsiniz.`,
+      translateText(
+        'Bu domen ({hostname}) Google giriş siyahısında aktiv deyil. Gmail ünvanınızı aşağıdakı xanaya yazaraq daxil ola bilərsiniz.',
+        undefined,
+        { hostname },
+      ),
     );
   }
 
@@ -167,7 +172,7 @@ export async function pickGmailWithGoogle(
     const cred = await signInWithPopup(auth, provider);
     const email = (cred.user.email || cred.user.providerData?.[0]?.email || '').trim().toLowerCase();
     if (!email) {
-      throw new Error('Google hesabından Gmail ünvanı alına bilmədi.');
+      throw new Error(translateText('Google hesabından Gmail ünvanı alına bilmədi.'));
     }
     const idToken = await cred.user.getIdToken();
     await signOut(auth).catch(() => {});
@@ -190,19 +195,25 @@ export async function pickGmailWithGoogle(
     }
 
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw new Error('Google seçimi ləğv edildi.');
+      throw new Error(translateText('Google seçimi ləğv edildi.'));
     }
     if (code === 'auth/popup-blocked') {
       throw new Error(
-        'Brauzer açılan pəncərəni (popup) blokladı. İcazə verin və ya Gmail-i aşağıdakı xanaya yazın.',
+        translateText(
+          'Brauzer açılan pəncərəni (popup) blokladı. İcazə verin və ya Gmail-i aşağıdakı xanaya yazın.',
+        ),
       );
     }
     if (code === 'auth/unauthorized-domain') {
       throw new Error(
-        `Bu domen (${hostname}) Google giriş siyahısında aktiv deyil. Gmail ünvanınızı aşağıdakı xanaya yazaraq daxil ola bilərsiniz.`,
+        translateText(
+          'Bu domen ({hostname}) Google giriş siyahısında aktiv deyil. Gmail ünvanınızı aşağıdakı xanaya yazaraq daxil ola bilərsiniz.',
+          undefined,
+          { hostname },
+        ),
       );
     }
-    throw err instanceof Error ? err : new Error('Google ilə Gmail seçilə bilmədi.');
+    throw err instanceof Error ? err : new Error(translateText('Google ilə Gmail seçilə bilmədi.'));
   }
 }
 

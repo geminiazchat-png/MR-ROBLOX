@@ -46,6 +46,7 @@ import {
   RoScrollPost,
   UserMe,
 } from '../types';
+import { localizeServerMessage, translateText, useLanguage, useTr } from '../i18n';
 import { Avatar } from './Avatar';
 import { VerifiedBadges } from './VerifiedBadge';
 import { CameraModal } from './CameraModal';
@@ -83,6 +84,7 @@ function RoScrollOnboardingTour({
   onNext: () => void;
   onSkip: () => void;
 }) {
+  const tr = useTr();
   const [box, setBox] = useState<{ top: number; left: number; width: number; height: number } | null>(
     null,
   );
@@ -91,19 +93,19 @@ function RoScrollOnboardingTour({
     step === 1
       ? {
           selector: '[data-rs-tour="identity"]',
-          title: 'Addım 1 / 3 — Ad və @Takma ad seçin',
-          body: 'WScroll hesabınız üçün görünən adınızı və boşluqsuz @takma adınızı yazın (məs: tural_pro).',
+          title: tr('Addım 1 / 3 — Ad və @Takma ad seçin'),
+          body: tr('WScroll hesabınız üçün görünən adınızı və boşluqsuz @takma adınızı yazın (məs: tural_pro).'),
         }
       : step === 2
         ? {
             selector: '[data-rs-tour="security"]',
-            title: 'Addım 2 / 3 — WScroll şifrəsi və avatar',
-            body: 'Burada ayrıca WScroll profil şəklinizi seçin və WScroll üçün şifrə təyin edin (saytdakı şifrənizdən ayrıdır).',
+            title: tr('Addım 2 / 3 — WScroll şifrəsi və avatar'),
+            body: tr('Burada ayrıca WScroll profil şəklinizi seçin və WScroll üçün şifrə təyin edin (saytdakı şifrənizdən ayrıdır).'),
           }
         : {
             selector: '[data-rs-tour="submit"]',
-            title: 'Addım 3 / 3 — Hesabı yaradın',
-            body: 'Hazırsınız! «WScroll Hesabı Yarat» düyməsinə basıb videoları izləməyə və paylaşmağa başlayın.',
+            title: tr('Addım 3 / 3 — Hesabı yaradın'),
+            body: tr('Hazırsınız! «WScroll Hesabı Yarat» düyməsinə basıb videoları izləməyə və paylaşmağa başlayın.'),
           };
 
   useEffect(() => {
@@ -218,7 +220,7 @@ function RoScrollOnboardingTour({
                 onClick={onSkip}
                 className="text-[11px] font-semibold text-slate-400 hover:text-white"
               >
-                Bağla
+                {tr('Bağla')}
               </button>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-300">{info.body}</p>
@@ -228,7 +230,7 @@ function RoScrollOnboardingTour({
                 onClick={onNext}
                 className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700"
               >
-                <span>Növbəti addım</span>
+                <span>{tr('Növbəti addım')}</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}
@@ -267,6 +269,7 @@ function RoScrollFeedSlide({
   onDeletePost: (postId: string) => void;
   onCountView: (postId: string) => void;
 }) {
+  const tr = useTr();
   const videoRef = useRef<HTMLVideoElement>(null);
   const musicAudioRef = useRef<HTMLAudioElement>(null);
   const [paused, setPaused] = useState(false);
@@ -385,7 +388,7 @@ function RoScrollFeedSlide({
         ) : (
           <img
             src={post.mediaUrl}
-            alt={post.caption || 'WScroll paylaşımı'}
+            alt={post.caption || tr('WScroll paylaşımı')}
             referrerPolicy="no-referrer"
             className="h-full w-full object-contain bg-black"
           />
@@ -435,7 +438,7 @@ function RoScrollFeedSlide({
                   : 'bg-rose-600 text-white hover:bg-rose-700'
               }`}
             >
-              {post.followedByMe ? 'İzlənilir' : 'Takib et'}
+              {post.followedByMe ? tr('İzlənilir') : tr('Takib et')}
             </button>
           )}
         </div>
@@ -466,7 +469,7 @@ function RoScrollFeedSlide({
           <button
             type="button"
             onClick={() => onOpenAuthorProfile(post.authorId)}
-            aria-label="Yaradıcı profili"
+            aria-label={tr('Yaradıcı profili')}
             className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-800 shadow-lg overflow-visible"
           >
             <Avatar
@@ -480,7 +483,7 @@ function RoScrollFeedSlide({
             <button
               type="button"
               onClick={() => onToggleFollow(post.authorId)}
-              aria-label="Takib et"
+              aria-label={tr('Takib et')}
               className="absolute -bottom-2 left-1/2 flex h-6 w-6 -translate-x-1/2 items-center justify-center rounded-full bg-rose-600 text-white shadow ring-2 ring-[#07090F] hover:bg-rose-500"
             >
               <Plus className="h-3.5 w-3.5 stroke-[3]" />
@@ -502,7 +505,7 @@ function RoScrollFeedSlide({
           <button
             type="button"
             onClick={() => onToggleLike(post.id)}
-            aria-label="Bəyən"
+            aria-label={tr('Bəyən')}
             className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1"
           >
             <div
@@ -522,7 +525,7 @@ function RoScrollFeedSlide({
         <button
           type="button"
           onClick={() => onOpenComments(post)}
-          aria-label="Yorumlar"
+          aria-label={tr('Yorumlar')}
           className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1"
         >
           <div className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-transform active:scale-90">
@@ -547,7 +550,7 @@ function RoScrollFeedSlide({
         <button
           type="button"
           onClick={onToggleMute}
-          aria-label={globalMuted ? 'Səsi aç' : 'Səsi bağla'}
+          aria-label={globalMuted ? tr('Səsi aç') : tr('Səsi bağla')}
           className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-transform active:scale-90"
         >
           {globalMuted ? <VolumeX className="h-5 w-5 text-rose-400" /> : <Volume2 className="h-5 w-5" />}
@@ -558,8 +561,8 @@ function RoScrollFeedSlide({
           <button
             type="button"
             onClick={() => onDeletePost(post.id)}
-            aria-label="Sil"
-            title="Paylaşımı sil"
+            aria-label={tr('Sil')}
+            title={tr('Paylaşımı sil')}
             className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-red-400 backdrop-blur-md hover:bg-red-600 hover:text-white"
           >
             <Trash2 className="h-5 w-5" />
@@ -581,6 +584,8 @@ function RoScrollFeedSlide({
 }
 
 export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollViewProps) {
+  const [lang] = useLanguage();
+  const tr = useTr();
   const [loading, setLoading] = useState(true);
   const [myAccount, setMyAccount] = useState<RoScrollAccount | null>(null);
   const [accounts, setAccounts] = useState<RoScrollAccount[]>([]);
@@ -686,11 +691,15 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         setTourStep(null);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'WScroll yüklənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('WScroll yüklənmədi', lang),
+      );
     } finally {
       setLoading(false);
     }
-  }, [applySnapshot, currentChatUser.id, currentChatUser.isGuest]);
+  }, [applySnapshot, currentChatUser.id, currentChatUser.isGuest, lang]);
 
   useEffect(() => {
     loadBootstrap();
@@ -764,9 +773,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setRegPassword('');
       applySnapshot(snap);
       setTab('feed');
-      flashToast('WScroll hesabınız yaradıldı!');
+      flashToast(translateText('WScroll hesabınız yaradıldı!', lang));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Hesab yaradıla bilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Hesab yaradıla bilmədi', lang),
+      );
     } finally {
       setAuthBusy(false);
     }
@@ -790,9 +803,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setLoginPassword('');
       applySnapshot(snap);
       setTab('feed');
-      flashToast('WScroll hesabına daxil oldunuz!');
+      flashToast(translateText('WScroll hesabına daxil oldunuz!', lang));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Giriş uğursuz oldu');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Giriş uğursuz oldu', lang),
+      );
     } finally {
       setAuthBusy(false);
     }
@@ -807,7 +824,11 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setAuthMode('login');
       setTourStep(null);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Çıxış zamanı xəta baş verdi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Çıxış zamanı xəta baş verdi', lang),
+      );
     }
   }
 
@@ -828,9 +849,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       });
       applySnapshot(snap);
       setEditPassword('');
-      flashToast('WScroll profiliniz yeniləndi!');
+      flashToast(translateText('WScroll profiliniz yeniləndi!', lang));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Profil yenilənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Profil yenilənmədi', lang),
+      );
     } finally {
       setSavingProfile(false);
     }
@@ -854,17 +879,21 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       } else if (purpose === 'custom-music') {
         setSelectedMusic({
           id: null,
-          title: file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Öz musiqim',
+          title: file.name.replace(/\.[^.]+$/, '').slice(0, 60) || translateText('Öz musiqim', lang),
           url,
         });
         setMusicPickerOpen(false);
-        flashToast('Musiqi yükləndi!');
+        flashToast(translateText('Musiqi yükləndi!', lang));
       } else {
         setUploadMediaType(uploadedType === 'video' ? 'video' : 'image');
         setUploadMediaUrl(url);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Fayl yüklənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Fayl yüklənmədi', lang),
+      );
     } finally {
       setUploadingFile(false);
     }
@@ -873,7 +902,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   async function handlePublishPost(e: React.FormEvent) {
     e.preventDefault();
     if (!uploadMediaUrl || !uploadMediaType) {
-      setErrorMsg('Əvvəlcə video və ya şəkil seçin');
+      setErrorMsg(translateText('Əvvəlcə video və ya şəkil seçin', lang));
       return;
     }
     setPublishingPost(true);
@@ -901,9 +930,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
       setFeedFilter('all');
       setActiveIndex(0);
       if (feedContainerRef.current) feedContainerRef.current.scrollTo({ top: 0 });
-      flashToast('Paylaşımınız WScroll-da yayımlandı!');
+      flashToast(translateText('Paylaşımınız WScroll-da yayımlandı!', lang));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Paylaşılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Paylaşılmadı', lang),
+      );
     } finally {
       setPublishingPost(false);
     }
@@ -923,17 +956,21 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
           ),
         );
       } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : 'Bəyənmək mümkün olmadı');
+        setErrorMsg(
+          err instanceof Error
+            ? localizeServerMessage(err.message, lang)
+            : translateText('Bəyənmək mümkün olmadı', lang),
+        );
       }
     },
-    [isGuest],
+    [isGuest, lang],
   );
 
   const handleToggleFollow = useCallback(
     async (targetAccountId: string) => {
       if (isGuest) return;
       if (myAccount && targetAccountId === myAccount.id) {
-        flashToast('Özünüzü takib edə bilməzsiniz');
+        flashToast(translateText('Özünüzü takib edə bilməzsiniz', lang));
         return;
       }
       try {
@@ -971,10 +1008,14 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
           );
         }
       } catch (err: unknown) {
-        flashToast(err instanceof Error ? err.message : 'Takib edilmədi');
+        flashToast(
+          err instanceof Error
+            ? localizeServerMessage(err.message, lang)
+            : translateText('Takib edilmədi', lang),
+        );
       }
     },
-    [myAccount, isGuest],
+    [myAccount, isGuest, lang],
   );
 
   const handleCountView = useCallback(async (postId: string) => {
@@ -999,12 +1040,16 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
           method: 'DELETE',
         });
         applySnapshot(snap);
-        flashToast('Paylaşım silindi.');
+        flashToast(translateText('Paylaşım silindi.', lang));
       } catch (err: unknown) {
-        setErrorMsg(err instanceof Error ? err.message : 'Silinmədi');
+        setErrorMsg(
+          err instanceof Error
+            ? localizeServerMessage(err.message, lang)
+            : translateText('Silinmədi', lang),
+        );
       }
     },
-    [applySnapshot, isGuest],
+    [applySnapshot, isGuest, lang],
   );
 
   const openComments = useCallback(async (post: RoScrollPost) => {
@@ -1043,7 +1088,11 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         ),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Yorum göndərilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : translateText('Yorum göndərilmədi', lang),
+      );
     } finally {
       setSendingComment(false);
     }
@@ -1119,7 +1168,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
   if (loading) {
     return (
       <div className="flex flex-1 items-center justify-center bg-[#07090F] text-sm font-medium text-slate-400">
-        WScroll yüklənir...
+        {tr('WScroll yüklənir...')}
       </div>
     );
   }
@@ -1148,7 +1197,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               <div>
                 <h1 className="font-display text-xl font-extrabold tracking-tight">WScroll</h1>
                 <p className="text-xs text-slate-400">
-                  Qısa videolar · Şəkillər · Musiqi axını
+                  {tr('Qısa videolar · Şəkillər · Musiqi axını')}
                 </p>
               </div>
             </div>
@@ -1161,7 +1210,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 hover:bg-white/10"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Öyrədici mod
+              {tr('Öyrədici mod')}
             </button>
           </div>
 
@@ -1178,7 +1227,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              WScroll hesabı aç
+              {tr('WScroll hesabı aç')}
             </button>
             <button
               type="button"
@@ -1193,7 +1242,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Mövcud hesaba gir
+              {tr('Mövcud hesaba gir')}
             </button>
           </div>
 
@@ -1208,7 +1257,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               <div data-rs-tour="identity" className="space-y-3 rounded-2xl bg-white/[0.03] p-3.5">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">
-                    Görünən ad
+                    {tr('Görünən ad')}
                   </label>
                   <input
                     type="text"
@@ -1221,7 +1270,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">
-                    Takma ad (@handle)
+                    {tr('Takma ad (@handle)')}
                   </label>
                   <NoSpaceInput
                     value={regHandle}
@@ -1246,7 +1295,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
                     >
                       <ImageIcon className="h-3.5 w-3.5 text-rose-400" />
-                      Şəkil seç
+                      {tr('Şəkil seç')}
                     </button>
                     <button
                       type="button"
@@ -1254,7 +1303,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
                     >
                       <Camera className="h-3.5 w-3.5 text-blue-400" />
-                      Kamera
+                      {tr('Kamera')}
                     </button>
                     <input
                       ref={regAvatarFileRef}
@@ -1268,25 +1317,25 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">
-                    WScroll şifrəsi (minimum 4 simvol, boşluqsuz)
+                    {tr('WScroll şifrəsi (minimum 4 simvol, boşluqsuz)')}
                   </label>
                   <NoSpaceInput
                     type="password"
                     value={regPassword}
                     onChange={setRegPassword}
-                    placeholder="Şifrənizi yazın"
+                    placeholder={tr('Şifrənizi yazın')}
                   />
                 </div>
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">
-                    Qısa bio (istəyə bağlı)
+                    {tr('Qısa bio (istəyə bağlı)')}
                   </label>
                   <input
                     type="text"
                     value={regBio}
                     onChange={(e) => setRegBio(e.target.value)}
-                    placeholder="WChat oyunçusu və video yaradıcı"
+                    placeholder={tr('WChat oyunçusu və video yaradıcı')}
                     className="w-full rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-sm text-white outline-none focus:border-rose-500"
                   />
                 </div>
@@ -1299,14 +1348,14 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 py-3.5 text-sm font-extrabold text-white shadow-lg hover:from-rose-500 hover:to-pink-500 disabled:opacity-60"
               >
                 <UserPlus className="h-4 w-4" />
-                {authBusy ? 'Yaradılır...' : 'WScroll Hesabı Yarat'}
+                {authBusy ? tr('Yaradılır...') : tr('WScroll Hesabı Yarat')}
               </button>
             </form>
           ) : (
             <form onSubmit={handleLogin} className="mt-5 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-300">
-                  Takma ad (@handle)
+                  {tr('Takma ad (@handle)')}
                 </label>
                 <NoSpaceInput
                   value={loginHandle}
@@ -1316,13 +1365,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-300">
-                  WScroll şifrəsi
+                  {tr('WScroll şifrəsi')}
                 </label>
                 <NoSpaceInput
                   type="password"
                   value={loginPassword}
                   onChange={setLoginPassword}
-                  placeholder="Şifrənizi yazın"
+                  placeholder={tr('Şifrənizi yazın')}
                 />
               </div>
               <button
@@ -1331,7 +1380,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3.5 text-sm font-extrabold text-white shadow-lg hover:bg-rose-700 disabled:opacity-60"
               >
                 <KeyRound className="h-4 w-4" />
-                {authBusy ? 'Yoxlanılır...' : 'WScroll-a daxil ol'}
+                {authBusy ? tr('Yoxlanılır...') : tr('WScroll-a daxil ol')}
               </button>
             </form>
           )}
@@ -1393,7 +1442,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                             : 'text-white/60 hover:text-white'
                         }`}
                       >
-                        İzlədiklərim
+                        {tr('İzlədiklərim')}
                       </button>
                       <span className="text-white/30">·</span>
                     </>
@@ -1410,14 +1459,14 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                         : 'text-white/60 hover:text-white'
                     }`}
                   >
-                    Kəşf et
+                    {tr('Kəşf et')}
                   </button>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSearchOpen((v) => !v)}
-                  aria-label="İstifadəçi axtar"
-                  title="WScroll istifadəçi axtar"
+                  aria-label={tr('İstifadəçi axtar')}
+                  title={tr('WScroll istifadəçi axtar')}
                   className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/45 text-white backdrop-blur-md hover:bg-black/70"
                 >
                   {searchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
@@ -1439,7 +1488,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                         autoFocus
                         value={userSearchQuery}
                         onChange={(e) => setUserSearchQuery(e.target.value)}
-                        placeholder="İstifadəçi və ya @handle axtar..."
+                        placeholder={tr('İstifadəçi və ya @handle axtar...')}
                         className="w-full rounded-xl border border-white/15 bg-black/45 py-2 pr-8 pl-8 text-xs text-white placeholder:text-slate-400 outline-none focus:border-rose-500"
                       />
                       {userSearchQuery && (
@@ -1456,7 +1505,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     <div className="mt-2 max-h-60 overflow-y-auto space-y-1">
                       {searchedAccounts.length === 0 ? (
                         <div className="py-4 text-center text-xs text-slate-400">
-                          İstifadəçi tapılmadı.
+                          {tr('İstifadəçi tapılmadı.')}
                         </div>
                       ) : (
                         searchedAccounts.map((acc) => {
@@ -1488,7 +1537,10 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                                     />
                                   </div>
                                   <div className="truncate text-[11px] text-rose-400">
-                                    @{acc.handle} · {formatCompactCount(acc.followersCount)} takibçi
+                                    {tr('@{handle} · {count} takibçi', {
+                                      handle: acc.handle,
+                                      count: formatCompactCount(acc.followersCount),
+                                    })}
                                   </div>
                                 </div>
                               </div>
@@ -1506,7 +1558,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                                       : 'bg-rose-600 text-white hover:bg-rose-700'
                                   }`}
                                 >
-                                  {isFollowingAcc ? 'İzlənilir' : 'Takib et'}
+                                  {isFollowingAcc ? tr('İzlənilir') : tr('Takib et')}
                                 </button>
                               )}
                             </div>
@@ -1526,15 +1578,15 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 </div>
                 <h3 className="mt-4 font-display text-lg font-bold">
                   {feedFilter === 'following'
-                    ? 'İzlədiyiniz hesablarda paylaşım yoxdur'
-                    : 'Hələ WScroll videosu yoxdur'}
+                    ? tr('İzlədiyiniz hesablarda paylaşım yoxdur')
+                    : tr('Hələ WScroll videosu yoxdur')}
                 </h3>
                 <p className="mt-2 max-w-xs text-xs text-slate-400">
                   {isGuest
-                    ? 'Hazırda izləmək üçün paylaşım yoxdur.'
+                    ? tr('Hazırda izləmək üçün paylaşım yoxdur.')
                     : feedFilter === 'following'
-                      ? '«Kəşf et» bölməsinə keçib digər oyunçuları takib edə bilərsiniz.'
-                      : 'İlk videonu və ya şəkli musiqi ilə paylaşmaq üçün aşağıdakı «+» düyməsinə basın.'}
+                      ? tr('«Kəşf et» bölməsinə keçib digər oyunçuları takib edə bilərsiniz.')
+                      : tr('İlk videonu və ya şəkli musiqi ilə paylaşmaq üçün aşağıdakı «+» düyməsinə basın.')}
                 </p>
                 {!isGuest && (
                   <button
@@ -1542,7 +1594,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     onClick={() => (feedFilter === 'following' ? setFeedFilter('all') : setTab('upload'))}
                     className="mt-5 rounded-2xl bg-rose-600 px-5 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700"
                   >
-                    {feedFilter === 'following' ? 'Kəşf et-ə bax' : 'İlk paylaşımı et'}
+                    {feedFilter === 'following' ? tr('Kəşf et-ə bax') : tr('İlk paylaşımı et')}
                   </button>
                 )}
               </div>
@@ -1579,9 +1631,9 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
           <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-display text-lg font-extrabold">Yeni WScroll Paylaşımı</h2>
+                <h2 className="font-display text-lg font-extrabold">{tr('Yeni WScroll Paylaşımı')}</h2>
                 <p className="text-xs text-slate-400">
-                  Video və ya şəkil yükləyin, üzərinə musiqi əlavə edin
+                  {tr('Video və ya şəkil yükləyin, üzərinə musiqi əlavə edin')}
                 </p>
               </div>
               <button
@@ -1614,7 +1666,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   >
                     <Upload className="h-7 w-7 text-rose-400" />
                     <span className="text-xs font-bold">
-                      {uploadingFile ? 'Yüklənir...' : 'Qalereyadan Video / Şəkil'}
+                      {uploadingFile ? tr('Yüklənir...') : tr('Qalereyadan Video / Şəkil')}
                     </span>
                   </button>
                   <button
@@ -1624,7 +1676,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/20 bg-white/[0.03] p-6 text-center hover:border-blue-500 hover:bg-blue-500/10"
                   >
                     <Camera className="h-7 w-7 text-blue-400" />
-                    <span className="text-xs font-bold">Kamera ilə çək</span>
+                    <span className="text-xs font-bold">{tr('Kamera ilə çək')}</span>
                   </button>
                 </div>
               ) : (
@@ -1640,7 +1692,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   ) : (
                     <img
                       src={uploadMediaUrl}
-                      alt="Ön baxış"
+                      alt={tr('Ön baxış')}
                       className="max-h-72 w-full object-contain"
                     />
                   )}
@@ -1651,7 +1703,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       setUploadMediaType(null);
                     }}
                     className="absolute top-2 right-2 rounded-full bg-black/75 p-2 text-white hover:bg-red-600"
-                    aria-label="Mediyanı dəyiş"
+                    aria-label={tr('Mediyanı dəyiş')}
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1669,13 +1721,13 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               {/* Caption */}
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-300">
-                  Açıqlama yazın
+                  {tr('Açıqlama yazın')}
                 </label>
                 <textarea
                   rows={3}
                   value={uploadCaption}
                   onChange={(e) => setUploadCaption(e.target.value)}
-                  placeholder="Videonuz və ya şəkliniz haqqında yazın..."
+                  placeholder={tr('Videonuz və ya şəkliniz haqqında yazın...')}
                   className="w-full resize-none rounded-2xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-sm text-white outline-none focus:border-rose-500"
                 />
               </div>
@@ -1686,7 +1738,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <div className="flex items-center gap-2 min-w-0">
                     <Music className="h-4 w-4 shrink-0 text-rose-400" />
                     <span className="truncate text-xs font-bold">
-                      {selectedMusic ? selectedMusic.title : 'Musiqi əlavə et (28 hazır + yükləmə)'}
+                      {selectedMusic ? selectedMusic.title : tr('Musiqi əlavə et (28 hazır + yükləmə)')}
                     </span>
                   </div>
                   {selectedMusic ? (
@@ -1698,7 +1750,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       }}
                       className="text-xs font-semibold text-red-400 hover:text-red-300"
                     >
-                      Sil
+                      {tr('Sil')}
                     </button>
                   ) : null}
                 </div>
@@ -1710,7 +1762,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold hover:bg-white/15"
                   >
                     <Disc3 className="h-3.5 w-3.5 text-rose-400" />
-                    Hazır musiqilər ({ROSCROLL_MUSIC_LIBRARY.length})
+                    {tr('Hazır musiqilər ({count})', { count: ROSCROLL_MUSIC_LIBRARY.length })}
                   </button>
                   <button
                     type="button"
@@ -1719,7 +1771,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600/20 px-3 py-2 text-xs font-bold text-blue-300 hover:bg-blue-600/30"
                   >
                     <Upload className="h-3.5 w-3.5" />
-                    Öz musiqini yüklə
+                    {tr('Öz musiqini yüklə')}
                   </button>
                   <input
                     ref={customMusicFileRef}
@@ -1738,7 +1790,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       onChange={(e) => setMuteOriginalAudio(e.target.checked)}
                       className="h-4 w-4 rounded accent-rose-600"
                     />
-                    Videonun orijinal səsini bağla (yalnız seçilən musiqi səslənsin)
+                    {tr('Videonun orijinal səsini bağla (yalnız seçilən musiqi səslənsin)')}
                   </label>
                 )}
               </div>
@@ -1749,7 +1801,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 py-3.5 text-sm font-extrabold text-white shadow-lg hover:from-rose-500 hover:to-pink-500 disabled:opacity-50"
               >
                 <Send className="h-4 w-4" />
-                {publishingPost ? 'Paylaşılır...' : 'Paylaş'}
+                {publishingPost ? tr('Paylaşılır...') : tr('Paylaş')}
               </button>
             </form>
           </div>
@@ -1759,7 +1811,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
         {tab === 'profile' && (
           <div className="flex-1 overflow-y-auto overscroll-contain p-4 pb-6 space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-extrabold">WScroll Profilim</h2>
+              <h2 className="font-display text-lg font-extrabold">{tr('WScroll Profilim')}</h2>
               {!isGuest && (
                 <button
                   type="button"
@@ -1767,7 +1819,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-white/10"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Hesabdan çıx
+                  {tr('Hesabdan çıx')}
                 </button>
               )}
             </div>
@@ -1814,28 +1866,26 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   <div className="font-mono-num text-base font-extrabold">
                     {formatCompactCount(myAccount?.followersCount || 0)}
                   </div>
-                  <div className="text-[11px] text-slate-400">Takibçi</div>
+                  <div className="text-[11px] text-slate-400">{tr('Takibçi')}</div>
                 </div>
                 <div>
                   <div className="font-mono-num text-base font-extrabold">
                     {formatCompactCount(myAccount?.followingCount || 0)}
                   </div>
-                  <div className="text-[11px] text-slate-400">Takib</div>
+                  <div className="text-[11px] text-slate-400">{tr('Takib')}</div>
                 </div>
                 <div>
                   <div className="font-mono-num text-base font-extrabold">
                     {formatCompactCount(myAccount?.totalLikesCount || 0)}
                   </div>
-                  <div className="text-[11px] text-slate-400">Bəyənmə</div>
+                  <div className="text-[11px] text-slate-400">{tr('Bəyənmə')}</div>
                 </div>
               </div>
             </div>
 
             {isGuest ? (
               <div className="rounded-3xl border border-indigo-400/25 bg-indigo-500/10 p-4 text-xs leading-relaxed text-indigo-100">
-                Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür. Profil şəkli,
-                istifadəçi adı, takma ad, biografi və paylaşım funksiyaları bağlıdır; hesabdan
-                çıxdıqda bütün məlumatlar silinir.
+                {tr('Tək istifadəlik hesabda yalnız WScroll videolarını izləmək mümkündür. Profil şəkli, istifadəçi adı, takma ad, biografi və paylaşım funksiyaları bağlıdır; hesabdan çıxdıqda bütün məlumatlar silinir.')}
               </div>
             ) : (
               <>
@@ -1846,7 +1896,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                 >
                   <div className="flex items-center gap-2 text-xs font-extrabold text-slate-200">
                     <Settings className="h-4 w-4 text-rose-400" />
-                    Profil və WScroll şifrə ayarları
+                    {tr('Profil və WScroll şifrə ayarları')}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1856,7 +1906,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
                     >
                       <ImageIcon className="h-3.5 w-3.5 text-rose-400" />
-                      WScroll şəkli seç
+                      {tr('WScroll şəkli seç')}
                     </button>
                     <button
                       type="button"
@@ -1864,7 +1914,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold hover:bg-white/10"
                     >
                       <Camera className="h-3.5 w-3.5 text-blue-400" />
-                      Kamera
+                      {tr('Kamera')}
                     </button>
                     <input
                       ref={editAvatarFileRef}
@@ -1877,7 +1927,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-slate-400">Ad</label>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-400">{tr('Ad')}</label>
                       <input
                         type="text"
                         required
@@ -1888,7 +1938,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-                        Takma ad (@handle)
+                        {tr('Takma ad (@handle)')}
                       </label>
                       <NoSpaceInput
                         value={editHandle}
@@ -1898,25 +1948,25 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-400">Bio</label>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-400">{tr('Bio')}</label>
                     <input
                       type="text"
                       value={editBio}
                       onChange={(e) => setEditBio(e.target.value)}
-                      placeholder="Özünüz haqqında..."
+                      placeholder={tr('Özünüz haqqında...')}
                       className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-rose-500"
                     />
                   </div>
 
                   <div>
                     <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-                      Yeni WScroll şifrəsi (WChat şifrənizə təsir etmir)
+                      {tr('Yeni WScroll şifrəsi (WChat şifrənizə təsir etmir)')}
                     </label>
                     <NoSpaceInput
                       type="password"
                       value={editPassword}
                       onChange={setEditPassword}
-                      placeholder="Dəyişmək istəmirsinizsə boş buraxın"
+                      placeholder={tr('Dəyişmək istəmirsinizsə boş buraxın')}
                     />
                   </div>
 
@@ -1926,18 +1976,18 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-2.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-60"
                   >
                     <Check className="h-4 w-4" />
-                    {savingProfile ? 'Yadda saxlanılır...' : 'WScroll profilini yenilə'}
+                    {savingProfile ? tr('Yadda saxlanılır...') : tr('WScroll profilini yenilə')}
                   </button>
                 </form>
 
                 {/* User's own posts grid */}
                 <div>
                   <h3 className="mb-2.5 text-xs font-bold text-slate-300">
-                    Paylaşımlarım ({myPosts.length})
+                    {tr('Paylaşımlarım ({count})', { count: myPosts.length })}
                   </h3>
                   {myPosts.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-white/15 p-6 text-center text-xs text-slate-400">
-                      Hələ paylaşım etməmisiniz.
+                      {tr('Hələ paylaşım etməmisiniz.')}
                     </div>
                   ) : (
                     <div className="grid grid-cols-3 gap-1.5">
@@ -1987,14 +2037,14 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             }`}
           >
             <Clapperboard className={`h-5 w-5 ${tab === 'feed' ? 'text-rose-500' : ''}`} />
-            <span>Axın</span>
+            <span>{tr('Axın')}</span>
           </button>
 
           {!isGuest && (
             <button
               type="button"
               onClick={() => setTab('upload')}
-              aria-label="Yüklə"
+              aria-label={tr('Yüklə')}
               className="flex h-10 w-14 items-center justify-center rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-lg hover:from-rose-500 hover:to-pink-500"
             >
               <Plus className="h-6 w-6 stroke-[2.5]" />
@@ -2012,7 +2062,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             }`}
           >
             <UserIcon className={`h-5 w-5 ${tab === 'profile' ? 'text-rose-500' : ''}`} />
-            <span>Profilim</span>
+            <span>{tr('Profilim')}</span>
           </button>
         </nav>
       </div>
@@ -2035,10 +2085,10 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
               <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
                 <div>
                   <h3 className="font-display text-sm font-extrabold">
-                    WScroll Musiqi Kitabxanası ({ROSCROLL_MUSIC_LIBRARY.length})
+                    {tr('WScroll Musiqi Kitabxanası ({count})', { count: ROSCROLL_MUSIC_LIBRARY.length })}
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Dinləyin və paylaşımınıza əlavə edin
+                    {tr('Dinləyin və paylaşımınıza əlavə edin')}
                   </p>
                 </div>
                 <button
@@ -2065,7 +2115,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                         : 'bg-white/5 text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    {g}
+                    {g === 'Hamısı' ? tr('Hamısı') : g}
                   </button>
                 ))}
               </div>
@@ -2088,7 +2138,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                         onClick={() => togglePreviewTrack(track)}
                         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow"
                         style={{ backgroundColor: track.accentColor }}
-                        aria-label={isPlaying ? 'Dayandır' : 'Dinlə'}
+                        aria-label={isPlaying ? tr('Dayandır') : tr('Dinlə')}
                       >
                         {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
                       </button>
@@ -2113,7 +2163,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                         }}
                         className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
                       >
-                        {isSelected ? 'Seçilib' : 'Seç'}
+                        {isSelected ? tr('Seçilib') : tr('Seç')}
                       </button>
                     </div>
                   );
@@ -2143,7 +2193,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
             >
               <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
                 <span className="font-display text-sm font-extrabold">
-                  Yorumlar ({comments.length})
+                  {tr('Yorumlar ({count})', { count: comments.length })}
                 </span>
                 <button
                   type="button"
@@ -2156,10 +2206,10 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {loadingComments ? (
-                  <div className="py-10 text-center text-xs text-slate-400">Yüklənir...</div>
+                  <div className="py-10 text-center text-xs text-slate-400">{tr('Yüklənir...')}</div>
                 ) : comments.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    {isGuest ? 'Hələ yorum yoxdur.' : 'Hələ yorum yoxdur. İlk yorumu siz yazın!'}
+                    {isGuest ? tr('Hələ yorum yoxdur.') : tr('Hələ yorum yoxdur. İlk yorumu siz yazın!')}
                   </div>
                 ) : (
                   comments.map((c) => {
@@ -2198,7 +2248,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                             type="button"
                             onClick={() => handleDeleteComment(c.id)}
                             className="p-1 text-slate-500 hover:text-red-400"
-                            aria-label="Yorumu sil"
+                            aria-label={tr('Yorumu sil')}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -2218,7 +2268,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                     type="text"
                     value={commentInput}
                     onChange={(e) => setCommentInput(e.target.value)}
-                    placeholder="Yorum yazın..."
+                    placeholder={tr('Yorum yazın...')}
                     className="flex-1 rounded-xl border border-white/15 bg-black/40 px-3.5 py-2.5 text-xs text-white outline-none focus:border-rose-500"
                   />
                   <button
@@ -2257,7 +2307,7 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                   className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-300 hover:text-white"
                 >
                   <ArrowLeft className="h-4 w-4" />
-                  Geri
+                  {tr('Geri')}
                 </button>
                 <span className="inline-flex items-center gap-1 text-xs font-extrabold">
                   <span>@{viewingAccount.handle}</span>
@@ -2297,19 +2347,19 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       <div className="font-mono-num text-base font-extrabold">
                         {formatCompactCount(viewingAccount.followersCount)}
                       </div>
-                      <div className="text-[11px] text-slate-400">Takibçi</div>
+                      <div className="text-[11px] text-slate-400">{tr('Takibçi')}</div>
                     </div>
                     <div>
                       <div className="font-mono-num text-base font-extrabold">
                         {formatCompactCount(viewingAccount.followingCount)}
                       </div>
-                      <div className="text-[11px] text-slate-400">Takib</div>
+                      <div className="text-[11px] text-slate-400">{tr('Takib')}</div>
                     </div>
                     <div>
                       <div className="font-mono-num text-base font-extrabold">
                         {formatCompactCount(viewingAccount.totalLikesCount)}
                       </div>
-                      <div className="text-[11px] text-slate-400">Bəyənmə</div>
+                      <div className="text-[11px] text-slate-400">{tr('Bəyənmə')}</div>
                     </div>
                   </div>
 
@@ -2326,12 +2376,12 @@ export function RoScrollView({ currentChatUser, refreshTrigger = 0 }: RoScrollVi
                       {followingAccountIds.includes(viewingAccount.id) ? (
                         <>
                           <UserCheck className="h-4 w-4" />
-                          İzlənilir
+                          {tr('İzlənilir')}
                         </>
                       ) : (
                         <>
                           <UserPlus className="h-4 w-4" />
-                          Takib et
+                          {tr('Takib et')}
                         </>
                       )}
                     </button>

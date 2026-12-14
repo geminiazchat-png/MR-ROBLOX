@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { useTr } from '../i18n';
 import { BADGE_CATALOG, BadgeType, PlusTier } from '../types';
 
 export function isVerifiedAccount(username?: string | null, userId?: string | null): boolean {
@@ -37,6 +38,7 @@ export function VerifiedBadge({
   className?: string;
   sizeClass?: string;
 }) {
+  const tr = useTr();
   const meta = BADGE_META_MAP.get(badge) || BADGE_CATALOG[0];
   const colorClass =
     badge === 'yellow'
@@ -45,10 +47,13 @@ export function VerifiedBadge({
         ? 'text-[#10B981] drop-shadow-[0_1px_2px_rgba(16,185,129,0.35)]'
         : 'text-[#1D9BF0] drop-shadow-[0_1px_2px_rgba(29,155,240,0.35)]';
 
+  const label = tr(meta.title);
+  const meaning = tr(meta.meaning);
+
   return (
     <span
-      title={`${meta.title} — ${meta.meaning}`}
-      aria-label={`${meta.title} (${meta.meaning})`}
+      title={`${label} — ${meaning}`}
+      aria-label={`${label} (${meaning})`}
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >
       <svg
@@ -70,10 +75,12 @@ export function PlusBadge({
   className?: string;
   sizeClass?: string;
 }) {
+  const tr = useTr();
+  const label = tr('WChat Plus üzvü');
   return (
     <span
-      title="WChat Plus üzvü"
-      aria-label="WChat Plus üzvü"
+      title={label}
+      aria-label={label}
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >
       <svg
@@ -108,10 +115,12 @@ export function UltraPlusBadge({
   className?: string;
   sizeClass?: string;
 }) {
+  const tr = useTr();
+  const label = tr('WChat UltraPlus üzvü');
   return (
     <span
-      title="WChat UltraPlus üzvü"
-      aria-label="WChat UltraPlus üzvü"
+      title={label}
+      aria-label={label}
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >
       <svg
@@ -191,6 +200,7 @@ export function NovaIcon({
   className?: string;
   sizeClass?: string;
 }) {
+  const tr = useTr();
   const uid = useId().replace(/:/g, '');
   const ringId = `nova-ring-${uid}`;
   const coreId = `nova-core-${uid}`;
@@ -198,7 +208,7 @@ export function NovaIcon({
 
   return (
     <span
-      title="NOVA — WChat Valyutası"
+      title={tr('NOVA — WChat Valyutası')}
       aria-label="NOVA"
       className={`inline-flex shrink-0 items-center justify-center align-middle ${className}`}
     >

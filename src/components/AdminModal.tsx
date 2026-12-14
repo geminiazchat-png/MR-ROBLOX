@@ -67,6 +67,12 @@ import {
   VerifiedBadge,
   VerifiedBadges,
 } from './VerifiedBadge';
+import {
+  getLocaleForLanguage,
+  localizeServerMessage,
+  useLanguage,
+  useTr,
+} from '../i18n';
 
 interface AdminModalProps {
   me: UserMe;
@@ -93,6 +99,9 @@ export function AdminModal({
   onClose,
   onDataChanged,
 }: AdminModalProps) {
+  const [lang] = useLanguage();
+  const locale = getLocaleForLanguage(lang);
+  const tr = useTr();
   const [tab, setTab] = useState<AdminTab>('users');
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [groups, setGroups] = useState<GroupChat[]>([]);
@@ -239,7 +248,11 @@ export function AdminModal({
         );
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Məlumatlar yüklənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Məlumatlar yüklənmədi'),
+      );
     } finally {
       setLoading(false);
     }
@@ -293,9 +306,9 @@ export function AdminModal({
       window.setTimeout(() => {
         setCopiedUserId((prev) => (prev === userId ? null : prev));
       }, 2000);
-      flashStatus('Şifrə kopyalandı!');
+      flashStatus(tr('Şifrə kopyalandı!'));
     } catch {
-      setErrorMsg('Şifrəni kopyalamaq mümkün olmadı');
+      setErrorMsg(tr('Şifrəni kopyalamaq mümkün olmadı'));
     }
   }
 
@@ -340,9 +353,13 @@ export function AdminModal({
       await loadOverview(true);
       onDataChanged();
       setTab('users');
-      flashStatus(wasRegReq ? 'Müraciət üzrə hesab yaradıldı!' : 'Yeni hesab yaradıldı!');
+      flashStatus(
+        wasRegReq ? tr('Müraciət üzrə hesab yaradıldı!') : tr('Yeni hesab yaradıldı!'),
+      );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Hesab yaradılmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Hesab yaradılmadı'),
+      );
     }
   }
 
@@ -364,9 +381,13 @@ export function AdminModal({
       });
       await loadOverview(true);
       onDataChanged();
-      flashStatus(`Avtomatik hesab yaradıldı: ${res.user.username}`);
+      flashStatus(tr('Avtomatik hesab yaradıldı: {username}', { username: res.user.username }));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Avtomatik hesab yaradılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Avtomatik hesab yaradılmadı'),
+      );
     } finally {
       setRegBusyId(null);
     }
@@ -381,9 +402,13 @@ export function AdminModal({
       });
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Qeydiyyat müraciəti rədd edildi.');
+      flashStatus(tr('Qeydiyyat müraciəti rədd edildi.'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Əməliyyat alınmadı'),
+      );
     } finally {
       setRegBusyId(null);
     }
@@ -405,7 +430,7 @@ export function AdminModal({
     const current = resolveAccountBadges(u.badges, u.username, u.id);
     const has = current.includes(badgeId);
     if (!has && current.length >= 3) {
-      setErrorMsg('1 hesaba maksimum 3 tik verilə bilər.');
+      setErrorMsg(tr('1 hesaba maksimum 3 tik verilə bilər.'));
       return;
     }
     const next = has ? current.filter((b) => b !== badgeId) : [...current, badgeId];
@@ -417,13 +442,25 @@ export function AdminModal({
       });
       await loadOverview();
       onDataChanged();
+      const titleText = meta ? tr(meta.title) : badgeId;
+      const meaningText = meta ? tr(meta.meaning) : '';
       flashStatus(
-        `${u.username} üçün ${meta?.title || badgeId} (${meta?.meaning || ''}) ${
-          has ? 'silindi' : 'verildi'
-        }.`,
+        has
+          ? tr('{username} üçün {title} ({meaning}) silindi.', {
+              username: u.username,
+              title: titleText,
+              meaning: meaningText,
+            })
+          : tr('{username} üçün {title} ({meaning}) verildi.', {
+              username: u.username,
+              title: titleText,
+              meaning: meaningText,
+            }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Tik yenilənmədi');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Tik yenilənmədi'),
+      );
     }
   }
 
@@ -442,11 +479,15 @@ export function AdminModal({
       const label = tier === 'ultraplus' ? 'UltraPlus' : 'WChat Plus';
       flashStatus(
         nextActive
-          ? `${u.username} üçün ${label} (1 ay) aktiv edildi!`
-          : `${u.username} üçün Plus/UltraPlus ləğv edildi.`,
+          ? tr('{username} üçün {label} (1 ay) aktiv edildi!', { username: u.username, label })
+          : tr('{username} üçün Plus/UltraPlus ləğv edildi.', { username: u.username }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Plus statusu dəyişdirilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Plus statusu dəyişdirilmədi'),
+      );
     }
   }
 
@@ -463,13 +504,22 @@ export function AdminModal({
       });
       await loadOverview();
       onDataChanged();
+      const themeLabel = meta ? tr(meta.label) : theme;
       flashStatus(
-        `${u.username} üçün ${meta?.label || theme} teması ${
-          has ? 'kilidləndi' : 'açıldı'
-        }.`,
+        has
+          ? tr('{username} üçün {label} teması kilidləndi.', {
+              username: u.username,
+              label: themeLabel,
+            })
+          : tr('{username} üçün {label} teması açıldı.', {
+              username: u.username,
+              label: themeLabel,
+            }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Tema yenilənmədi');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Tema yenilənmədi'),
+      );
     }
   }
 
@@ -496,13 +546,24 @@ export function AdminModal({
       });
       await loadOverview(true);
       onDataChanged();
+      const borderLabel = meta ? tr(meta.label) : borderId;
       flashStatus(
-        `${u.username} üçün ${meta?.label || borderId} profil kənarlığı ${
-          has ? 'kilidləndi' : 'açıldı və taxıldı'
-        }.`,
+        has
+          ? tr('{username} üçün {label} profil kənarlığı kilidləndi.', {
+              username: u.username,
+              label: borderLabel,
+            })
+          : tr('{username} üçün {label} profil kənarlığı açıldı və taxıldı.', {
+              username: u.username,
+              label: borderLabel,
+            }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Profil kənarlığı yenilənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Profil kənarlığı yenilənmədi'),
+      );
     }
   }
 
@@ -515,10 +576,17 @@ export function AdminModal({
       await loadOverview(true);
       onDataChanged();
       flashStatus(
-        `${u.username} üçün NOVA balansı ${delta > 0 ? `+${delta}` : delta} dəyişdirildi.`,
+        tr('{username} üçün NOVA balansı {delta} dəyişdirildi.', {
+          username: u.username,
+          delta: delta > 0 ? `+${delta}` : String(delta),
+        }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'NOVA balansı dəyişdirilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA balansı dəyişdirilmədi'),
+      );
     }
   }
 
@@ -532,11 +600,15 @@ export function AdminModal({
       await loadOverview(true);
       onDataChanged();
       flashStatus(
-        `${u.username} üçün dosta NOVA göndərmək ${nextAllowed ? 'açıldı' : 'bağlandı'}.`,
+        nextAllowed
+          ? tr('{username} üçün dosta NOVA göndərmək açıldı.', { username: u.username })
+          : tr('{username} üçün dosta NOVA göndərmək bağlandı.', { username: u.username }),
       );
     } catch (err: unknown) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'NOVA göndərmə icazəsi yenilənə bilmədi',
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA göndərmə icazəsi yenilənə bilmədi'),
       );
     }
   }
@@ -565,9 +637,13 @@ export function AdminModal({
       setEditingUser(null);
       await loadOverview(true);
       onDataChanged();
-      flashStatus('İstifadəçi məlumatları yeniləndi!');
+      flashStatus(tr('İstifadəçi məlumatları yeniləndi!'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Yenilənə bilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Yenilənə bilmədi'),
+      );
     }
   }
 
@@ -576,9 +652,11 @@ export function AdminModal({
       await apiFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
       await loadOverview(true);
       onDataChanged();
-      flashStatus(`${u.username} hesabı silindi.`);
+      flashStatus(tr('{username} hesabı silindi.', { username: u.username }));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Silinmədi');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Silinmədi'),
+      );
     }
   }
 
@@ -621,7 +699,7 @@ export function AdminModal({
             memberIds: groupMembers,
           }),
         });
-        flashStatus('Qrup yeniləndi!');
+        flashStatus(tr('Qrup yeniləndi!'));
       } else {
         await apiFetch('/api/admin/groups', {
           method: 'POST',
@@ -631,13 +709,17 @@ export function AdminModal({
             memberIds: groupMembers,
           }),
         });
-        flashStatus('Yeni qrup yaradıldı!');
+        flashStatus(tr('Yeni qrup yaradıldı!'));
       }
       startCreateGroup();
       await loadOverview(true);
       onDataChanged();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Qrup yadda saxlanılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Qrup yadda saxlanılmadı'),
+      );
     }
   }
 
@@ -655,9 +737,13 @@ export function AdminModal({
       }
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Qrup profil şəkli yeniləndi!');
+      flashStatus(tr('Qrup profil şəkli yeniləndi!'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Qrup profil şəkli yüklənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Qrup profil şəkli yüklənmədi'),
+      );
     } finally {
       setUpdatingGroupAvatarId(null);
     }
@@ -667,7 +753,7 @@ export function AdminModal({
     e.preventDefault();
     const cleanBody = announcementBody.trim();
     if (!cleanBody) {
-      setErrorMsg('Duyuru mətni yazın.');
+      setErrorMsg(tr('Duyuru mətni yazın.'));
       return;
     }
     setAnnouncementSending(true);
@@ -686,9 +772,17 @@ export function AdminModal({
       setAnnouncementTitle('');
       setAnnouncementBody('');
       onDataChanged();
-      flashStatus(`Duyuru bütün istifadəçilərə (${res.sentCount} nəfər) göndərildi!`);
+      flashStatus(
+        tr('Duyuru bütün istifadəçilərə ({count} nəfər) göndərildi!', {
+          count: res.sentCount,
+        }),
+      );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Duyuru göndərilə bilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Duyuru göndərilə bilmədi'),
+      );
     } finally {
       setAnnouncementSending(false);
     }
@@ -700,9 +794,11 @@ export function AdminModal({
       if (editingGroupId === groupId) startCreateGroup();
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Qrup silindi.');
+      flashStatus(tr('Qrup silindi.'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Qrup silinmədi');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Qrup silinmədi'),
+      );
     }
   }
 
@@ -716,11 +812,13 @@ export function AdminModal({
       onDataChanged();
       flashStatus(
         decision === 'approved'
-          ? 'Nömrə dəyişdirmə icazəsi təsdiqləndi!'
-          : 'İstək rədd edildi.',
+          ? tr('Nömrə dəyişdirmə icazəsi təsdiqləndi!')
+          : tr('İstək rədd edildi.'),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     }
   }
 
@@ -734,11 +832,13 @@ export function AdminModal({
       onDataChanged();
       flashStatus(
         decision === 'approved'
-          ? 'WChat Plus ödənişi təsdiqləndi və abunəlik aktiv edildi!'
-          : 'WChat Plus sorğusu rədd edildi.',
+          ? tr('WChat Plus ödənişi təsdiqləndi və abunəlik aktiv edildi!')
+          : tr('WChat Plus sorğusu rədd edildi.'),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     }
   }
 
@@ -752,11 +852,13 @@ export function AdminModal({
       onDataChanged();
       flashStatus(
         decision === 'approved'
-          ? 'Mesaj teması ödənişi təsdiqləndi və istifadəçiyə açıldı!'
-          : 'Mesaj teması sorğusu rədd edildi.',
+          ? tr('Mesaj teması ödənişi təsdiqləndi və istifadəçiyə açıldı!')
+          : tr('Mesaj teması sorğusu rədd edildi.'),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     }
   }
 
@@ -770,11 +872,13 @@ export function AdminModal({
       onDataChanged();
       flashStatus(
         decision === 'approved'
-          ? 'Profil kənarlığı ödənişi təsdiqləndi və istifadəçiyə açıldı!'
-          : 'Profil kənarlığı sorğusu rədd edildi.',
+          ? tr('Profil kənarlığı ödənişi təsdiqləndi və istifadəçiyə açıldı!')
+          : tr('Profil kənarlığı sorğusu rədd edildi.'),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     }
   }
 
@@ -788,11 +892,13 @@ export function AdminModal({
       onDataChanged();
       flashStatus(
         decision === 'approved'
-          ? 'NOVA paketi ödənişi təsdiqləndi və balans artırıldı!'
-          : 'NOVA paketi sorğusu rədd edildi.',
+          ? tr('NOVA paketi ödənişi təsdiqləndi və balans artırıldı!')
+          : tr('NOVA paketi sorğusu rədd edildi.'),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     }
   }
 
@@ -823,7 +929,7 @@ export function AdminModal({
     if (!editingPriceKey) return;
     const val = Number(pricePermanentInput);
     if (!Number.isFinite(val) || val <= 0) {
-      setErrorMsg('Düzgün daimi qiymət daxil edin.');
+      setErrorMsg(tr('Düzgün daimi qiymət daxil edin.'));
       return;
     }
     setPriceSaving(true);
@@ -844,9 +950,11 @@ export function AdminModal({
       }
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Daimi qiymət yeniləndi!');
+      flashStatus(tr('Daimi qiymət yeniləndi!'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Qiymət yenilənmədi');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Qiymət yenilənmədi'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -857,11 +965,11 @@ export function AdminModal({
     const val = Number(pricePromoInput);
     const dur = Math.floor(Number(priceDurationValue));
     if (!Number.isFinite(val) || val <= 0) {
-      setErrorMsg('Düzgün endirim qiyməti daxil edin.');
+      setErrorMsg(tr('Düzgün endirim qiyməti daxil edin.'));
       return;
     }
     if (!Number.isFinite(dur) || dur <= 0) {
-      setErrorMsg('Müddət minimum 1 olmalıdır.');
+      setErrorMsg(tr('Müddət minimum 1 olmalıdır.'));
       return;
     }
     setPriceSaving(true);
@@ -879,9 +987,13 @@ export function AdminModal({
       if (res.pricing) setPricingMap(res.pricing);
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Müvəqqəti kampaniya aktiv edildi!');
+      flashStatus(tr('Müvəqqəti kampaniya aktiv edildi!'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Kampaniya başladılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Kampaniya başladılmadı'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -901,9 +1013,13 @@ export function AdminModal({
       if (res.pricing) setPricingMap(res.pricing);
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Kampaniya dayandırıldı və adi qiymətə qayıdıldı.');
+      flashStatus(tr('Kampaniya dayandırıldı və adi qiymətə qayıdıldı.'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Kampaniya dayandırılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Kampaniya dayandırılmadı'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -914,7 +1030,7 @@ export function AdminModal({
     if (!editingPriceKey) return;
     const val = Math.round(Number(pricePermanentNovaInput));
     if (!Number.isFinite(val) || val <= 0) {
-      setErrorMsg('Düzgün daimi NOVA qiyməti daxil edin.');
+      setErrorMsg(tr('Düzgün daimi NOVA qiyməti daxil edin.'));
       return;
     }
     setPriceSaving(true);
@@ -935,9 +1051,13 @@ export function AdminModal({
       }
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Daimi NOVA qiyməti yeniləndi!');
+      flashStatus(tr('Daimi NOVA qiyməti yeniləndi!'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'NOVA qiyməti yenilənmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA qiyməti yenilənmədi'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -963,9 +1083,13 @@ export function AdminModal({
       }
       await loadOverview(true);
       onDataChanged();
-      flashStatus('NOVA qiyməti avtomatik 15x qaydasına qaytarıldı.');
+      flashStatus(tr('NOVA qiyməti avtomatik 15x qaydasına qaytarıldı.'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'NOVA qiyməti sıfırlanmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA qiyməti sıfırlanmadı'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -976,11 +1100,11 @@ export function AdminModal({
     const val = Math.round(Number(pricePromoNovaInput));
     const dur = Math.floor(Number(priceNovaDurationValue));
     if (!Number.isFinite(val) || val <= 0) {
-      setErrorMsg('Düzgün NOVA kampaniya qiyməti daxil edin.');
+      setErrorMsg(tr('Düzgün NOVA kampaniya qiyməti daxil edin.'));
       return;
     }
     if (!Number.isFinite(dur) || dur <= 0) {
-      setErrorMsg('Müddət minimum 1 olmalıdır.');
+      setErrorMsg(tr('Müddət minimum 1 olmalıdır.'));
       return;
     }
     setPriceSaving(true);
@@ -998,9 +1122,13 @@ export function AdminModal({
       if (res.pricing) setPricingMap(res.pricing);
       await loadOverview(true);
       onDataChanged();
-      flashStatus('Müvəqqəti NOVA kampaniyası aktiv edildi!');
+      flashStatus(tr('Müvəqqəti NOVA kampaniyası aktiv edildi!'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'NOVA kampaniyası başladılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA kampaniyası başladılmadı'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -1020,9 +1148,13 @@ export function AdminModal({
       if (res.pricing) setPricingMap(res.pricing);
       await loadOverview(true);
       onDataChanged();
-      flashStatus('NOVA kampaniyası dayandırıldı.');
+      flashStatus(tr('NOVA kampaniyası dayandırıldı.'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'NOVA kampaniyası dayandırılmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('NOVA kampaniyası dayandırılmadı'),
+      );
     } finally {
       setPriceSaving(false);
     }
@@ -1040,10 +1172,14 @@ export function AdminModal({
       });
       await loadOverview();
       onDataChanged();
-      const targetName = users.find((u) => u.id === targetUserId)?.username || 'İstifadəçi';
-      flashStatus(`${targetName} canlı zəngdən çıxarıldı.`);
+      const targetName = users.find((u) => u.id === targetUserId)?.username || tr('İstifadəçi');
+      flashStatus(tr('{name} canlı zəngdən çıxarıldı.', { name: targetName }));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Zəngdən çıxarmaq mümkün olmadı');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Zəngdən çıxarmaq mümkün olmadı'),
+      );
     }
   }
 
@@ -1062,25 +1198,29 @@ export function AdminModal({
           groupId: call.groupId,
         }),
       });
-      const targetName = users.find((u) => u.id === targetUserId)?.username || 'İstifadəçi';
+      const targetName = users.find((u) => u.id === targetUserId)?.username || tr('İstifadəçi');
       flashStatus(
         action === 'mute'
-          ? `${targetName} üçün mikrofon bağlandı.`
-          : `${targetName} üçün kamera bağlandı.`,
+          ? tr('{name} üçün mikrofon bağlandı.', { name: targetName })
+          : tr('{name} üçün kamera bağlandı.', { name: targetName }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat yerinə yetirilmədi');
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Əməliyyat yerinə yetirilmədi'),
+      );
     }
   }
 
   async function handleBoostFollowers(mode: 'add' | 'remove') {
     if (!selectedRoAccountId) {
-      setErrorMsg('Zəhmət olmasa WScroll profili seçin');
+      setErrorMsg(tr('Zəhmət olmasa WScroll profili seçin'));
       return;
     }
     const qty = Math.floor(Number(followerAmount));
     if (!Number.isFinite(qty) || qty <= 0) {
-      setErrorMsg('Düzgün takipçi sayı daxil edin (minimum 1)');
+      setErrorMsg(tr('Düzgün takipçi sayı daxil edin (minimum 1)'));
       return;
     }
     setRoBusy(true);
@@ -1098,12 +1238,20 @@ export function AdminModal({
       onDataChanged();
       const target = res.accounts.find((a) => a.id === selectedRoAccountId);
       flashStatus(
-        `@${target?.handle || 'profil'} üçün ${qty} takipçi ${
-          mode === 'add' ? 'göndərildi' : 'silindi'
-        }!`,
+        mode === 'add'
+          ? tr('@{handle} üçün {qty} takipçi göndərildi!', {
+              handle: target?.handle || 'profil',
+              qty,
+            })
+          : tr('@{handle} üçün {qty} takipçi silindi!', {
+              handle: target?.handle || 'profil',
+              qty,
+            }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     } finally {
       setRoBusy(false);
     }
@@ -1115,12 +1263,12 @@ export function AdminModal({
     mode: 'add' | 'remove',
   ) {
     if (!postId) {
-      setErrorMsg('Zəhmət olmasa əvvəlcə video və ya şəkil seçin');
+      setErrorMsg(tr('Zəhmət olmasa əvvəlcə video və ya şəkil seçin'));
       return;
     }
     const qty = Math.floor(Number(postMetricAmount));
     if (!Number.isFinite(qty) || qty <= 0) {
-      setErrorMsg('Düzgün say daxil edin (minimum 1)');
+      setErrorMsg(tr('Düzgün say daxil edin (minimum 1)'));
       return;
     }
     setRoBusy(true);
@@ -1137,12 +1285,18 @@ export function AdminModal({
       setRoPosts(res.posts);
       onDataChanged();
       flashStatus(
-        `Seçilən videoya ${qty} ${metric === 'views' ? 'baxış' : 'bəyənmə'} ${
-          mode === 'add' ? 'göndərildi' : 'silindi'
-        }!`,
+        metric === 'views'
+          ? mode === 'add'
+            ? tr('Seçilən videoya {qty} baxış göndərildi!', { qty })
+            : tr('Seçilən videoya {qty} baxış silindi!', { qty })
+          : mode === 'add'
+            ? tr('Seçilən videoya {qty} bəyənmə göndərildi!', { qty })
+            : tr('Seçilən videoya {qty} bəyənmə silindi!', { qty }),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Əməliyyat alınmadı');
+      setErrorMsg(
+        err instanceof Error ? localizeServerMessage(err.message, lang) : tr('Əməliyyat alınmadı'),
+      );
     } finally {
       setRoBusy(false);
     }
@@ -1173,9 +1327,9 @@ export function AdminModal({
               <Shield className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="font-display text-lg font-bold">İDARƏ — Admin Paneli</h2>
+              <h2 className="font-display text-lg font-bold">{tr('İDARƏ — Admin Paneli')}</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Hesablar, qeydiyyatlar, kənarlıqlar, temalar, qiymətlər və qruplar
+                {tr('Hesablar, qeydiyyatlar, kənarlıqlar, temalar, qiymətlər və qruplar')}
               </p>
             </div>
           </div>
@@ -1200,7 +1354,7 @@ export function AdminModal({
             }`}
           >
             <Users className="h-3.5 w-3.5" />
-            Bütün hesablar ({regularUsers.length})
+            {tr('Bütün hesablar')} ({regularUsers.length})
           </button>
 
           <button
@@ -1216,7 +1370,7 @@ export function AdminModal({
             }`}
           >
             <Clock className="h-3.5 w-3.5" />
-            Guest hesablar ({guestUsers.length})
+            {tr('Guest hesablar')} ({guestUsers.length})
           </button>
 
           <button
@@ -1229,7 +1383,7 @@ export function AdminModal({
             }`}
           >
             <Clock className="h-3.5 w-3.5" />
-            Qeydiyyat {pendingRegCount > 0 ? `(${pendingRegCount})` : ''}
+            {tr('Qeydiyyat')} {pendingRegCount > 0 ? `(${pendingRegCount})` : ''}
           </button>
 
           <button
@@ -1242,7 +1396,7 @@ export function AdminModal({
             }`}
           >
             <UserPlus className="h-3.5 w-3.5" />
-            Yeni hesab yarat
+            {tr('Yeni hesab yarat')}
           </button>
 
           <button
@@ -1255,7 +1409,7 @@ export function AdminModal({
             }`}
           >
             <Plus className="h-3.5 w-3.5" />
-            Qruplar ({groups.length})
+            {tr('Qruplar')} ({groups.length})
           </button>
 
           <button
@@ -1268,7 +1422,7 @@ export function AdminModal({
             }`}
           >
             <Megaphone className="h-3.5 w-3.5" />
-            Duyuru
+            {tr('Duyuru')}
           </button>
 
           <button
@@ -1281,7 +1435,7 @@ export function AdminModal({
             }`}
           >
             <Phone className="h-3.5 w-3.5" />
-            İcazə istəkləri {pendingCount > 0 ? `(${pendingCount})` : ''}
+            {tr('İcazə istəkləri')} {pendingCount > 0 ? `(${pendingCount})` : ''}
           </button>
 
           <button
@@ -1294,7 +1448,7 @@ export function AdminModal({
             }`}
           >
             <Tag className="h-3.5 w-3.5" />
-            Qiymətlər
+            {tr('Qiymətlər')}
           </button>
 
           <button
@@ -1310,7 +1464,7 @@ export function AdminModal({
             }`}
           >
             <PhoneCall className="h-3.5 w-3.5" />
-            Aktiv zənglər {activeCalls.length > 0 ? `(${activeCalls.length})` : ''}
+            {tr('Aktiv zənglər')} {activeCalls.length > 0 ? `(${activeCalls.length})` : ''}
           </button>
 
           <button
@@ -1323,7 +1477,7 @@ export function AdminModal({
             }`}
           >
             <Clapperboard className="h-3.5 w-3.5" />
-            WScroll İdarəsi ({roAccounts.length})
+            {tr('WScroll İdarəsi')} ({roAccounts.length})
           </button>
         </div>
 
@@ -1345,7 +1499,7 @@ export function AdminModal({
         {/* Content Viewport */}
         <div className="flex-1 overflow-y-auto p-6">
           {loading && users.length === 0 ? (
-            <div className="py-16 text-center text-sm text-slate-500">Yüklənir...</div>
+            <div className="py-16 text-center text-sm text-slate-500">{tr('Yüklənir...')}</div>
           ) : (
             <AnimatePresence mode="wait">
               {tab === 'users' && (
@@ -1363,43 +1517,43 @@ export function AdminModal({
                     >
                       <div className="mb-3 flex items-center justify-between">
                         <span className="text-xs font-bold text-blue-700 dark:text-blue-300">
-                          Hesabı redaktə et: {editingUser.username}
+                          {tr('Hesabı redaktə et')}: {editingUser.username}
                         </span>
                         <button
                           type="button"
                           onClick={() => setEditingUser(null)}
                           className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-white"
                         >
-                          Ləğv et
+                          {tr('Ləğv et')}
                         </button>
                       </div>
                       <div className="grid gap-3 sm:grid-cols-4">
                         <NoSpaceInput
-                          label="İstifadəçi adı"
+                          label={tr('İstifadəçi adı')}
                           value={editUsername}
                           onChange={setEditUsername}
                         />
                         <NoSpaceInput
-                          label="Şifrə"
+                          label={tr('Şifrə')}
                           value={editPassword}
                           onChange={setEditPassword}
                         />
                         <NoSpaceInput
-                          label="Əlaqə nömrəsi"
+                          label={tr('Əlaqə nömrəsi')}
                           type="tel"
                           value={editPhone}
                           onChange={setEditPhone}
                         />
                         <div>
                           <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Biyografi
+                            {tr('Biyografi')}
                           </label>
                           <input
                             type="text"
                             maxLength={220}
                             value={editBio}
                             onChange={(e) => setEditBio(e.target.value)}
-                            placeholder="Bio..."
+                            placeholder={tr('Bio...')}
                             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                           />
                         </div>
@@ -1409,7 +1563,7 @@ export function AdminModal({
                           type="submit"
                           className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
                         >
-                          Dəyişiklikləri saxla
+                          {tr('Dəyişiklikləri saxla')}
                         </button>
                       </div>
                     </form>
@@ -1419,13 +1573,13 @@ export function AdminModal({
                     <table className="w-full text-left text-xs">
                       <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
                         <tr>
-                          <th className="px-4 py-3 font-semibold">Hesab</th>
-                          <th className="px-4 py-3 font-semibold">Parol</th>
-                          <th className="px-4 py-3 font-semibold">Telefon nömrəsi</th>
-                          <th className="px-4 py-3 font-semibold">Tiklər (max 3)</th>
+                          <th className="px-4 py-3 font-semibold">{tr('Hesab')}</th>
+                          <th className="px-4 py-3 font-semibold">{tr('Parol')}</th>
+                          <th className="px-4 py-3 font-semibold">{tr('Telefon nömrəsi')}</th>
+                          <th className="px-4 py-3 font-semibold">{tr('Tiklər (max 3)')}</th>
                           <th className="px-4 py-3 font-semibold">WChat Plus</th>
-                          <th className="px-4 py-3 font-semibold">Rənglər və Temalar</th>
-                          <th className="px-4 py-3 text-right font-semibold">Əməliyyatlar</th>
+                          <th className="px-4 py-3 font-semibold">{tr('Rənglər və Temalar')}</th>
+                          <th className="px-4 py-3 text-right font-semibold">{tr('Əməliyyatlar')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1456,7 +1610,7 @@ export function AdminModal({
                                       />
                                     </div>
                                     <div className="text-[11px] text-slate-500">
-                                      {u.role === 'admin' ? 'Admin (WChat)' : 'İstifadəçi'}
+                                      {u.role === 'admin' ? tr('Admin (WChat)') : tr('İstifadəçi')}
                                     </div>
                                   </div>
                                 </div>
@@ -1469,8 +1623,8 @@ export function AdminModal({
                                   <button
                                     type="button"
                                     onClick={() => copyPassword(u.id, u.passwordPlain)}
-                                    title="Şifrəni kopyala"
-                                    aria-label="Şifrəni kopyala"
+                                    title={tr('Şifrəni kopyala')}
+                                    aria-label={tr('Şifrəni kopyala')}
                                     className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-500 hover:bg-blue-50 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-blue-400"
                                   >
                                     {copiedUserId === u.id ? (
@@ -1483,7 +1637,7 @@ export function AdminModal({
                               </td>
                               <td className="px-4 py-3 font-mono-num text-slate-700 dark:text-slate-300">
                                 <div>
-                                  {u.phone ? u.phone : <span className="text-slate-400">Qeyd edilməyib</span>}
+                                  {u.phone ? u.phone : <span className="text-slate-400">{tr('Qeyd edilməyib')}</span>}
                                 </div>
                                 {u.email && (
                                   <div className="mt-0.5 text-[10px] text-blue-600 dark:text-blue-400">
@@ -1500,7 +1654,7 @@ export function AdminModal({
                                         key={b.id}
                                         type="button"
                                         onClick={() => toggleUserBadge(u, b.id)}
-                                        title={`${b.title} — ${b.meaning}`}
+                                        title={`${tr(b.title)} — ${tr(b.meaning)}`}
                                         className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
                                           active
                                             ? `${b.bgClass} ${b.borderClass} text-slate-900 dark:text-white`
@@ -1508,7 +1662,7 @@ export function AdminModal({
                                         }`}
                                       >
                                         <VerifiedBadge badge={b.id} sizeClass="h-3.5 w-3.5" />
-                                        <span>{b.title.split(' ')[0]}</span>
+                                        <span>{tr(b.title).split(' ')[0]}</span>
                                       </button>
                                     );
                                   })}
@@ -1533,7 +1687,7 @@ export function AdminModal({
                                       }`}
                                     >
                                       <PlusBadge sizeClass="h-3.5 w-3.5" />
-                                      <span>{u.plusTier === 'plus' ? 'Plus (Ləğv)' : 'Plus'}</span>
+                                      <span>{u.plusTier === 'plus' ? tr('Plus (Ləğv)') : 'Plus'}</span>
                                     </button>
                                     <button
                                       type="button"
@@ -1553,7 +1707,7 @@ export function AdminModal({
                                       <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
                                       <span>
                                         {u.plusTier === 'ultraplus'
-                                          ? 'UltraPlus (Ləğv)'
+                                          ? tr('UltraPlus (Ləğv)')
                                           : 'UltraPlus'}
                                       </span>
                                     </button>
@@ -1561,7 +1715,7 @@ export function AdminModal({
                                   {u.isPlus && u.plusInfo?.expiresAt && (
                                     <span className="text-[10px] font-mono-num text-slate-400">
                                       {u.plusTier === 'ultraplus' ? 'UltraPlus' : 'Plus'} ·{' '}
-                                      {new Date(u.plusInfo.expiresAt).toLocaleDateString('az-AZ')}
+                                      {new Date(u.plusInfo.expiresAt).toLocaleDateString(locale)}
                                     </span>
                                   )}
                                   <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -1598,7 +1752,7 @@ export function AdminModal({
                                         const raw = (customNovaInputs[u.id] || '').trim();
                                         const val = Math.trunc(Number(raw));
                                         if (!raw || !Number.isFinite(val) || val === 0) {
-                                          setErrorMsg('Düzgün NOVA miqdarı yazın (məsələn: 25 və ya -15).');
+                                          setErrorMsg(tr('Düzgün NOVA miqdarı yazın (məsələn: 25 və ya -15).'));
                                           return;
                                         }
                                         adjustUserNova(u, val).then(() => {
@@ -1617,14 +1771,14 @@ export function AdminModal({
                                             [u.id]: e.target.value,
                                           }))
                                         }
-                                        placeholder="Say"
+                                        placeholder={tr('Say')}
                                         className="w-14 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono-num text-[10px] outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-900"
                                       />
                                       <button
                                         type="submit"
                                         className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
                                       >
-                                        NOVA Ver
+                                        {tr('NOVA Ver')}
                                       </button>
                                     </form>
                                   </div>
@@ -1641,8 +1795,8 @@ export function AdminModal({
                                       <Send className="h-2.5 w-2.5" />
                                       <span>
                                         {u.canSendNova !== false
-                                          ? 'NOVA göndər: Açıq'
-                                          : 'NOVA göndər: Bağlı'}
+                                          ? tr('NOVA göndər: Açıq')
+                                          : tr('NOVA göndər: Bağlı')}
                                       </span>
                                     </button>
                                   </div>
@@ -1652,7 +1806,7 @@ export function AdminModal({
                                 <div className="flex max-w-[330px] flex-col gap-2">
                                   <div>
                                     <div className="mb-1 text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                                      Mesaj Rəngləri
+                                      {tr('Mesaj Rəngləri')}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
                                       {MSG_COLOR_CATALOG.map((theme) => {
@@ -1677,7 +1831,7 @@ export function AdminModal({
                                             ) : (
                                               <Lock className="h-2.5 w-2.5" />
                                             )}
-                                            <span>{theme.label}</span>
+                                            <span>{tr(theme.label)}</span>
                                           </button>
                                         );
                                       })}
@@ -1686,7 +1840,7 @@ export function AdminModal({
 
                                   <div>
                                     <div className="mb-1 text-[9px] font-bold uppercase tracking-wider text-indigo-500 dark:text-indigo-400">
-                                      Mesaj Temaları
+                                      {tr('Mesaj Temaları')}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
                                       {MSG_GAMING_THEME_CATALOG.map((theme) => {
@@ -1696,7 +1850,7 @@ export function AdminModal({
                                             key={theme.id}
                                             type="button"
                                             onClick={() => toggleUserTheme(u, theme.id)}
-                                            title={`${theme.label} (${theme.priceAzn.toFixed(2)} ₼)`}
+                                            title={`${tr(theme.label)} (${theme.priceAzn.toFixed(2)} ₼)`}
                                             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold transition-colors ${
                                               unlocked
                                                 ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
@@ -1708,7 +1862,7 @@ export function AdminModal({
                                             ) : (
                                               <Lock className="h-2.5 w-2.5" />
                                             )}
-                                            <span>{theme.label}</span>
+                                            <span>{tr(theme.label)}</span>
                                             <span className="opacity-75">{theme.priceAzn.toFixed(2)}₼</span>
                                           </button>
                                         );
@@ -1717,7 +1871,7 @@ export function AdminModal({
                                   </div>
                                   <div>
                                     <div className="mb-1 text-[9px] font-bold uppercase tracking-wider text-purple-500 dark:text-purple-400">
-                                      Profil Kənarlıqları
+                                      {tr('Profil Kənarlıqları')}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
                                       {BORDER_CATALOG.map((borderItem) => {
@@ -1729,7 +1883,7 @@ export function AdminModal({
                                             key={borderItem.id}
                                             type="button"
                                             onClick={() => toggleUserBorder(u, borderItem.id)}
-                                            title={`${borderItem.label} (${borderItem.priceAzn.toFixed(2)} ₼)`}
+                                            title={`${tr(borderItem.label)} (${borderItem.priceAzn.toFixed(2)} ₼)`}
                                             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold transition-colors ${
                                               unlocked
                                                 ? 'border-purple-500 bg-purple-600 text-white shadow-sm'
@@ -1741,7 +1895,7 @@ export function AdminModal({
                                             ) : (
                                               <Lock className="h-2.5 w-2.5" />
                                             )}
-                                            <span>{borderItem.label}</span>
+                                            <span>{tr(borderItem.label)}</span>
                                           </button>
                                         );
                                       })}
@@ -1754,7 +1908,7 @@ export function AdminModal({
                                   <button
                                     type="button"
                                     onClick={() => startEditUser(u)}
-                                    title="Redaktə et"
+                                    title={tr('Redaktə et')}
                                     className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-800 dark:hover:text-blue-400"
                                   >
                                     <Edit3 className="h-4 w-4" />
@@ -1763,7 +1917,7 @@ export function AdminModal({
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteUser(u)}
-                                      title="Hesabı sil"
+                                      title={tr('Hesabı sil')}
                                       className="rounded-lg p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                                     >
                                       <Trash2 className="h-4 w-4" />
@@ -1791,10 +1945,10 @@ export function AdminModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display text-sm font-bold">
-                        Aktiv Guest Hesablar ({guestUsers.length})
+                        {tr('Aktiv Guest Hesablar')} ({guestUsers.length})
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Tək istifadəlik hesablar çıxış edildikdə və ya silindikdə bütün məlumatları ilə birlikdə yox olur.
+                        {tr('Tək istifadəlik hesablar çıxış edildikdə və ya silindikdə bütün məlumatları ilə birlikdə yox olur.')}
                       </p>
                     </div>
                     <button
@@ -1803,24 +1957,24 @@ export function AdminModal({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      Yenilə
+                      {tr('Yenilə')}
                     </button>
                   </div>
 
                   {guestUsers.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hal-hazırda aktiv guest hesabı yoxdur.
+                      {tr('Hal-hazırda aktiv guest hesabı yoxdur.')}
                     </div>
                   ) : (
                     <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
                       <table className="w-full text-left text-xs">
                         <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
                           <tr>
-                            <th className="px-4 py-3 font-semibold">Guest hesab</th>
-                            <th className="px-4 py-3 font-semibold">Yaradılma vaxtı</th>
-                            <th className="px-4 py-3 font-semibold">Son aktivlik</th>
-                            <th className="px-4 py-3 font-semibold">Bio</th>
-                            <th className="px-4 py-3 text-right font-semibold">Əməliyyat</th>
+                            <th className="px-4 py-3 font-semibold">{tr('Guest hesab')}</th>
+                            <th className="px-4 py-3 font-semibold">{tr('Yaradılma vaxtı')}</th>
+                            <th className="px-4 py-3 font-semibold">{tr('Son aktivlik')}</th>
+                            <th className="px-4 py-3 font-semibold">{tr('Bio')}</th>
+                            <th className="px-4 py-3 text-right font-semibold">{tr('Əməliyyat')}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1836,22 +1990,22 @@ export function AdminModal({
                                     <div className="flex items-center gap-1.5 font-mono-num font-bold text-slate-900 dark:text-white">
                                       <span>{u.username}</span>
                                       <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                                        Aktiv Guest
+                                        {tr('Aktiv Guest')}
                                       </span>
                                     </div>
                                     <div className="text-[11px] text-slate-500">
-                                      Tək istifadəlik hesab
+                                      {tr('Tək istifadəlik hesab')}
                                     </div>
                                   </div>
                                 </div>
                               </td>
                               <td className="px-4 py-3 font-mono-num text-slate-700 dark:text-slate-300">
-                                {new Date(u.guestCreatedAt ?? u.createdAt).toLocaleString('az-AZ')}
+                                {new Date(u.guestCreatedAt ?? u.createdAt).toLocaleString(locale)}
                               </td>
                               <td className="px-4 py-3 font-mono-num text-slate-600 dark:text-slate-400">
                                 {u.lastSeenAt
-                                  ? new Date(u.lastSeenAt).toLocaleString('az-AZ')
-                                  : 'Aktiv'}
+                                  ? new Date(u.lastSeenAt).toLocaleString(locale)
+                                  : tr('Aktiv')}
                               </td>
                               <td className="px-4 py-3 max-w-[220px] truncate text-slate-600 dark:text-slate-300">
                                 {u.bio ? u.bio : <span className="text-slate-400">—</span>}
@@ -1863,7 +2017,7 @@ export function AdminModal({
                                   className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-600 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/35 dark:text-red-400 dark:hover:bg-red-950/60"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
-                                  <span>Sil</span>
+                                  <span>{tr('Sil')}</span>
                                 </button>
                               </td>
                             </tr>
@@ -1886,10 +2040,10 @@ export function AdminModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display text-sm font-bold">
-                        Qeydiyyat Müraciətləri ({registrationRequests.length})
+                        {tr('Qeydiyyat Müraciətləri')} ({registrationRequests.length})
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Manuel hesab yaradın və ya Otomatik (userXXXX / userXXXXXXXXXX) təsdiqləyin.
+                        {tr('Manuel hesab yaradın və ya Otomatik (userXXXX / userXXXXXXXXXX) təsdiqləyin.')}
                       </p>
                     </div>
                     <button
@@ -1898,7 +2052,7 @@ export function AdminModal({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      Yenilə
+                      {tr('Yenilə')}
                     </button>
                   </div>
 
@@ -1906,14 +2060,14 @@ export function AdminModal({
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-xs dark:border-emerald-700/60 dark:bg-emerald-950/35">
                       <div>
                         <div className="font-bold text-emerald-800 dark:text-emerald-300">
-                          Otomatik hesab yaradıldı ({lastAutoCreatedCreds.requestedName})
+                          {tr('Otomatik hesab yaradıldı')} ({lastAutoCreatedCreds.requestedName})
                         </div>
                         <div className="mt-1 font-mono-num text-slate-800 dark:text-slate-200">
-                          İstifadəçi adı:{' '}
+                          {tr('İstifadəçi adı')}:{' '}
                           <strong className="text-blue-600 dark:text-blue-400">
                             {lastAutoCreatedCreds.username}
                           </strong>{' '}
-                          · Şifrə:{' '}
+                          · {tr('Şifrə')}:{' '}
                           <strong className="text-emerald-600 dark:text-emerald-400">
                             {lastAutoCreatedCreds.password}
                           </strong>
@@ -1930,14 +2084,14 @@ export function AdminModal({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                       >
                         <Copy className="h-3.5 w-3.5" />
-                        Kopyala
+                        {tr('Kopyala')}
                       </button>
                     </div>
                   )}
 
                   {registrationRequests.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hələ qeydiyyat müraciəti yoxdur.
+                      {tr('Hələ qeydiyyat müraciəti yoxdur.')}
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -1961,16 +2115,16 @@ export function AdminModal({
                                 }`}
                               >
                                 {req.status === 'pending'
-                                  ? 'Gözləyir'
+                                  ? tr('Gözləyir')
                                   : req.status === 'approved_auto'
-                                    ? 'Otomatik təsdiqləndi'
+                                    ? tr('Otomatik təsdiqləndi')
                                     : req.status === 'approved_manual'
-                                      ? 'Manuel təsdiqləndi'
-                                      : 'Rədd edildi'}
+                                      ? tr('Manuel təsdiqləndi')
+                                      : tr('Rədd edildi')}
                               </span>
                             </div>
                             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                              {new Date(req.createdAt).toLocaleString('az-AZ')}
+                              {new Date(req.createdAt).toLocaleString(locale)}
                               {req.createdUsername ? (
                                 <span className="ml-2 font-mono-num font-semibold text-blue-600 dark:text-blue-400">
                                   · {req.createdUsername}
@@ -1989,7 +2143,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-500/40 dark:bg-blue-500/15 dark:text-blue-300"
                               >
                                 <UserPlus className="h-3.5 w-3.5" />
-                                Manuel
+                                {tr('Manuel')}
                               </button>
                               <button
                                 type="button"
@@ -1998,7 +2152,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                               >
                                 <Wand2 className="h-3.5 w-3.5" />
-                                {regBusyId === req.id ? 'Yaradılır...' : 'Otomatik'}
+                                {regBusyId === req.id ? tr('Yaradılır...') : tr('Otomatik')}
                               </button>
                               <button
                                 type="button"
@@ -2007,7 +2161,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                Rədd et
+                                {tr('Rədd et')}
                               </button>
                             </div>
                           ) : null}
@@ -2028,26 +2182,27 @@ export function AdminModal({
                   className="mx-auto max-w-xl space-y-4 rounded-2xl border border-slate-200 p-5 dark:border-slate-800"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-display text-sm font-bold">Yeni istifadəçi hesabı yarat</h3>
+                    <h3 className="font-display text-sm font-bold">{tr('Yeni istifadəçi hesabı yarat')}</h3>
                   </div>
 
                   {pendingRegReqForCreate && (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs dark:border-blue-800 dark:bg-blue-950/40">
                       <span className="font-semibold text-blue-700 dark:text-blue-300">
-                        Qeydiyyat müraciəti üçün manuel hesab: <strong>{pendingRegReqForCreate.requestedName}</strong>
+                        {tr('Qeydiyyat müraciəti üçün manuel hesab:')}{' '}
+                        <strong>{pendingRegReqForCreate.requestedName}</strong>
                       </span>
                       <button
                         type="button"
                         onClick={() => setPendingRegReqForCreate(null)}
                         className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-white"
                       >
-                        Ləğv et
+                        {tr('Ləğv et')}
                       </button>
                     </div>
                   )}
 
                   <div className="flex items-center gap-4">
-                    <Avatar src={newAvatar} name={newUsername || 'Yeni'} size="lg" />
+                    <Avatar src={newAvatar} name={newUsername || tr('Yeni')} size="lg" />
                     <div>
                       <input
                         ref={newUserFileRef}
@@ -2056,9 +2211,18 @@ export function AdminModal({
                         className="hidden"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
-                          const up = await uploadMediaFile(file);
-                          setNewAvatar(up.url);
+                          try {
+                            const up = await uploadMediaFile(file);
+                            setNewAvatar(up.url);
+                          } catch (err: unknown) {
+                            setErrorMsg(
+                              err instanceof Error
+                                ? localizeServerMessage(err.message, lang)
+                                : tr('Şəkil yüklənmədi'),
+                            );
+                          }
                         }}
                       />
                       <button
@@ -2067,37 +2231,37 @@ export function AdminModal({
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                       >
                         <ImageIcon className="h-3.5 w-3.5" />
-                        Profil şəkli seç (istəyə bağlı)
+                        {tr('Profil şəkli seç (istəyə bağlı)')}
                       </button>
                     </div>
                   </div>
 
                   <NoSpaceInput
-                    label="İstifadəçi adı"
+                    label={tr('İstifadəçi adı')}
                     value={newUsername}
                     onChange={setNewUsername}
                     placeholder="xxxxxxxx"
                   />
                   <NoSpaceInput
-                    label="Şifrə"
+                    label={tr('Şifrə')}
                     type="password"
                     value={newPassword}
                     onChange={setNewPassword}
-                    placeholder="Minimum 4 simvol, boşluqsuz"
+                    placeholder={tr('Minimum 4 simvol, boşluqsuz')}
                   />
                   <NoSpaceInput
-                    label="Əlaqə nömrəsi (istəyə bağlı)"
+                    label={tr('Əlaqə nömrəsi (istəyə bağlı)')}
                     type="tel"
                     value={newPhone}
                     onChange={setNewPhone}
-                    placeholder="İstəsəniz boş buraxa bilərsiniz"
+                    placeholder={tr('İstəsəniz boş buraxa bilərsiniz')}
                   />
 
                   <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
                     <div>
                       <div className="flex items-center gap-1.5 text-xs font-semibold">
                         <Palette className="h-3.5 w-3.5 text-blue-500" />
-                        Başlanğıcda açılacaq mesaj rəngləri
+                        {tr('Başlanğıcda açılacaq mesaj rəngləri')}
                       </div>
                       <div className="mt-2 flex flex-wrap gap-2">
                         {MSG_COLOR_CATALOG.map((theme) => {
@@ -2118,7 +2282,7 @@ export function AdminModal({
                               }`}
                             >
                               {checked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                              <span>{theme.label}</span>
+                              <span>{tr(theme.label)}</span>
                             </button>
                           );
                         })}
@@ -2128,7 +2292,7 @@ export function AdminModal({
                     <div className="border-t border-slate-200 pt-3 dark:border-slate-800">
                       <div className="flex items-center gap-1.5 text-xs font-semibold">
                         <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-                        Başlanğıcda açılacaq mesaj temaları
+                        {tr('Başlanğıcda açılacaq mesaj temaları')}
                       </div>
                       <div className="mt-2 flex flex-wrap gap-2">
                         {MSG_GAMING_THEME_CATALOG.map((theme) => {
@@ -2145,7 +2309,7 @@ export function AdminModal({
                               }`}
                             >
                               {checked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                              <span>{theme.label}</span>
+                              <span>{tr(theme.label)}</span>
                               <span className="opacity-75">({theme.priceAzn.toFixed(2)} ₼)</span>
                             </button>
                           );
@@ -2156,7 +2320,7 @@ export function AdminModal({
 
                   <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span>Başlanğıc tiklər (1 nəfərə max 3 tik)</span>
+                      <span>{tr('Başlanğıc tiklər (1 nəfərə max 3 tik)')}</span>
                     </div>
                     <div className="flex flex-wrap gap-2 pt-1">
                       {BADGE_CATALOG.map((b) => {
@@ -2174,7 +2338,7 @@ export function AdminModal({
                           >
                             <VerifiedBadge badge={b.id} sizeClass="h-4 w-4" />
                             <span>
-                              {b.title} ({b.meaning})
+                              {tr(b.title)} ({tr(b.meaning)})
                             </span>
                           </button>
                         );
@@ -2186,7 +2350,7 @@ export function AdminModal({
                     type="submit"
                     className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
                   >
-                    Hesabı yarat
+                    {tr('Hesabı yarat')}
                   </button>
                 </motion.form>
               )}
@@ -2206,7 +2370,7 @@ export function AdminModal({
                   >
                     <div className="flex items-center justify-between">
                       <h3 className="font-display text-sm font-bold">
-                        {editingGroupId ? 'Qrupu redaktə et' : 'Yeni qrup yarat'}
+                        {editingGroupId ? tr('Qrupu redaktə et') : tr('Yeni qrup yarat')}
                       </h3>
                       {editingGroupId && (
                         <button
@@ -2214,13 +2378,13 @@ export function AdminModal({
                           onClick={startCreateGroup}
                           className="text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
                         >
-                          Yeni qrup rejiminə keç
+                          {tr('Yeni qrup rejiminə keç')}
                         </button>
                       )}
                     </div>
 
                     <div className="flex items-center gap-4">
-                      <Avatar src={groupAvatar} name={groupName || 'Qrup'} size="lg" />
+                      <Avatar src={groupAvatar} name={groupName || tr('Qrup')} size="lg" />
                       <div className="space-y-1.5">
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800">
                           <input
@@ -2237,10 +2401,12 @@ export function AdminModal({
                               try {
                                 const up = await uploadMediaFile(file);
                                 setGroupAvatar(up.url);
-                                flashStatus('Qrup şəkli seçildi — yadda saxlamaq üçün təsdiqləyin.');
+                                flashStatus(tr('Qrup şəkli seçildi — yadda saxlamaq üçün təsdiqləyin.'));
                               } catch (err: unknown) {
                                 setErrorMsg(
-                                  err instanceof Error ? err.message : 'Qrup şəkli yüklənmədi',
+                                  err instanceof Error
+                                    ? localizeServerMessage(err.message, lang)
+                                    : tr('Qrup şəkli yüklənmədi'),
                                 );
                               } finally {
                                 setGroupAvatarUploading(false);
@@ -2249,7 +2415,9 @@ export function AdminModal({
                           />
                           <ImageIcon className="h-3.5 w-3.5 text-blue-500" />
                           <span>
-                            {groupAvatarUploading ? 'Şəkil yüklənir...' : 'Qrup profil şəkli seç'}
+                            {groupAvatarUploading
+                              ? tr('Şəkil yüklənir...')
+                              : tr('Qrup profil şəkli seç')}
                           </span>
                         </label>
                         {groupAvatar !== ASSETS.defaultGroup && (
@@ -2259,7 +2427,7 @@ export function AdminModal({
                               onClick={() => setGroupAvatar(ASSETS.defaultGroup)}
                               className="text-[11px] font-semibold text-slate-500 hover:text-red-500"
                             >
-                              Varsayılan şəklə qaytar
+                              {tr('Varsayılan şəklə qaytar')}
                             </button>
                           </div>
                         )}
@@ -2268,7 +2436,7 @@ export function AdminModal({
 
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Qrupun adı
+                        {tr('Qrupun adı')}
                       </label>
                       <input
                         type="text"
@@ -2281,13 +2449,13 @@ export function AdminModal({
 
                     <div className="space-y-2">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Qrupda kimlər olacaq? (Adminlər hazır seçilidir, istəsəniz çıxara bilərsiniz)
+                        {tr('Qrupda kimlər olacaq? (Adminlər hazır seçilidir, istəsəniz çıxara bilərsiniz)')}
                       </label>
                       <input
                         type="text"
                         value={groupMemberSearch}
                         onChange={(e) => setGroupMemberSearch(e.target.value)}
-                        placeholder="İstifadəçi axtar..."
+                        placeholder={tr('İstifadəçi axtar...')}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-900"
                       />
                       <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-slate-800">
@@ -2348,25 +2516,25 @@ export function AdminModal({
                       className="w-full rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       {groupAvatarUploading
-                        ? 'Şəkil yüklənir...'
+                        ? tr('Şəkil yüklənir...')
                         : editingGroupId
-                          ? 'Qrup dəyişikliklərini saxla'
-                          : 'Qrupu yarat'}
+                          ? tr('Qrup dəyişikliklərini saxla')
+                          : tr('Qrupu yarat')}
                     </button>
                   </form>
 
                   {/* Existing Groups List */}
                   <div className="space-y-3">
-                    <h3 className="font-display text-sm font-bold">Mövcud qruplar</h3>
+                    <h3 className="font-display text-sm font-bold">{tr('Mövcud qruplar')}</h3>
                     {groups.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ heç bir qrup yaradılmayıb. Sol tərəfdən yeni qrup yarada bilərsiniz.
+                        {tr('Hələ heç bir qrup yaradılmayıb. Sol tərəfdən yeni qrup yarada bilərsiniz.')}
                       </div>
                     ) : (
                       groups.map((g) => {
                         const isCreator = g.createdBy === me.id;
                         const creatorName =
-                          users.find((u) => u.id === g.createdBy)?.username || 'İstifadəçi';
+                          users.find((u) => u.id === g.createdBy)?.username || tr('İstifadəçi');
                         const isUpdatingImg = updatingGroupAvatarId === g.id;
                         return (
                           <div
@@ -2378,7 +2546,8 @@ export function AdminModal({
                               <div className="min-w-0">
                                 <div className="truncate text-sm font-bold">{g.name}</div>
                                 <div className="text-xs text-slate-500">
-                                  {g.memberIds.length} üzv · Yaradıcı: {creatorName}
+                                  {tr('{count} üzv · Yaradıcı:', { count: g.memberIds.length })}{' '}
+                                  {creatorName}
                                 </div>
                               </div>
                             </div>
@@ -2397,7 +2566,7 @@ export function AdminModal({
                                   }}
                                 />
                                 <ImageIcon className="h-3.5 w-3.5" />
-                                <span>{isUpdatingImg ? 'Yüklənir...' : 'Şəkil qoy'}</span>
+                                <span>{isUpdatingImg ? tr('Yüklənir...') : tr('Şəkil qoy')}</span>
                               </label>
                               {isCreator ? (
                                 <>
@@ -2406,7 +2575,7 @@ export function AdminModal({
                                     onClick={() => startEditGroup(g)}
                                     className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                                   >
-                                    Redaktə et
+                                    {tr('Redaktə et')}
                                   </button>
                                   <button
                                     type="button"
@@ -2418,7 +2587,7 @@ export function AdminModal({
                                 </>
                               ) : (
                                 <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                                  Yaradıcı idarə edir
+                                  {tr('Yaradıcı idarə edir')}
                                 </span>
                               )}
                             </div>
@@ -2448,17 +2617,17 @@ export function AdminModal({
                       </div>
                       <div>
                         <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                          {me.username} hesabından hamıya duyuru göndər
+                          {tr('{name} hesabından hamıya duyuru göndər', { name: me.username })}
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Bu mesaj bütün WChat istifadəçilərinə canlı bildiriş və banner kimi dərhal çatacaq.
+                          {tr('Bu mesaj bütün WChat istifadəçilərinə canlı bildiriş və banner kimi dərhal çatacaq.')}
                         </p>
                       </div>
                     </div>
 
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Başlıq (istəyə bağlı)
+                        {tr('Başlıq (istəyə bağlı)')}
                       </label>
                       <input
                         type="text"
@@ -2472,7 +2641,7 @@ export function AdminModal({
 
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Duyuru mətni
+                        {tr('Duyuru mətni')}
                       </label>
                       <textarea
                         rows={4}
@@ -2480,7 +2649,7 @@ export function AdminModal({
                         required
                         value={announcementBody}
                         onChange={(e) => setAnnouncementBody(e.target.value)}
-                        placeholder="Hamıya göndərmək istədiyiniz duyuru mesajını yazın..."
+                        placeholder={tr('Hamıya göndərmək istədiyiniz duyuru mesajını yazın...')}
                         className="w-full resize-none rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       />
                       <div className="text-right text-[10px] font-mono-num text-slate-400">
@@ -2491,7 +2660,7 @@ export function AdminModal({
                     {announcementBody.trim() && (
                       <div className="rounded-xl border border-amber-300/70 bg-white p-3.5 shadow-xs dark:border-amber-500/30 dark:bg-slate-900">
                         <div className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                          Önizləmə
+                          {tr('Önizləmə')}
                         </div>
                         <div className="mt-1 flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
                           <Avatar
@@ -2504,7 +2673,7 @@ export function AdminModal({
                             📢 {me.username}
                             {announcementTitle.trim()
                               ? `: ${announcementTitle.trim()}`
-                              : ' — Duyuru'}
+                              : ` — ${tr('Duyuru')}`}
                           </span>
                         </div>
                         <p className="mt-1.5 whitespace-pre-wrap text-xs text-slate-600 dark:text-slate-300">
@@ -2521,8 +2690,8 @@ export function AdminModal({
                       <Send className="h-4 w-4" />
                       <span>
                         {announcementSending
-                          ? 'Göndərilir...'
-                          : `Hamıya göndər (${users.length} istifadəçi)`}
+                          ? tr('Göndərilir...')
+                          : tr('Hamıya göndər ({count} istifadəçi)', { count: users.length })}
                       </span>
                     </button>
                   </form>
@@ -2542,12 +2711,12 @@ export function AdminModal({
                     <div className="flex items-center gap-2">
                       <UltraPlusBadge sizeClass="h-4 w-4" />
                       <h3 className="font-display text-sm font-bold">
-                        WChat Plus və UltraPlus Ödəniş Sorğuları
+                        {tr('WChat Plus və UltraPlus Ödəniş Sorğuları')}
                       </h3>
                     </div>
                     {plusRequests.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ abunəlik sifarişi yoxdur.
+                        {tr('Hələ abunəlik sifarişi yoxdur.')}
                       </div>
                     ) : (
                       plusRequests.map((pr) => {
@@ -2583,18 +2752,18 @@ export function AdminModal({
                                 </span>
                               </div>
                               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                {pr.monthNumber}-ci ay ·{' '}
+                                {tr('{month}-ci ay', { month: pr.monthNumber })} ·{' '}
                                 {pr.paymentMethod === 'm10'
                                   ? 'm10 (+994 60 579 65 91)'
                                   : pr.paymentMethod === 'card'
-                                    ? 'Bank kartı (5243 ... 7290)'
-                                    : 'Ödəniş'}{' '}
-                                {pr.last4 ? `· Son 4 rəqəm: ${pr.last4}` : ''} ·{' '}
-                                {new Date(pr.createdAt).toLocaleString('az-AZ')}
+                                    ? tr('Bank kartı (5243 ... 7290)')
+                                    : tr('Ödəniş')}{' '}
+                                {pr.last4 ? `· ${tr('Son 4 rəqəm:')} ${pr.last4}` : ''} ·{' '}
+                                {new Date(pr.createdAt).toLocaleString(locale)}
                               </div>
                               {pr.note && (
                                 <div className="mt-1 rounded-lg bg-white/80 px-2.5 py-1 text-[11px] text-slate-700 dark:bg-slate-900/80 dark:text-slate-200">
-                                  Qeyd: {pr.note}
+                                  {tr('Qeyd:')} {pr.note}
                                 </div>
                               )}
                             </div>
@@ -2606,7 +2775,7 @@ export function AdminModal({
                                   className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                                 >
                                   <X className="h-3.5 w-3.5" />
-                                  Rədd et
+                                  {tr('Rədd et')}
                                 </button>
                                 <button
                                   type="button"
@@ -2614,7 +2783,7 @@ export function AdminModal({
                                   className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                                 >
                                   <Check className="h-3.5 w-3.5" />
-                                  Ödənişi təsdiqlə və aktiv et
+                                  {tr('Ödənişi təsdiqlə və aktiv et')}
                                 </button>
                               </div>
                             ) : (
@@ -2624,8 +2793,10 @@ export function AdminModal({
                                 }`}
                               >
                                 {pr.status === 'approved'
-                                  ? `Təsdiqləndi (${isUltra ? 'UltraPlus' : 'Plus'} aktiv)`
-                                  : 'Rədd edildi'}
+                                  ? tr('Təsdiqləndi ({plan} aktiv)', {
+                                      plan: isUltra ? 'UltraPlus' : 'Plus',
+                                    })
+                                  : tr('Rədd edildi')}
                               </span>
                             )}
                           </div>
@@ -2639,12 +2810,12 @@ export function AdminModal({
                     <div className="flex items-center gap-2">
                       <NovaIcon sizeClass="h-4 w-4" />
                       <h3 className="font-display text-sm font-bold">
-                        NOVA Paket Ödəniş Sorğuları
+                        {tr('NOVA Paket Ödəniş Sorğuları')}
                       </h3>
                     </div>
                     {novaRequests.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ NOVA paketi sifarişi yoxdur.
+                        {tr('Hələ NOVA paketi sifarişi yoxdur.')}
                       </div>
                     ) : (
                       novaRequests.map((nr) => (
@@ -2666,9 +2837,9 @@ export function AdminModal({
                             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                               {nr.paymentMethod === 'm10'
                                 ? 'm10 (+994 60 579 65 91)'
-                                : 'Bank kartı (5243 ... 7290)'}{' '}
-                              · Son 4 rəqəm: <span className="font-mono-num font-bold">{nr.last4}</span> ·{' '}
-                              {new Date(nr.createdAt).toLocaleString('az-AZ')}
+                                : tr('Bank kartı (5243 ... 7290)')}{' '}
+                              · {tr('Son 4 rəqəm:')} <span className="font-mono-num font-bold">{nr.last4}</span> ·{' '}
+                              {new Date(nr.createdAt).toLocaleString(locale)}
                             </div>
                           </div>
                           {nr.status === 'pending' ? (
@@ -2679,7 +2850,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                Rədd et
+                                {tr('Rədd et')}
                               </button>
                               <button
                                 type="button"
@@ -2687,7 +2858,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                               >
                                 <Check className="h-3.5 w-3.5" />
-                                Ödənişi təsdiqlə (+{nr.novaAmount} NOVA)
+                                {tr('Ödənişi təsdiqlə (+{amount} NOVA)', { amount: nr.novaAmount })}
                               </button>
                             </div>
                           ) : (
@@ -2697,8 +2868,8 @@ export function AdminModal({
                               }`}
                             >
                               {nr.status === 'approved'
-                                ? `Təsdiqləndi (+${nr.novaAmount} NOVA)`
-                                : 'Rədd edildi'}
+                                ? tr('Təsdiqləndi (+{amount} NOVA)', { amount: nr.novaAmount })
+                                : tr('Rədd edildi')}
                             </span>
                           )}
                         </div>
@@ -2711,64 +2882,66 @@ export function AdminModal({
                     <div className="flex items-center gap-2">
                       <Sparkles className="h-4 w-4 text-indigo-500" />
                       <h3 className="font-display text-sm font-bold">
-                        Mesaj Temaları Ödəniş Sorğuları
+                        {tr('Mesaj Temaları Ödəniş Sorğuları')}
                       </h3>
                     </div>
                     {themeRequests.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ mesaj teması sifarişi yoxdur.
+                        {tr('Hələ mesaj teması sifarişi yoxdur.')}
                       </div>
                     ) : (
-                      themeRequests.map((tr) => (
+                      themeRequests.map((themeReq) => (
                         <div
-                          key={tr.id}
+                          key={themeReq.id}
                           className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-300/60 bg-indigo-50/40 p-4 dark:border-indigo-500/30 dark:bg-indigo-950/15"
                         >
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold">
                               <Sparkles className="h-4 w-4 text-indigo-500" />
-                              <span>{tr.username}</span>
+                              <span>{themeReq.username}</span>
                               <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300">
-                                {tr.themeLabel}
+                                {tr(themeReq.themeLabel)}
                               </span>
                               <span className="rounded bg-slate-900/10 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-800 dark:bg-white/10 dark:text-white">
-                                {tr.priceAzn.toFixed(2)} ₼
+                                {themeReq.priceAzn.toFixed(2)} ₼
                               </span>
                             </div>
                             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                              {tr.paymentMethod === 'm10'
+                              {themeReq.paymentMethod === 'm10'
                                 ? 'm10 (+994 60 579 65 91)'
-                                : 'Bank kartı (5243 ... 7290)'}{' '}
-                              · Son 4 rəqəm: <span className="font-mono-num font-bold">{tr.last4}</span> ·{' '}
-                              {new Date(tr.createdAt).toLocaleString('az-AZ')}
+                                : tr('Bank kartı (5243 ... 7290)')}{' '}
+                              · {tr('Son 4 rəqəm:')} <span className="font-mono-num font-bold">{themeReq.last4}</span> ·{' '}
+                              {new Date(themeReq.createdAt).toLocaleString(locale)}
                             </div>
                           </div>
-                          {tr.status === 'pending' ? (
+                          {themeReq.status === 'pending' ? (
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => resolveThemeRequest(tr.id, 'rejected')}
+                                onClick={() => resolveThemeRequest(themeReq.id, 'rejected')}
                                 className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                Rədd et
+                                {tr('Rədd et')}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => resolveThemeRequest(tr.id, 'approved')}
+                                onClick={() => resolveThemeRequest(themeReq.id, 'approved')}
                                 className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                               >
                                 <Check className="h-3.5 w-3.5" />
-                                Ödənişi təsdiqlə və aç
+                                {tr('Ödənişi təsdiqlə və aç')}
                               </button>
                             </div>
                           ) : (
                             <span
                               className={`text-xs font-semibold ${
-                                tr.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
+                                themeReq.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
                               }`}
                             >
-                              {tr.status === 'approved' ? 'Təsdiqləndi (Tema açıldı)' : 'Rədd edildi'}
+                              {themeReq.status === 'approved'
+                                ? tr('Təsdiqləndi (Tema açıldı)')
+                                : tr('Rədd edildi')}
                             </span>
                           )}
                         </div>
@@ -2781,12 +2954,12 @@ export function AdminModal({
                     <div className="flex items-center gap-2">
                       <Sparkles className="h-4 w-4 text-purple-500" />
                       <h3 className="font-display text-sm font-bold">
-                        Profil Kənarlıqları Ödəniş Sorğuları
+                        {tr('Profil Kənarlıqları Ödəniş Sorğuları')}
                       </h3>
                     </div>
                     {borderRequests.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ profil kənarlığı sifarişi yoxdur.
+                        {tr('Hələ profil kənarlığı sifarişi yoxdur.')}
                       </div>
                     ) : (
                       borderRequests.map((br) => (
@@ -2799,7 +2972,7 @@ export function AdminModal({
                               <Sparkles className="h-4 w-4 text-purple-500" />
                               <span>{br.username}</span>
                               <span className="rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-700 dark:text-purple-300">
-                                {br.borderLabel}
+                                {tr(br.borderLabel)}
                               </span>
                               <span className="rounded bg-slate-900/10 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-800 dark:bg-white/10 dark:text-white">
                                 {br.priceAzn.toFixed(2)} ₼
@@ -2808,9 +2981,9 @@ export function AdminModal({
                             <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                               {br.paymentMethod === 'm10'
                                 ? 'm10 (+994 60 579 65 91)'
-                                : 'Bank kartı (5243 ... 7290)'}{' '}
-                              · Son 4 rəqəm: <span className="font-mono-num font-bold">{br.last4}</span> ·{' '}
-                              {new Date(br.createdAt).toLocaleString('az-AZ')}
+                                : tr('Bank kartı (5243 ... 7290)')}{' '}
+                              · {tr('Son 4 rəqəm:')} <span className="font-mono-num font-bold">{br.last4}</span> ·{' '}
+                              {new Date(br.createdAt).toLocaleString(locale)}
                             </div>
                           </div>
                           {br.status === 'pending' ? (
@@ -2821,7 +2994,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                Rədd et
+                                {tr('Rədd et')}
                               </button>
                               <button
                                 type="button"
@@ -2829,7 +3002,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                               >
                                 <Check className="h-3.5 w-3.5" />
-                                Ödənişi təsdiqlə və aç
+                                {tr('Ödənişi təsdiqlə və aç')}
                               </button>
                             </div>
                           ) : (
@@ -2839,8 +3012,8 @@ export function AdminModal({
                               }`}
                             >
                               {br.status === 'approved'
-                                ? 'Təsdiqləndi (Kənarlıq aktiv edildi)'
-                                : 'Rədd edildi'}
+                                ? tr('Təsdiqləndi (Kənarlıq aktiv edildi)')
+                                : tr('Rədd edildi')}
                             </span>
                           )}
                         </div>
@@ -2851,11 +3024,11 @@ export function AdminModal({
                   {/* Telefon nömrəsi dəyişdirmə icazə istəkləri */}
                   <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
                     <h3 className="font-display text-sm font-bold">
-                      Telefon nömrəsi dəyişdirmə icazə istəkləri
+                      {tr('Telefon nömrəsi dəyişdirmə icazə istəkləri')}
                     </h3>
                     {requests.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800">
-                        Hələ telefon nömrəsi dəyişdirmə icazə istəyi yoxdur.
+                        {tr('Hələ telefon nömrəsi dəyişdirmə icazə istəyi yoxdur.')}
                       </div>
                     ) : (
                       requests.map((r) => (
@@ -2866,8 +3039,8 @@ export function AdminModal({
                           <div>
                             <div className="text-sm font-bold">{r.username}</div>
                             <div className="mt-0.5 text-xs text-slate-500">
-                              Hazırkı nömrə: <span className="font-mono-num">{r.phone}</span> ·{' '}
-                              {new Date(r.createdAt).toLocaleString('az-AZ')}
+                              {tr('Hazırkı nömrə:')} <span className="font-mono-num">{r.phone}</span> ·{' '}
+                              {new Date(r.createdAt).toLocaleString(locale)}
                             </div>
                           </div>
                           {r.status === 'pending' ? (
@@ -2878,7 +3051,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                               >
                                 <X className="h-3.5 w-3.5" />
-                                Rədd et
+                                {tr('Rədd et')}
                               </button>
                               <button
                                 type="button"
@@ -2886,7 +3059,7 @@ export function AdminModal({
                                 className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                               >
                                 <Check className="h-3.5 w-3.5" />
-                                Qəbul et
+                                {tr('Qəbul et')}
                               </button>
                             </div>
                           ) : (
@@ -2895,7 +3068,7 @@ export function AdminModal({
                                 r.status === 'approved' ? 'text-emerald-600' : 'text-red-500'
                               }`}
                             >
-                              {r.status === 'approved' ? 'Qəbul edildi' : 'Rədd edildi'}
+                              {r.status === 'approved' ? tr('Qəbul edildi') : tr('Rədd edildi')}
                             </span>
                           )}
                         </div>
@@ -2915,10 +3088,10 @@ export function AdminModal({
                 >
                   <div>
                     <h3 className="font-display text-sm font-bold">
-                      Dinamik Qiymət və Kampaniya İdarəetməsi
+                      {tr('Dinamik Qiymət və Kampaniya İdarəetməsi')}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Plus, UltraPlus, NOVA paketləri, Mesaj Temaları və Profil Kənarlıqlarının qiymətlərini daimi və ya müvəqqəti (saat/gün) endirimlə dəyişin.
+                      {tr('Plus, UltraPlus, NOVA paketləri, Mesaj Temaları və Profil Kənarlıqlarının qiymətlərini daimi və ya müvəqqəti (saat/gün) endirimlə dəyişin.')}
                     </p>
                   </div>
 
@@ -2926,14 +3099,14 @@ export function AdminModal({
                     <div className="rounded-2xl border border-emerald-300 bg-emerald-50/60 p-4 dark:border-emerald-700/60 dark:bg-emerald-950/25 space-y-4">
                       <div className="flex items-center justify-between">
                         <span className="font-display text-xs font-bold text-slate-900 dark:text-white">
-                          Redaktə: {pricingMap[editingPriceKey].label}
+                          {tr('Redaktə:')} {tr(pricingMap[editingPriceKey].label)}
                         </span>
                         <button
                           type="button"
                           onClick={() => setEditingPriceKey(null)}
                           className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white"
                         >
-                          Bağla
+                          {tr('Bağla')}
                         </button>
                       </div>
 
@@ -2942,7 +3115,7 @@ export function AdminModal({
                           onSubmit={handleSavePermanentPrice}
                           className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900 space-y-2.5"
                         >
-                          <div className="text-xs font-bold">Daimi qiymət (AZN)</div>
+                          <div className="text-xs font-bold">{tr('Daimi qiymət (AZN)')}</div>
                           <input
                             type="number"
                             step="0.01"
@@ -2957,13 +3130,13 @@ export function AdminModal({
                             disabled={priceSaving}
                             className="w-full rounded-xl bg-slate-900 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-700"
                           >
-                            Daimi qiyməti saxla
+                            {tr('Daimi qiyməti saxla')}
                           </button>
                         </form>
 
                         <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900 space-y-2.5">
                           <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                            Müvəqqəti AZN kampaniyası (Endirim)
+                            {tr('Müvəqqəti AZN kampaniyası (Endirim)')}
                           </div>
                           <div className="grid grid-cols-3 gap-2">
                             <input
@@ -2972,7 +3145,7 @@ export function AdminModal({
                               min="0.01"
                               value={pricePromoInput}
                               onChange={(e) => setPricePromoInput(e.target.value)}
-                              placeholder="Qiymət"
+                              placeholder={tr('Qiymət')}
                               className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-950"
                             />
                             <input
@@ -2980,7 +3153,7 @@ export function AdminModal({
                               min="1"
                               value={priceDurationValue}
                               onChange={(e) => setPriceDurationValue(e.target.value)}
-                              placeholder="Say"
+                              placeholder={tr('Say')}
                               className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-slate-950"
                             />
                             <select
@@ -2990,8 +3163,8 @@ export function AdminModal({
                               }
                               className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold outline-none dark:border-slate-700 dark:bg-slate-950"
                             >
-                              <option value="hour">Saat</option>
-                              <option value="day">Gün</option>
+                              <option value="hour">{tr('Saat')}</option>
+                              <option value="day">{tr('Gün')}</option>
                             </select>
                           </div>
                           <button
@@ -3000,7 +3173,7 @@ export function AdminModal({
                             onClick={handleSavePromoPrice}
                             className="w-full rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
                           >
-                            Kampaniyanı başlat
+                            {tr('Kampaniyanı başlat')}
                           </button>
                         </div>
                       </div>
@@ -3014,7 +3187,7 @@ export function AdminModal({
                             <div className="flex items-center justify-between gap-2">
                               <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 dark:text-amber-300">
                                 <NovaIcon sizeClass="h-3.5 w-3.5" />
-                                Daimi NOVA qiyməti
+                                {tr('Daimi NOVA qiyməti')}
                               </span>
                               {pricingMap[editingPriceKey].permanentNovaPrice !== null && (
                                 <button
@@ -3023,7 +3196,7 @@ export function AdminModal({
                                   onClick={handleResetNovaAuto}
                                   className="rounded-lg border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                                 >
-                                  Avto (15x)
+                                  {tr('Avto (15x)')}
                                 </button>
                               )}
                             </div>
@@ -3041,13 +3214,13 @@ export function AdminModal({
                               disabled={priceSaving}
                               className="w-full rounded-xl bg-amber-600 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
                             >
-                              Daimi NOVA qiymətini saxla
+                              {tr('Daimi NOVA qiymətini saxla')}
                             </button>
                           </form>
 
                           <div className="rounded-xl border border-amber-300/60 bg-white p-3.5 dark:border-amber-600/40 dark:bg-slate-900 space-y-2.5">
                             <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                              Müvəqqəti NOVA kampaniyası (Endirim)
+                              {tr('Müvəqqəti NOVA kampaniyası (Endirim)')}
                             </div>
                             <div className="grid grid-cols-3 gap-2">
                               <input
@@ -3064,7 +3237,7 @@ export function AdminModal({
                                 min="1"
                                 value={priceNovaDurationValue}
                                 onChange={(e) => setPriceNovaDurationValue(e.target.value)}
-                                placeholder="Say"
+                                placeholder={tr('Say')}
                                 className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono-num text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
                               />
                               <select
@@ -3074,8 +3247,8 @@ export function AdminModal({
                                 }
                                 className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold outline-none dark:border-slate-700 dark:bg-slate-950"
                               >
-                                <option value="hour">Saat</option>
-                                <option value="day">Gün</option>
+                                <option value="hour">{tr('Saat')}</option>
+                                <option value="day">{tr('Gün')}</option>
                               </select>
                             </div>
                             <button
@@ -3084,7 +3257,7 @@ export function AdminModal({
                               onClick={handleSavePromoNovaPrice}
                               className="w-full rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 py-2 text-xs font-bold text-white hover:brightness-105 disabled:opacity-50"
                             >
-                              NOVA kampaniyasını başlat
+                              {tr('NOVA kampaniyasını başlat')}
                             </button>
                           </div>
                         </div>
@@ -3100,10 +3273,10 @@ export function AdminModal({
                       cat === 'plus'
                         ? 'WChat Plus & UltraPlus'
                         : cat === 'nova'
-                          ? 'NOVA Paketləri'
+                          ? tr('NOVA Paketləri')
                           : cat === 'theme'
-                            ? 'Mesaj Temaları'
-                            : 'Profil Kənarlıqları';
+                            ? tr('Mesaj Temaları')
+                            : tr('Profil Kənarlıqları');
                     return (
                       <div key={cat} className="space-y-2.5">
                         <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
@@ -3117,7 +3290,7 @@ export function AdminModal({
                             >
                               <div className="min-w-0">
                                 <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
-                                  {item.label}
+                                  {tr(item.label)}
                                 </div>
                                 <div className="mt-0.5 flex items-center gap-1.5 font-mono-num text-xs">
                                   {item.isPromoActive && (
@@ -3144,8 +3317,8 @@ export function AdminModal({
                                 )}
                                 {item.isPromoActive && item.promoExpiresAt && (
                                   <div className="text-[10px] font-semibold text-rose-500">
-                                    AZN bitir:{' '}
-                                    {new Date(item.promoExpiresAt).toLocaleString('az-AZ', {
+                                    {tr('AZN bitir:')}{' '}
+                                    {new Date(item.promoExpiresAt).toLocaleString(locale, {
                                       day: '2-digit',
                                       month: '2-digit',
                                       hour: '2-digit',
@@ -3155,8 +3328,8 @@ export function AdminModal({
                                 )}
                                 {item.isNovaPromoActive && item.promoNovaExpiresAt && (
                                   <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-                                    NOVA bitir:{' '}
-                                    {new Date(item.promoNovaExpiresAt).toLocaleString('az-AZ', {
+                                    {tr('NOVA bitir:')}{' '}
+                                    {new Date(item.promoNovaExpiresAt).toLocaleString(locale, {
                                       day: '2-digit',
                                       month: '2-digit',
                                       hour: '2-digit',
@@ -3171,7 +3344,7 @@ export function AdminModal({
                                   onClick={() => startEditPrice(item.itemKey)}
                                   className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                                 >
-                                  Qiyməti dəyiş
+                                  {tr('Qiyməti dəyiş')}
                                 </button>
                                 {item.isPromoActive && (
                                   <button
@@ -3180,7 +3353,7 @@ export function AdminModal({
                                     onClick={() => handleClearPromoPrice(item.itemKey)}
                                     className="text-[10px] font-bold text-rose-500 hover:underline"
                                   >
-                                    AZN kampaniyasını bitir
+                                    {tr('AZN kampaniyasını bitir')}
                                   </button>
                                 )}
                                 {item.isNovaPromoActive && (
@@ -3190,7 +3363,7 @@ export function AdminModal({
                                     onClick={() => handleClearPromoNovaPrice(item.itemKey)}
                                     className="text-[10px] font-bold text-amber-600 hover:underline dark:text-amber-400"
                                   >
-                                    NOVA kampaniyasını bitir
+                                    {tr('NOVA kampaniyasını bitir')}
                                   </button>
                                 )}
                               </div>
@@ -3213,10 +3386,10 @@ export function AdminModal({
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="font-display text-sm font-bold">
-                        Hazırda davam edən canlı zənglər
+                        {tr('Hazırda davam edən canlı zənglər')}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Admin olaraq istənilən oyunçunu zəngdən dərhal ata bilərsiniz.
+                        {tr('Admin olaraq istənilən oyunçunu zəngdən dərhal ata bilərsiniz.')}
                       </p>
                     </div>
                     <button
@@ -3225,13 +3398,13 @@ export function AdminModal({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      Yenilə
+                      {tr('Yenilə')}
                     </button>
                   </div>
 
                   {activeCalls.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hazırda heç bir aktiv səsli və ya görüntülü zəng yoxdur.
+                      {tr('Hazırda heç bir aktiv səsli və ya görüntülü zəng yoxdur.')}
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -3249,11 +3422,11 @@ export function AdminModal({
                               )}
                               <span className="text-sm font-bold">{call.roomLabel}</span>
                               <span className="text-xs text-slate-400">
-                                · {call.kind === 'group' ? 'Qrup zəngi' : 'Şəxsi zəng'}
+                                · {call.kind === 'group' ? tr('Qrup zəngi') : tr('Şəxsi zəng')}
                               </span>
                             </div>
                             <span className="text-[11px] font-mono-num text-slate-400">
-                              {new Date(call.startedAt).toLocaleTimeString('az-AZ', {
+                              {new Date(call.startedAt).toLocaleTimeString(locale, {
                                 hour: '2-digit',
                                 minute: '2-digit',
                               })}
@@ -3263,7 +3436,7 @@ export function AdminModal({
                           <div className="mt-3 flex flex-wrap gap-2">
                             {call.participantIds.map((pid) => {
                               const participant = users.find((u) => u.id === pid);
-                              const uname = participant?.username || 'İstifadəçi';
+                              const uname = participant?.username || tr('İstifadəçi');
                               return (
                                 <div
                                   key={pid}
@@ -3289,21 +3462,21 @@ export function AdminModal({
                                       <button
                                         type="button"
                                         onClick={() => controlCallParticipant(pid, call, 'mute')}
-                                        title="Səsini bağla"
+                                        title={tr('Səsini bağla')}
                                         className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
                                       >
                                         <MicOff className="h-3 w-3" />
-                                        Səs bağla
+                                        {tr('Səs bağla')}
                                       </button>
                                       {call.isVideo && (
                                         <button
                                           type="button"
                                           onClick={() => controlCallParticipant(pid, call, 'video-off')}
-                                          title="Kameranı bağla"
+                                          title={tr('Kameranı bağla')}
                                           className="inline-flex items-center gap-1 rounded-lg border border-blue-400/50 bg-blue-500/15 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-500/25 dark:text-blue-300"
                                         >
                                           <VideoOff className="h-3 w-3" />
-                                          Görüntü bağla
+                                          {tr('Görüntü bağla')}
                                         </button>
                                       )}
                                       <button
@@ -3312,7 +3485,7 @@ export function AdminModal({
                                         className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700"
                                       >
                                         <PhoneOff className="h-3 w-3" />
-                                        Zəngdən at
+                                        {tr('Zəngdən at')}
                                       </button>
                                     </div>
                                   )}

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Check, CheckCheck, CornerUpLeft, Pause, Play, Trash2, Volume2, X } from 'lucide-react';
 import { formatTime } from '../api';
+import { useTr } from '../i18n';
 import { ChatMessage, GAMING_MSG_THEMES, GamingMsgTheme, MessageDeliveryState, PublicUser } from '../types';
 import { Avatar } from './Avatar';
 import { MessageThemeFrame } from './MessageThemeFrame';
@@ -27,6 +28,7 @@ function VoiceNotePlayer({
   url: string;
   isDarkText: boolean;
 }) {
+  const tr = useTr();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -101,9 +103,9 @@ function VoiceNotePlayer({
         <div className="flex items-center justify-between text-[10px] opacity-85 font-mono-num">
           <span className="flex items-center gap-1">
             <Volume2 className="h-3 w-3" />
-            {playError ? 'Səs oxunmadı' : 'Səsli mesaj'}
+            {playError ? tr('Səs oxunmadı') : tr('Səsli mesaj')}
           </span>
-          <span>{duration ? `${Math.max(1, Math.round(duration))}s` : 'Səs'}</span>
+          <span>{duration ? `${Math.max(1, Math.round(duration))}s` : tr('Səs')}</span>
         </div>
       </div>
     </div>
@@ -125,6 +127,7 @@ export function ChatMessageBubble({
   onSenderClick,
   onDeleteForEveryone,
 }: ChatMessageBubbleProps) {
+  const tr = useTr();
   const theme = message.msgTheme || 'none';
   const isGamingTheme = GAMING_MSG_THEMES.includes(theme as GamingMsgTheme);
   const isGamingDarkScreen = theme === 'cyber_mech';
@@ -301,7 +304,7 @@ export function ChatMessageBubble({
         >
           <div className="font-bold truncate">{message.replyTo.senderName}</div>
           <div className="truncate opacity-85">
-            {message.replyTo.snippet || 'Media'}
+            {message.replyTo.snippet || tr('Media')}
           </div>
         </div>
       )}
@@ -321,7 +324,7 @@ export function ChatMessageBubble({
         >
           <img
             src={message.mediaUrl}
-            alt="Paylaşılan şəkil"
+            alt={tr('Paylaşılan şəkil')}
             referrerPolicy="no-referrer"
             draggable={false}
             className="max-h-64 w-auto max-w-full rounded-xl object-cover transition-transform duration-200 hover:scale-[1.02]"
@@ -380,10 +383,10 @@ export function ChatMessageBubble({
           <span
             title={
               deliveryState === 'read'
-                ? 'Oxundu'
+                ? tr('Oxundu')
                 : deliveryState === 'delivered'
-                  ? 'Çatdırıldı'
-                  : 'Göndərildi'
+                  ? tr('Çatdırıldı')
+                  : tr('Göndərildi')
             }
             className="inline-flex items-center"
           >
@@ -452,7 +455,11 @@ export function ChatMessageBubble({
       )}
 
       <div
-        title={canDelete ? 'Cavab vermək üçün sağa sürüşdürün · Silmək üçün basılı saxlayın' : 'Cavab vermək üçün sağa sürüşdürün'}
+        title={
+          canDelete
+            ? tr('Cavab vermək üçün sağa sürüşdürün · Silmək üçün basılı saxlayın')
+            : tr('Cavab vermək üçün sağa sürüşdürün')
+        }
         className={`relative flex max-w-[78%] sm:max-w-[66%] flex-col ${
           isMine ? 'items-end' : 'items-start'
         }`}
@@ -463,7 +470,7 @@ export function ChatMessageBubble({
             onClick={() => sender && onSenderClick?.(sender)}
             className="mb-1 ml-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:underline dark:text-slate-400"
           >
-            <span>{sender?.username || 'İstifadəçi'}</span>
+            <span>{sender?.username || tr('İstifadəçi')}</span>
             <VerifiedBadges
               badges={sender?.badges}
               username={sender?.username}
@@ -491,7 +498,7 @@ export function ChatMessageBubble({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                {deleting ? 'Silinir...' : 'Hamıdan sil'}
+                {deleting ? tr('Silinir...') : tr('Hamıdan sil')}
               </button>
               <button
                 type="button"
@@ -500,7 +507,7 @@ export function ChatMessageBubble({
                   setMenuOpen(false);
                 }}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                aria-label="Bağla"
+                aria-label={tr('Bağla')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>

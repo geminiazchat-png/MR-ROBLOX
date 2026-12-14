@@ -12,10 +12,12 @@ import {
   resetDeviceOnboarding,
 } from './deviceProfile';
 import { peekGoogleRedirectContext } from './firebaseClient';
+import { useTr } from './i18n';
 import { registerServiceWorker } from './pushNotifications';
 import { UserMe } from './types';
 
 export default function App() {
+  const tr = useTr();
   const [me, setMe] = useState<UserMe | null>(null);
   const [booting, setBooting] = useState(true);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
@@ -107,7 +109,7 @@ export default function App() {
   if (booting) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[#0B0F17] text-slate-200">
-        <div className="text-sm font-semibold tracking-wide">WChat yüklənir...</div>
+        <div className="text-sm font-semibold tracking-wide">{tr('WChat yüklənir...')}</div>
       </div>
     );
   }
