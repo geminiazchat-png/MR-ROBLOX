@@ -696,6 +696,7 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
         cleanObjectSetting('user_nova_v1'),
         cleanObjectSetting('user_borders_v1'),
         cleanObjectSetting('guest_accounts_v1'),
+        cleanObjectSetting('nova_send_disabled_v1'),
       ]);
 
       const friendsRaw = await getAppSettingRaw('user_friends_v1');
@@ -2374,6 +2375,112 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
       };
       map[userId] = next;
       await setAppSettingRaw('user_nova_v1', JSON.stringify(map));
+      return { ok: true, record: next };
+    },
+
+    async getNovaSendDisabledMap() {
+      const raw = await getAppSettingRaw('nova_send_disabled_v1');
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const out: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (v === true) out[k] = true;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserNovaSendDisabled(userId, disabled) {
+      const map = await this.getNovaSendDisabledMap();
+      if (disabled) {
+        map[userId] = true;
+      } else {
+        delete map[userId];
+      }
+      await setAppSettingRaw('nova_send_disabled_v1', JSON.stringify(map));
+      return map;
+    },
+
+    async transferUserNova(fromUserId, toUserId, amount) {
+      const cleanAmount = Math.trunc(Number(amount) || 0);
+      if (!fromUserId || !toUserId || fromUserId === toUserId || cleanAmount <= 0) {
+        return { ok: false, error: 'Keçərli NOVA miqdarı daxil edin' };
+      }
+      const map = await this.getUserNovaMap();
+      const now = Date.now();
+      const senderPrev = map[fromUserId] || createEmptyNovaRecord(now);
+      const senderBalance = Math.floor(senderPrev.balance);
+      if (senderBalance < cleanAmount) {
+        return { ok: false, error: 'Kifayət qədər NOVA balansınız yoxdur' };
+      }
+      const recipientPrev = map[toUserId] || createEmptyNovaRecord(now);
+      const senderNext: UserNovaRecord = {
+        ...senderPrev,
+        balance: senderBalance - cleanAmount,
+        updatedAt: now,
+      };
+      const recipientNext: UserNovaRecord = {
+        ...recipientPrev,
+        balance: Math.max(0, Math.floor(recipientPrev.balance)) + cleanAmount,
+        updatedAt: now,
+      };
+      map[fromUserId] = senderNext;
+      map[toUserId] = recipientNext;
+      await setAppSettingRaw('user_nova_v1', JSON.stringify(map));
+      return { ok: true, senderRecord: senderNext, recipientRecord: recipientNext };
+    },
+
+    async redeemNovaPromoCode(userId, promoId, rewardNova, maxUsers) {
+      const cleanReward = Math.trunc(Number(rewardNova) || 0);
+      if (!userId || !promoId || cleanReward <= 0) {
+        return { ok: false, reason: 'invalid' as const };
+      }
+      const raw = await getAppSettingRaw('nova_promo_redemptions_v1');
+      let promoMap: Record<string, { userIds: string[]; updatedAt: number }> = {};
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Record<
+            string,
+            { userIds?: unknown; updatedAt?: unknown }
+          >;
+          for (const [k, v] of Object.entries(parsed || {})) {
+            promoMap[k] = {
+              userIds: Array.isArray(v?.userIds)
+                ? v.userIds.filter((id): id is string => typeof id === 'string')
+                : [],
+              updatedAt: Number(v?.updatedAt) || 0,
+            };
+          }
+        } catch {
+          promoMap = {};
+        }
+      }
+      const entry = promoMap[promoId] || { userIds: [], updatedAt: 0 };
+      if (entry.userIds.includes(userId)) {
+        return { ok: false, reason: 'already_redeemed' as const };
+      }
+      if (typeof maxUsers === 'number' && maxUsers > 0 && entry.userIds.length >= maxUsers) {
+        return { ok: false, reason: 'limit_reached' as const };
+      }
+      const now = Date.now();
+      promoMap[promoId] = {
+        userIds: [...entry.userIds, userId],
+        updatedAt: now,
+      };
+      await setAppSettingRaw('nova_promo_redemptions_v1', JSON.stringify(promoMap));
+
+      const novaMap = await this.getUserNovaMap();
+      const prev = novaMap[userId] || createEmptyNovaRecord(now);
+      const next: UserNovaRecord = {
+        ...prev,
+        balance: Math.max(0, Math.floor(prev.balance)) + cleanReward,
+        updatedAt: now,
+      };
+      novaMap[userId] = next;
+      await setAppSettingRaw('user_nova_v1', JSON.stringify(novaMap));
       return { ok: true, record: next };
     },
 

@@ -259,6 +259,7 @@ export function createSqliteStore(): ChatStore {
           'user_nova_v1',
           'user_borders_v1',
           'guest_accounts_v1',
+          'nova_send_disabled_v1',
         ]) {
           removeIdKeyFromMap(k);
         }
@@ -1745,6 +1746,184 @@ export function createSqliteStore(): ChatStore {
         JSON.stringify(map),
       );
       return { ok: true, record: next };
+    },
+
+    async getNovaSendDisabledMap() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('nova_send_disabled_v1') as { value: string } | undefined;
+      if (!row?.value) return {};
+      try {
+        const parsed = JSON.parse(row.value) as Record<string, unknown>;
+        const out: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(parsed || {})) {
+          if (v === true) out[k] = true;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    },
+
+    async setUserNovaSendDisabled(userId, disabled) {
+      const map = await this.getNovaSendDisabledMap();
+      if (disabled) {
+        map[userId] = true;
+      } else {
+        delete map[userId];
+      }
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'nova_send_disabled_v1',
+        JSON.stringify(map),
+      );
+      return map;
+    },
+
+    async transferUserNova(fromUserId, toUserId, amount) {
+      const cleanAmount = Math.trunc(Number(amount) || 0);
+      if (!fromUserId || !toUserId || fromUserId === toUserId || cleanAmount <= 0) {
+        return { ok: false, error: 'Keçərli NOVA miqdarı daxil edin' };
+      }
+      const runTx = db.transaction(() => {
+        const novaRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('user_nova_v1') as { value: string } | undefined;
+        let map: Record<string, UserNovaRecord> = {};
+        if (novaRow?.value) {
+          try {
+            const parsed = JSON.parse(novaRow.value) as Record<string, Partial<UserNovaRecord>>;
+            for (const [k, v] of Object.entries(parsed || {})) {
+              const base = createEmptyNovaRecord(Number(v?.updatedAt) || Date.now());
+              map[k] = {
+                ...base,
+                balance: Math.max(0, Math.floor(Number(v?.balance) || 0)),
+                cycleActiveMs: Math.max(0, Number(v?.cycleActiveMs) || 0),
+                claimedTierIndex:
+                  typeof v?.claimedTierIndex === 'number' ? v.claimedTierIndex : -1,
+                lastTickAt: Number(v?.lastTickAt) || 0,
+                totalActiveMs: Math.max(0, Number(v?.totalActiveMs) || 0),
+                dailyDateKey: typeof v?.dailyDateKey === 'string' ? v.dailyDateKey : base.dailyDateKey,
+                dailyEarnedNova: Math.max(0, Math.floor(Number(v?.dailyEarnedNova) || 0)),
+                updatedAt: Number(v?.updatedAt) || Date.now(),
+              };
+            }
+          } catch {
+            map = {};
+          }
+        }
+        const now = Date.now();
+        const senderPrev = map[fromUserId] || createEmptyNovaRecord(now);
+        const senderBalance = Math.floor(senderPrev.balance);
+        if (senderBalance < cleanAmount) {
+          return { ok: false, error: 'Kifayət qədər NOVA balansınız yoxdur' };
+        }
+        const recipientPrev = map[toUserId] || createEmptyNovaRecord(now);
+        const senderNext: UserNovaRecord = {
+          ...senderPrev,
+          balance: senderBalance - cleanAmount,
+          updatedAt: now,
+        };
+        const recipientNext: UserNovaRecord = {
+          ...recipientPrev,
+          balance: Math.max(0, Math.floor(recipientPrev.balance)) + cleanAmount,
+          updatedAt: now,
+        };
+        map[fromUserId] = senderNext;
+        map[toUserId] = recipientNext;
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'user_nova_v1',
+          JSON.stringify(map),
+        );
+        return { ok: true, senderRecord: senderNext, recipientRecord: recipientNext };
+      });
+      return runTx();
+    },
+
+    async redeemNovaPromoCode(userId, promoId, rewardNova, maxUsers) {
+      const cleanReward = Math.trunc(Number(rewardNova) || 0);
+      if (!userId || !promoId || cleanReward <= 0) {
+        return { ok: false, reason: 'invalid' as const };
+      }
+      const runTx = db.transaction(() => {
+        const promoRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('nova_promo_redemptions_v1') as { value: string } | undefined;
+        let promoMap: Record<string, { userIds: string[]; updatedAt: number }> = {};
+        if (promoRow?.value) {
+          try {
+            const parsed = JSON.parse(promoRow.value) as Record<
+              string,
+              { userIds?: unknown; updatedAt?: unknown }
+            >;
+            for (const [k, v] of Object.entries(parsed || {})) {
+              promoMap[k] = {
+                userIds: Array.isArray(v?.userIds)
+                  ? v.userIds.filter((id): id is string => typeof id === 'string')
+                  : [],
+                updatedAt: Number(v?.updatedAt) || 0,
+              };
+            }
+          } catch {
+            promoMap = {};
+          }
+        }
+        const entry = promoMap[promoId] || { userIds: [], updatedAt: 0 };
+        if (entry.userIds.includes(userId)) {
+          return { ok: false, reason: 'already_redeemed' as const };
+        }
+        if (typeof maxUsers === 'number' && maxUsers > 0 && entry.userIds.length >= maxUsers) {
+          return { ok: false, reason: 'limit_reached' as const };
+        }
+        const now = Date.now();
+        promoMap[promoId] = {
+          userIds: [...entry.userIds, userId],
+          updatedAt: now,
+        };
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'nova_promo_redemptions_v1',
+          JSON.stringify(promoMap),
+        );
+
+        const novaRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('user_nova_v1') as { value: string } | undefined;
+        let novaMap: Record<string, UserNovaRecord> = {};
+        if (novaRow?.value) {
+          try {
+            const parsed = JSON.parse(novaRow.value) as Record<string, Partial<UserNovaRecord>>;
+            for (const [k, v] of Object.entries(parsed || {})) {
+              const base = createEmptyNovaRecord(Number(v?.updatedAt) || now);
+              novaMap[k] = {
+                ...base,
+                balance: Math.max(0, Math.floor(Number(v?.balance) || 0)),
+                cycleActiveMs: Math.max(0, Number(v?.cycleActiveMs) || 0),
+                claimedTierIndex:
+                  typeof v?.claimedTierIndex === 'number' ? v.claimedTierIndex : -1,
+                lastTickAt: Number(v?.lastTickAt) || 0,
+                totalActiveMs: Math.max(0, Number(v?.totalActiveMs) || 0),
+                dailyDateKey: typeof v?.dailyDateKey === 'string' ? v.dailyDateKey : base.dailyDateKey,
+                dailyEarnedNova: Math.max(0, Math.floor(Number(v?.dailyEarnedNova) || 0)),
+                updatedAt: Number(v?.updatedAt) || now,
+              };
+            }
+          } catch {
+            novaMap = {};
+          }
+        }
+        const prev = novaMap[userId] || createEmptyNovaRecord(now);
+        const next: UserNovaRecord = {
+          ...prev,
+          balance: Math.max(0, Math.floor(prev.balance)) + cleanReward,
+          updatedAt: now,
+        };
+        novaMap[userId] = next;
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'user_nova_v1',
+          JSON.stringify(novaMap),
+        );
+        return { ok: true, record: next };
+      });
+      return runTx();
     },
 
     async getUserBordersMap() {

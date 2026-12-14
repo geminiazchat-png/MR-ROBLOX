@@ -523,6 +523,7 @@ export interface UserMe {
   novaClaimedTierIndex?: number;
   novaTotalActiveMs?: number;
   novaDailyEarned?: number;
+  canSendNova?: boolean;
   isGuest?: boolean;
   guestCreatedAt?: number | null;
 }

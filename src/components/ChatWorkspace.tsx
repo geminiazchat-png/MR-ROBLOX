@@ -3579,7 +3579,7 @@ export function ChatWorkspace({
                   setShowAdmin(true);
                   setAdminPendingCount(0);
                 }}
-                className="relative inline-flex h-8 sm:h-auto items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
+                className="relative hidden lg:inline-flex h-8 sm:h-auto items-center gap-1 sm:gap-1.5 rounded-xl bg-blue-600 px-2.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-xs font-bold text-white shadow-sm hover:bg-blue-700 whitespace-nowrap shrink-0"
               >
                 <Shield className="h-3.5 w-3.5" />
                 İDARƏ
@@ -4668,10 +4668,22 @@ export function ChatWorkspace({
           <ProfileModal
             me={me}
             pricing={pricing}
+            friends={users.filter((u) => !u.isGuest && friendSet.has(u.id))}
+            adminPendingCount={me.role === 'admin' ? adminPendingCount : 0}
             pendingPhoneRequest={pendingPhoneRequest}
             initialSection={profileInitialSection}
             tourMode={activeTourMode ?? 'onboarding'}
             isTourActive={Boolean(activeTourMode)}
+            onOpenAdmin={
+              me.role === 'admin'
+                ? () => {
+                    setShowProfile(false);
+                    setProfileInitialSection(undefined);
+                    setShowAdmin(true);
+                    setAdminPendingCount(0);
+                  }
+                : undefined
+            }
             onTourFieldsReadyChange={(ready) => {
               setTourFieldsReady(ready);
               if (!ready) setTourReadyToSave(false);

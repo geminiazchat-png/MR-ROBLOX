@@ -625,6 +625,28 @@ export interface ChatStore {
     delta: number,
     requireSufficient?: boolean,
   ): Promise<{ ok: boolean; record: UserNovaRecord }>;
+  getNovaSendDisabledMap(): Promise<Record<string, boolean>>;
+  setUserNovaSendDisabled(userId: string, disabled: boolean): Promise<Record<string, boolean>>;
+  transferUserNova(
+    fromUserId: string,
+    toUserId: string,
+    amount: number,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    senderRecord?: UserNovaRecord;
+    recipientRecord?: UserNovaRecord;
+  }>;
+  redeemNovaPromoCode(
+    userId: string,
+    promoId: string,
+    rewardNova: number,
+    maxUsers: number | null,
+  ): Promise<{
+    ok: boolean;
+    reason?: 'already_redeemed' | 'limit_reached' | 'invalid';
+    record?: UserNovaRecord;
+  }>;
 
   getUserBordersMap(): Promise<Record<string, UserBordersRecord>>;
   setUserBorders(
@@ -975,6 +997,7 @@ export function sanitizeUser(
   emailsMap?: Record<string, string>,
   novaMap?: Record<string, UserNovaRecord>,
   guestMap?: Record<string, { createdAt: number }>,
+  novaSendDisabledMap?: Record<string, boolean>,
 ) {
   let unlocked: string[] = [];
   try {
@@ -1038,6 +1061,7 @@ export function sanitizeUser(
     novaClaimedTierIndex: isGuest ? -1 : effectiveClaimedIdx,
     novaTotalActiveMs: isGuest ? 0 : Math.max(0, Number(novaRec?.totalActiveMs || 0)),
     novaDailyEarned: isGuest ? 0 : effectiveDailyEarned,
+    canSendNova: isGuest ? false : !Boolean(novaSendDisabledMap?.[u.id]),
     isGuest,
     guestCreatedAt: guestEntry ? Number(guestEntry.createdAt || u.created_at) : null,
     plusInfo: {

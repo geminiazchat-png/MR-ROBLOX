@@ -325,6 +325,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       emailsMap,
       novaMap,
       guestMap,
+      novaSendDisabledMap,
     ] = await Promise.all([
       store.getUserBadgesMap(),
       store.getUserPlusMap(),
@@ -335,6 +336,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       store.getUserEmailsMap(),
       store.getUserNovaMap(),
       store.getGuestAccountsMap(),
+      store.getNovaSendDisabledMap(),
     ]);
     return {
       badgesMap,
@@ -346,8 +348,49 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       emailsMap,
       novaMap,
       guestMap,
+      novaSendDisabledMap,
     };
   }
+
+  function sanitizeWithEnrich(
+    u: DbUser,
+    enrich: Awaited<ReturnType<typeof getUserEnrichmentMaps>>,
+    lastSeenOverride?: Record<string, number>,
+  ) {
+    return sanitizeUser(
+      u,
+      enrich.badgesMap,
+      enrich.plusMap,
+      lastSeenOverride || enrich.lastSeenMap,
+      enrich.biosMap,
+      enrich.bordersMap,
+      enrich.priceOverrides,
+      enrich.emailsMap,
+      enrich.novaMap,
+      enrich.guestMap,
+      enrich.novaSendDisabledMap,
+    );
+  }
+
+  const NOVA_PROMO_DEFS: ReadonlyArray<{
+    codeSha256: string;
+    promoId: string;
+    rewardNova: number;
+    maxUsers: number | null;
+  }> = [
+    {
+      codeSha256: crypto.createHash('sha256').update('helloNOVA50').digest('hex'),
+      promoId: 'promo_hellonova50_v1',
+      rewardNova: 50,
+      maxUsers: 20,
+    },
+    {
+      codeSha256: crypto.createHash('sha256').update('helloNOVA5').digest('hex'),
+      promoId: 'promo_hellonova5_v1',
+      rewardNova: 5,
+      maxUsers: null,
+    },
+  ];
 
   async function isGuestAccount(userId: string): Promise<boolean> {
     const gmap = await store.getGuestAccountsMap();
@@ -1079,10 +1122,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
 
       markUserForeground(created.id, true, now);
       await store.markRoomRead(created.id, '__baseline__', now).catch(() => {});
-      const [
-        { badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap },
-        lastSeenMap,
-      ] = await Promise.all([
+      const [enrich, lastSeenMap] = await Promise.all([
         getUserEnrichmentMaps(),
         store.updateUserLastSeen(created.id, now),
       ]);
@@ -1091,18 +1131,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
 
       res.json({
-        user: sanitizeUser(
-          created,
-          badgesMap,
-          plusMap,
-          lastSeenMap,
-          biosMap,
-          bordersMap,
-          priceOverrides,
-          emailsMap,
-          novaMap,
-          guestMap,
-        ),
+        user: sanitizeWithEnrich(created, enrich, lastSeenMap),
         generatedPassword,
         sessionPersistent: persistent,
         isNewRegistration: true,
@@ -1195,26 +1224,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
         await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
       }
-      const [
-        { badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap },
-        lastSeenMap,
-      ] = await Promise.all([
+      const [enrich, lastSeenMap] = await Promise.all([
         getUserEnrichmentMaps(),
         store.updateUserLastSeen(matchedUser.id, loginNow),
       ]);
       res.json({
-        user: sanitizeUser(
-          matchedUser,
-          badgesMap,
-          plusMap,
-          lastSeenMap,
-          biosMap,
-          bordersMap,
-          priceOverrides,
-          emailsMap,
-          novaMap,
-          guestMap,
-        ),
+        user: sanitizeWithEnrich(matchedUser, enrich, lastSeenMap),
         sessionPersistent: persistent,
       });
     }),
@@ -1352,30 +1367,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         res.json({ user: null, sessionPersistent: false });
         return;
       }
-      const {
-        badgesMap,
-        plusMap,
-        lastSeenMap,
-        biosMap,
-        bordersMap,
-        priceOverrides,
-        emailsMap,
-        novaMap,
-        guestMap,
-      } = await getUserEnrichmentMaps();
+      const enrich = await getUserEnrichmentMaps();
       res.json({
-        user: sanitizeUser(
-          session.user,
-          badgesMap,
-          plusMap,
-          lastSeenMap,
-          biosMap,
-          bordersMap,
-          priceOverrides,
-          emailsMap,
-          novaMap,
-          guestMap,
-        ),
+        user: sanitizeWithEnrich(session.user, enrich),
         sessionPersistent: session.isPersistent,
       });
     }),
@@ -1544,27 +1538,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       markUserForeground(user.id, true, now);
       await store.updateRegistrationRequest(rec.id, { claimed: true });
       await store.markRoomRead(user.id, '__baseline__', user.created_at || now).catch(() => {});
-      const [
-        { badgesMap, plusMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap },
-        lastSeenMap,
-      ] = await Promise.all([
+      const [enrich, lastSeenMap] = await Promise.all([
         getUserEnrichmentMaps(),
         store.updateUserLastSeen(user.id, now),
       ]);
 
       res.json({
-        user: sanitizeUser(
-          user,
-          badgesMap,
-          plusMap,
-          lastSeenMap,
-          biosMap,
-          bordersMap,
-          priceOverrides,
-          emailsMap,
-          novaMap,
-          guestMap,
-        ),
+        user: sanitizeWithEnrich(user, enrich, lastSeenMap),
         sessionPersistent: true,
       });
     }),
@@ -1615,18 +1595,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       );
       if (!isGuest && novaTick.awardedNova > 0) {
         const enrich = await getUserEnrichmentMaps();
-        const sanitized = sanitizeUser(
-          authUser,
-          enrich.badgesMap,
-          enrich.plusMap,
-          enrich.lastSeenMap,
-          enrich.biosMap,
-          enrich.bordersMap,
-          enrich.priceOverrides,
-          enrich.emailsMap,
-          enrich.novaMap,
-          enrich.guestMap,
-        );
+        const sanitized = sanitizeWithEnrich(authUser, enrich);
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
       }
       res.json({
@@ -1981,29 +1950,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         first_login_completed: nextOnboarding,
       });
 
-      const {
-        badgesMap,
-        plusMap,
-        lastSeenMap,
-        biosMap,
-        bordersMap,
-        priceOverrides,
-        emailsMap,
-        novaMap,
-        guestMap,
-      } = await getUserEnrichmentMaps();
-      const sanitizedMe = sanitizeUser(
-        updated,
-        badgesMap,
-        plusMap,
-        lastSeenMap,
-        biosMap,
-        bordersMap,
-        priceOverrides,
-        emailsMap,
-        novaMap,
-        guestMap,
-      );
+      const enrich = await getUserEnrichmentMaps();
+      const sanitizedMe = sanitizeWithEnrich(updated, enrich);
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedMe }));
       res.json({ user: sanitizedMe });
@@ -2321,6 +2269,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         emailsMap,
         novaMap,
         guestMap,
+        novaSendDisabledMap,
       ] = await Promise.all([
         store.getAllUsers(),
         store.getUserBadgesMap(),
@@ -2340,6 +2289,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getUserEmailsMap(),
         store.getUserNovaMap(),
         store.getGuestAccountsMap(),
+        store.getNovaSendDisabledMap(),
       ]);
       const isMeGuest = Boolean(guestMap[authUser.id]);
       const readMap = allReadsMap[authUser.id] || {};
@@ -2454,6 +2404,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           emailsMap,
           novaMap,
           guestMap,
+          novaSendDisabledMap,
         ),
         users: allUsers,
         friendIds,
@@ -2884,18 +2835,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         buildAdminRoScrollOverview(),
       ]);
       const users = usersRaw.map((u) => ({
-        ...sanitizeUser(
-          u,
-          enrich.badgesMap,
-          enrich.plusMap,
-          enrich.lastSeenMap,
-          enrich.biosMap,
-          enrich.bordersMap,
-          enrich.priceOverrides,
-          enrich.emailsMap,
-          enrich.novaMap,
-          enrich.guestMap,
-        ),
+        ...sanitizeWithEnrich(u, enrich),
         passwordPlain: decryptVaultPassword(u.password_enc, vKey),
       }));
       const activeCalls = realtime.getActiveCallsSnapshot
@@ -5983,17 +5923,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           store.getUserById(authUser.id),
           getUserEnrichmentMaps(),
         ]);
-        const sanitized = sanitizeUser(
-          freshUser || authUser,
-          enrich.badgesMap,
-          enrich.plusMap,
-          enrich.lastSeenMap,
-          enrich.biosMap,
-          enrich.bordersMap,
-          enrich.priceOverrides,
-          enrich.emailsMap,
-          enrich.novaMap,
-        );
+        const sanitized = sanitizeWithEnrich(freshUser || authUser, enrich);
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
@@ -6043,17 +5973,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           active_msg_theme: themeId,
         });
         const enrich = await getUserEnrichmentMaps();
-        const sanitized = sanitizeUser(
-          updated,
-          enrich.badgesMap,
-          enrich.plusMap,
-          enrich.lastSeenMap,
-          enrich.biosMap,
-          enrich.bordersMap,
-          enrich.priceOverrides,
-          enrich.emailsMap,
-          enrich.novaMap,
-        );
+        const sanitized = sanitizeWithEnrich(updated, enrich);
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
@@ -6106,17 +6026,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           store.getUserById(authUser.id),
           getUserEnrichmentMaps(),
         ]);
-        const sanitized = sanitizeUser(
-          freshUser || authUser,
-          enrich.badgesMap,
-          enrich.plusMap,
-          enrich.lastSeenMap,
-          enrich.biosMap,
-          enrich.bordersMap,
-          enrich.priceOverrides,
-          enrich.emailsMap,
-          enrich.novaMap,
-        );
+        const sanitized = sanitizeWithEnrich(freshUser || authUser, enrich);
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
@@ -6125,6 +6035,164 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       res.status(400).json({ error: 'Məhsul növü yanlışdır' });
+    }),
+  );
+
+  // --- SECRET PROMO CODE REDEMPTION & FRIEND NOVA TRANSFERS ---
+  app.post(
+    '/api/nova/redeem-code',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
+
+      const rawCode = typeof req.body?.code === 'string' ? req.body.code : '';
+      if (!rawCode) {
+        res.status(400).json({ error: 'Zəhmət olmasa kodu daxil edin' });
+        return;
+      }
+      if (hasWhitespace(rawCode)) {
+        res.status(400).json({ error: 'Kod hissəsində boşluq (SPACE) işlətmək olmaz' });
+        return;
+      }
+
+      const inputDigest = crypto.createHash('sha256').update(rawCode).digest('hex');
+      const matched = NOVA_PROMO_DEFS.find((def) => {
+        const a = Buffer.from(def.codeSha256, 'hex');
+        const b = Buffer.from(inputDigest, 'hex');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+      });
+
+      if (!matched) {
+        res.status(400).json({ error: 'Kod yanlışdır və ya etibarsızdır' });
+        return;
+      }
+
+      const result = await store.redeemNovaPromoCode(
+        authUser.id,
+        matched.promoId,
+        matched.rewardNova,
+        matched.maxUsers,
+      );
+
+      if (!result.ok) {
+        if (result.reason === 'already_redeemed') {
+          res.status(409).json({
+            error: 'Bu kodu artıq istifadə etmisiniz (hər kod maksimum 1 dəfə istifadə edilə bilər).',
+          });
+          return;
+        }
+        if (result.reason === 'limit_reached') {
+          res.status(410).json({
+            error: 'Bu kodun istifadə limiti artıq dolub.',
+          });
+          return;
+        }
+        res.status(400).json({ error: 'Kod tətbiq edilə bilmədi' });
+        return;
+      }
+
+      const enrich = await getUserEnrichmentMaps();
+      const sanitized = sanitizeWithEnrich(authUser, enrich);
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+
+      res.json({
+        ok: true,
+        rewardNova: matched.rewardNova,
+        user: sanitized,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/nova/transfer',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
+
+      const disabledMap = await store.getNovaSendDisabledMap();
+      if (disabledMap[authUser.id]) {
+        res.status(403).json({
+          error: 'Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.',
+        });
+        return;
+      }
+
+      const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId.trim() : '';
+      const rawAmount = Number(req.body?.amount);
+      if (!targetUserId || targetUserId === authUser.id) {
+        res.status(400).json({ error: 'Keçərli dost seçilməyib' });
+        return;
+      }
+      if (!Number.isFinite(rawAmount) || !Number.isInteger(rawAmount) || rawAmount < 1 || rawAmount > 1_000_000) {
+        res.status(400).json({ error: 'Göndəriləcək NOVA miqdarı ən azı 1 tam ədəd olmalıdır' });
+        return;
+      }
+
+      const [targetUser, targetIsGuest, myFriendIds] = await Promise.all([
+        store.getUserById(targetUserId),
+        isGuestAccount(targetUserId),
+        store.getFriendsForUser(authUser.id),
+      ]);
+
+      if (!targetUser || targetIsGuest) {
+        res.status(404).json({ error: 'Bu istifadəçiyə NOVA göndərilə bilməz' });
+        return;
+      }
+      if (!myFriendIds.includes(targetUserId)) {
+        res.status(403).json({ error: 'Yalnız dostluğunuzda olan istifadəçilərə NOVA göndərə bilərsiniz' });
+        return;
+      }
+
+      const txRes = await store.transferUserNova(authUser.id, targetUserId, rawAmount);
+      if (!txRes.ok) {
+        res.status(400).json({ error: txRes.error || 'NOVA göndərilə bilmədi' });
+        return;
+      }
+
+      const now = Date.now();
+      const notifId = `notif-${crypto.randomUUID()}`;
+      const notifTitle = '💎 NOVA köçürməsi';
+      const notifBody = `${authUser.username} sizə ${rawAmount} NOVA göndərdi.`;
+      await store.createNotification({
+        id: notifId,
+        user_id: targetUserId,
+        title: notifTitle,
+        body: notifBody,
+        type: 'nova_transfer',
+        is_read: 0,
+        created_at: now,
+      });
+
+      const enrich = await getUserEnrichmentMaps();
+      const sanitizedSender = sanitizeWithEnrich(authUser, enrich);
+      const sanitizedRecipient = sanitizeWithEnrich(targetUser, enrich);
+
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitizedSender }));
+      bgBroadcast(
+        realtime.sendToUser(targetUserId, {
+          type: 'me:updated',
+          user: sanitizedRecipient,
+          notification: {
+            id: notifId,
+            title: notifTitle,
+            body: notifBody,
+            type: 'nova_transfer',
+            isRead: false,
+            createdAt: now,
+          },
+        }),
+      );
+
+      res.json({
+        ok: true,
+        sentAmount: rawAmount,
+        recipientUsername: targetUser.username,
+        user: sanitizedSender,
+      });
     }),
   );
 
@@ -6344,20 +6412,35 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
       await store.adjustUserNova(targetId, Math.trunc(deltaNum), false);
       const enrich = await getUserEnrichmentMaps();
-      const sanitized = sanitizeUser(
-        target,
-        enrich.badgesMap,
-        enrich.plusMap,
-        enrich.lastSeenMap,
-        enrich.biosMap,
-        enrich.bordersMap,
-        enrich.priceOverrides,
-        enrich.emailsMap,
-        enrich.novaMap,
-      );
+      const sanitized = sanitizeWithEnrich(target, enrich);
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
       res.json({ ok: true, user: sanitized });
+    }),
+  );
+
+  app.post(
+    '/api/admin/users/:id/nova-transfer-permission',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const targetId = req.params.id;
+      const target = await store.getUserById(targetId);
+      if (!target) {
+        res.status(404).json({ error: 'İstifadəçi tapılmadı' });
+        return;
+      }
+      if (await isGuestAccount(targetId)) {
+        res.status(400).json({ error: 'Guest hesablarında NOVA funksiyası bağlıdır' });
+        return;
+      }
+      const canSendNova = Boolean(req.body?.canSendNova);
+      await store.setUserNovaSendDisabled(targetId, !canSendNova);
+      const enrich = await getUserEnrichmentMaps();
+      const sanitized = sanitizeWithEnrich(target, enrich);
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(targetId, { type: 'me:updated', user: sanitized }));
+      res.json({ ok: true, canSendNova: sanitized.canSendNova, user: sanitized });
     }),
   );
 

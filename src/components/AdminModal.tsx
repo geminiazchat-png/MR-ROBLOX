@@ -522,6 +522,25 @@ export function AdminModal({
     }
   }
 
+  async function toggleUserNovaTransfer(u: AdminUserRecord) {
+    const nextAllowed = u.canSendNova === false;
+    try {
+      await apiFetch(`/api/admin/users/${u.id}/nova-transfer-permission`, {
+        method: 'POST',
+        body: JSON.stringify({ canSendNova: nextAllowed }),
+      });
+      await loadOverview(true);
+      onDataChanged();
+      flashStatus(
+        `${u.username} üçün dosta NOVA göndərmək ${nextAllowed ? 'açıldı' : 'bağlandı'}.`,
+      );
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'NOVA göndərmə icazəsi yenilənə bilmədi',
+      );
+    }
+  }
+
   function startEditUser(u: AdminUserRecord) {
     setEditingUser(u);
     setEditUsername(u.username);
@@ -1608,6 +1627,24 @@ export function AdminModal({
                                         NOVA Ver
                                       </button>
                                     </form>
+                                  </div>
+                                  <div className="mt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleUserNovaTransfer(u)}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold transition ${
+                                        u.canSendNova !== false
+                                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                                          : 'border-rose-500/45 bg-rose-500/12 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      <Send className="h-2.5 w-2.5" />
+                                      <span>
+                                        {u.canSendNova !== false
+                                          ? 'NOVA göndər: Açıq'
+                                          : 'NOVA göndər: Bağlı'}
+                                      </span>
+                                    </button>
                                   </div>
                                 </div>
                               </td>

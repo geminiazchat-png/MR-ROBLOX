@@ -22,15 +22,17 @@ import {
   RefreshCw,
   Send,
   Share,
+  Shield,
   ShieldCheck,
   Smartphone,
   Sparkles,
   Sun,
+  Ticket,
   User,
   Wallet,
   X,
 } from 'lucide-react';
-import { apiFetch, uploadMediaFile } from '../api';
+import { apiFetch, stripSpaces, uploadMediaFile } from '../api';
 import {
   formatCountdownMmSs,
   formatOtpExpiryClock,
@@ -73,6 +75,7 @@ import {
   PlusRequestRecord,
   PlusTier,
   PricingMap,
+  PublicUser,
   ThemeMode,
   ThemeRequestRecord,
   UserMe,
@@ -98,12 +101,15 @@ interface ProfileModalProps {
   me: UserMe;
   pendingPhoneRequest: boolean;
   pricing?: PricingMap;
+  friends?: PublicUser[];
+  adminPendingCount?: number;
   initialSection?: 'nova' | 'gmail';
   tourMode?: 'onboarding' | 'gmail';
   onClose: () => void;
   onUpdated: (user: UserMe) => void;
   onPhoneRequested: () => void;
   onOpenCameraForAvatar: (onCaptured: (url: string) => void) => void;
+  onOpenAdmin?: () => void;
   onTourFieldsReadyChange?: (ready: boolean) => void;
   onPushStatusChanged?: (status: PushCapabilityStatus) => void;
   isTourActive?: boolean;
@@ -116,12 +122,15 @@ export function ProfileModal({
   me,
   pendingPhoneRequest,
   pricing:  initialPricing,
+  friends = [],
+  adminPendingCount = 0,
   initialSection,
   tourMode = 'onboarding',
   onClose,
   onUpdated,
   onPhoneRequested,
   onOpenCameraForAvatar,
+  onOpenAdmin,
   onTourFieldsReadyChange,
   onPushStatusChanged,
   isTourActive = false,
@@ -220,6 +229,30 @@ export function ProfileModal({
   const [novaLast4, setNovaLast4] = useState('');
   const [novaPayBusy, setNovaPayBusy] = useState(false);
   const novaCheckoutRef = useRef<HTMLDivElement>(null);
+
+  // Secret Promo Code & Friend NOVA Transfer State
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoError, setPromoError] = useState('');
+  const [promoSuccess, setPromoSuccess] = useState('');
+
+  const eligibleFriends = React.useMemo(
+    () => friends.filter((f) => !f.isGuest && f.id !== me.id),
+    [friends, me.id],
+  );
+  const [transferTargetId, setTransferTargetId] = useState('');
+  const [transferAmountInput, setTransferAmountInput] = useState('');
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferError, setTransferError] = useState('');
+  const [transferSuccess, setTransferSuccess] = useState('');
+
+  useEffect(() => {
+    if (eligibleFriends.length === 0) {
+      if (transferTargetId) setTransferTargetId('');
+    } else if (!eligibleFriends.some((f) => f.id === transferTargetId)) {
+      setTransferTargetId(eligibleFriends[0].id);
+    }
+  }, [eligibleFriends, transferTargetId]);
 
   const existingCleanEmail = (me.email || '').trim().toLowerCase();
   const typedCleanEmail = email.trim().toLowerCase();
@@ -1008,6 +1041,81 @@ export function ProfileModal({
     }
   }
 
+  async function handleRedeemPromoCode() {
+    if (me.isGuest || promoBusy) return;
+    setPromoError('');
+    setPromoSuccess('');
+    if (/\s/.test(promoCodeInput)) {
+      setPromoError('Kod daxilində boşluq (SPACE) işlətmək olmaz');
+      return;
+    }
+    const cleanCode = stripSpaces(promoCodeInput);
+    if (!cleanCode) {
+      setPromoError('Zəhmət olmasa kodu daxil edin');
+      return;
+    }
+    setPromoBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; rewardNova: number; user: UserMe }>(
+        '/api/nova/redeem-code',
+        {
+          method: 'POST',
+          body: JSON.stringify({ code: cleanCode }),
+        },
+      );
+      onUpdated(res.user);
+      setPromoCodeInput('');
+      setPromoSuccess(`Təbriklər! +${res.rewardNova} NOVA balansınıza əlavə edildi!`);
+    } catch (err: unknown) {
+      setPromoError(err instanceof Error ? err.message : 'Kod tətbiq edilə bilmədi');
+    } finally {
+      setPromoBusy(false);
+    }
+  }
+
+  async function handleTransferNovaToFriend() {
+    if (me.isGuest || transferBusy) return;
+    setTransferError('');
+    setTransferSuccess('');
+    if (me.canSendNova === false) {
+      setTransferError('Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.');
+      return;
+    }
+    if (!transferTargetId) {
+      setTransferError('Zəhmət olmasa dostunuzu seçin');
+      return;
+    }
+    const cleanAmount = Math.trunc(Number(stripSpaces(transferAmountInput)));
+    if (!Number.isFinite(cleanAmount) || cleanAmount < 1) {
+      setTransferError('Ən azı 1 NOVA miqdarı daxil edin');
+      return;
+    }
+    const myBal = Math.max(0, Math.floor(me.novaBalance ?? 0));
+    if (cleanAmount > myBal) {
+      setTransferError(`Kifayət qədər NOVA yoxdur (balansınız: ${myBal} NOVA)`);
+      return;
+    }
+    setTransferBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        sentAmount: number;
+        recipientUsername: string;
+        user: UserMe;
+      }>('/api/nova/transfer', {
+        method: 'POST',
+        body: JSON.stringify({ targetUserId: transferTargetId, amount: cleanAmount }),
+      });
+      onUpdated(res.user);
+      setTransferAmountInput('');
+      setTransferSuccess(`${res.recipientUsername} hesabına ${res.sentAmount} NOVA göndərildi.`);
+    } catch (err: unknown) {
+      setTransferError(err instanceof Error ? err.message : 'NOVA göndərilə bilmədi');
+    } finally {
+      setTransferBusy(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
       <motion.div
@@ -1035,6 +1143,33 @@ export function ProfileModal({
             </button>
           </div>
         </div>
+
+        {me.role === 'admin' && !me.isGuest && onOpenAdmin && (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-blue-500/35 bg-gradient-to-r from-blue-600/10 via-indigo-600/10 to-blue-600/10 px-4 py-3 dark:border-blue-500/30">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-blue-700 dark:text-blue-300">
+                <Shield className="h-4 w-4 shrink-0" />
+                <span>Admin İdarə Paneli</span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                Hesablar, sorğular, icazələr və sistem idarəsi
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="relative inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span>İDARƏ</span>
+              {adminPendingCount > 0 && (
+                <span className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-950">
+                  {adminPendingCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
 
         <form onSubmit={handleSave} className="mt-5 space-y-5">
           {/* Avatar Section */}
@@ -1744,6 +1879,148 @@ export function ProfileModal({
                     10 dəq keçdikdə +1, əlavə 10 dəq (20 dəq) +2, əlavə 20 dəq (40 dəq) +5 NOVA
                     olmaqla gündə max <strong>8 NOVA</strong> qazana bilərsiniz (gecə saat 00:00-dan
                     sonra yenilənir). {t.novaActiveHint}.
+                  </div>
+
+                  {/* Secret Promo Code Section (Kod Bölməsi) */}
+                  <div className="mt-3.5 space-y-2 border-t border-amber-400/25 pt-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                        <Ticket className="h-3.5 w-3.5 text-violet-500" />
+                        <span>Kod Bölməsi</span>
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Boşluqsuz daxil edin
+                      </span>
+                    </div>
+                    <div
+                      className="flex flex-col gap-2 sm:flex-row sm:items-center"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleRedeemPromoCode();
+                        }
+                      }}
+                    >
+                      <div className="flex-1">
+                        <NoSpaceInput
+                          id="nova-promo-code-input"
+                          value={promoCodeInput}
+                          onChange={(val) => {
+                            setPromoCodeInput(val);
+                            if (promoError) setPromoError('');
+                            if (promoSuccess) setPromoSuccess('');
+                          }}
+                          placeholder="Kodu daxil edin"
+                          autoComplete="off"
+                          icon={<Ticket className="h-4 w-4 text-violet-500" />}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={promoBusy || !promoCodeInput}
+                        onClick={handleRedeemPromoCode}
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-700 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>{promoBusy ? 'Yoxlanılır...' : 'Kodu Tətbiq Et'}</span>
+                      </button>
+                    </div>
+                    {promoError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                        {promoError}
+                      </div>
+                    )}
+                    {promoSuccess && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        {promoSuccess}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Send NOVA to Friend Section */}
+                  <div className="mt-3.5 space-y-2 border-t border-amber-400/25 pt-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                        <Send className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+                        <span>Dosta NOVA Göndər</span>
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        Balans: {myNova} NOVA
+                      </span>
+                    </div>
+
+                    {me.canSendNova === false ? (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-[11px] font-semibold text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-300">
+                        Hesabınızdan NOVA göndərmək icazəsi admin tərəfindən bağlanıb.
+                      </div>
+                    ) : eligibleFriends.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 bg-white/75 px-3 py-2 text-[11px] text-slate-500 dark:border-slate-700/80 dark:bg-slate-900/65 dark:text-slate-400">
+                        NOVA göndərmək üçün əvvəlcə dost siyahınıza istifadəçi əlavə edin.
+                      </div>
+                    ) : (
+                      <div
+                        className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_auto]"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleTransferNovaToFriend();
+                          }
+                        }}
+                      >
+                        <select
+                          aria-label="Dost seçin"
+                          value={transferTargetId}
+                          onChange={(e) => {
+                            setTransferTargetId(e.target.value);
+                            if (transferError) setTransferError('');
+                            if (transferSuccess) setTransferSuccess('');
+                          }}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        >
+                          {eligibleFriends.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.username}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={transferAmountInput}
+                          onKeyDown={(e) => {
+                            if (e.key === ' ') e.preventDefault();
+                          }}
+                          onChange={(e) => {
+                            const digitsOnly = e.target.value.replace(/\D/g, '');
+                            setTransferAmountInput(digitsOnly);
+                            if (transferError) setTransferError('');
+                            if (transferSuccess) setTransferSuccess('');
+                          }}
+                          placeholder="Miqdar"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-mono-num text-xs font-bold text-slate-900 outline-none focus:border-cyan-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={transferBusy || !transferTargetId || !transferAmountInput}
+                          onClick={handleTransferNovaToFriend}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-cyan-700 disabled:opacity-50"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>{transferBusy ? 'Göndərilir...' : 'Göndər'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {transferError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                        {transferError}
+                      </div>
+                    )}
+                    {transferSuccess && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        {transferSuccess}
+                      </div>
+                    )}
                   </div>
 
                   {/* NOVA Purchase Packages */}
