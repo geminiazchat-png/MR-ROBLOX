@@ -98,6 +98,21 @@ export const PLUS_ONLY_MSG_THEMES: LockedMsgTheme[] = [
   'sunset_velvet',
 ];
 
+export const ULTRAPLUS_UNLOCKED_COLOR_THEMES: ColorMsgTheme[] = [
+  'aurora',
+  'galaxy',
+];
+
+export const ULTRAPLUS_UNLOCKED_GAMING_THEMES: GamingMsgTheme[] = [
+  'cyber_mech',
+  'level_up',
+];
+
+export const ULTRAPLUS_UNLOCKED_BORDERS: LockedBorderId[] = [
+  'cyber_mech_live',
+  'level_up_live',
+];
+
 export interface MsgColorItem {
   id: ColorMsgTheme;
   label: string;
@@ -739,4 +754,10 @@ export interface AdminRoScrollAccount extends RoScrollAccount {
   postsCount: number;
 }
 
+export interface OrderReceiptPayload {
+  orderId: string;
+  email: string;
+  itemName: string;
+  price: string | number;
+}
 

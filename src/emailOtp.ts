@@ -1,8 +1,10 @@
 import { getLocaleForLanguage, translateText } from './i18n';
+import type { OrderReceiptPayload } from './types';
 
 export const EMAILJS_PUBLIC_KEY = 'LD5DPvJ20wrLNuK4q';
 export const EMAILJS_SERVICE_ID = 'service_2zl1igd';
 export const EMAILJS_TEMPLATE_ID = 'template_7om9pcg';
+export const EMAILJS_ORDER_TEMPLATE_ID = 'template_one5e8k';
 export const EMAILJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js';
 export const OTP_DEVICE_ID_KEY = 'hichat_otp_dev_id_v1';
 
@@ -28,11 +30,7 @@ interface EmailJsGlobal {
   send: (
     serviceId: string,
     templateId: string,
-    templateParams: {
-      email: string;
-      passcode: string;
-      time: string;
-    },
+    templateParams: Record<string, unknown>,
     options?: { publicKey?: string },
   ) => Promise<{ status: number; text: string }>;
 }
@@ -142,3 +140,57 @@ export async function sendRegistrationOtpEmail(params: {
   );
   return { timeText };
 }
+
+const FALLBACK_PUBLIC_LOGO_URL =
+  'https://ais-pre-qa4kn3ejvcckefoycecppo-117339472351.europe-west2.run.app/wchat-logo.png';
+
+export function getWChatLogoPublicUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const origin = window.location.origin;
+    if (origin.startsWith('https://') && !origin.includes('localhost')) {
+      return `${origin}/wchat-logo.png`;
+    }
+  }
+  return FALLBACK_PUBLIC_LOGO_URL;
+}
+
+export async function sendOrderReceiptEmail(params: OrderReceiptPayload): Promise<void> {
+  const cleanEmail = typeof params.email === 'string' ? params.email.trim().toLowerCase() : '';
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(cleanEmail)) {
+    return;
+  }
+  const sdk = await ensureEmailJsSdk();
+  const numericVal =
+    typeof params.price === 'number'
+      ? params.price
+      : Number.isFinite(Number(params.price))
+        ? Number(params.price)
+        : 0;
+  const formattedPrice = Math.max(0, numericVal).toFixed(2);
+  const logoUrl = getWChatLogoPublicUrl();
+
+  await sdk.send(
+    EMAILJS_SERVICE_ID,
+    EMAILJS_ORDER_TEMPLATE_ID,
+    {
+      email: cleanEmail,
+      order_id: params.orderId,
+      orders: [
+        {
+          name: params.itemName,
+          birim: 1,
+          units: 1,
+          price: formattedPrice,
+          image_url: logoUrl,
+        },
+      ],
+      cost: {
+        shipping: formattedPrice,
+        tax: '0.00',
+        total: formattedPrice,
+      },
+    },
+    { publicKey: EMAILJS_PUBLIC_KEY },
+  );
+}
+

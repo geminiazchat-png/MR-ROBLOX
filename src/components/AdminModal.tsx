@@ -48,6 +48,7 @@ import {
   MSG_GAMING_THEME_CATALOG,
   MSG_THEME_CATALOG,
   NovaPurchaseRequestRecord,
+  OrderReceiptPayload,
   PhoneRequestRecord,
   PlusPlan,
   PlusRequestRecord,
@@ -57,6 +58,7 @@ import {
   ThemeRequestRecord,
   UserMe,
 } from '../types';
+import { sendOrderReceiptEmail } from '../emailOtp';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
 import {
@@ -824,10 +826,17 @@ export function AdminModal({
 
   async function resolvePlusRequest(reqId: string, decision: 'approved' | 'rejected') {
     try {
-      await apiFetch(`/api/admin/plus-requests/${reqId}/resolve`, {
+      const res = await apiFetch<{
+        ok: boolean;
+        decision: string;
+        orderReceipt?: OrderReceiptPayload | null;
+      }>(`/api/admin/plus-requests/${reqId}/resolve`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });
+      if (decision === 'approved' && res.orderReceipt?.email) {
+        void sendOrderReceiptEmail(res.orderReceipt).catch(() => {});
+      }
       await loadOverview();
       onDataChanged();
       flashStatus(
@@ -844,10 +853,17 @@ export function AdminModal({
 
   async function resolveThemeRequest(reqId: string, decision: 'approved' | 'rejected') {
     try {
-      await apiFetch(`/api/admin/theme-requests/${reqId}/resolve`, {
+      const res = await apiFetch<{
+        ok: boolean;
+        decision: string;
+        orderReceipt?: OrderReceiptPayload | null;
+      }>(`/api/admin/theme-requests/${reqId}/resolve`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });
+      if (decision === 'approved' && res.orderReceipt?.email) {
+        void sendOrderReceiptEmail(res.orderReceipt).catch(() => {});
+      }
       await loadOverview();
       onDataChanged();
       flashStatus(
@@ -864,10 +880,17 @@ export function AdminModal({
 
   async function resolveBorderRequest(reqId: string, decision: 'approved' | 'rejected') {
     try {
-      await apiFetch(`/api/admin/border-requests/${reqId}/resolve`, {
+      const res = await apiFetch<{
+        ok: boolean;
+        decision: string;
+        orderReceipt?: OrderReceiptPayload | null;
+      }>(`/api/admin/border-requests/${reqId}/resolve`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });
+      if (decision === 'approved' && res.orderReceipt?.email) {
+        void sendOrderReceiptEmail(res.orderReceipt).catch(() => {});
+      }
       await loadOverview(true);
       onDataChanged();
       flashStatus(
@@ -884,10 +907,17 @@ export function AdminModal({
 
   async function resolveNovaRequest(reqId: string, decision: 'approved' | 'rejected') {
     try {
-      await apiFetch(`/api/admin/nova-requests/${reqId}/resolve`, {
+      const res = await apiFetch<{
+        ok: boolean;
+        decision: string;
+        orderReceipt?: OrderReceiptPayload | null;
+      }>(`/api/admin/nova-requests/${reqId}/resolve`, {
         method: 'POST',
         body: JSON.stringify({ decision }),
       });
+      if (decision === 'approved' && res.orderReceipt?.email) {
+        void sendOrderReceiptEmail(res.orderReceipt).catch(() => {});
+      }
       await loadOverview(true);
       onDataChanged();
       flashStatus(
@@ -3511,10 +3541,10 @@ export function AdminModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="font-display text-sm font-bold">
-                        WScroll Takipçi, Baxış və Bəyənmə İdarəetməsi
+                        {tr('WScroll Takipçi, Baxış və Bəyənmə İdarəetməsi')}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        İstənilən WScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.
+                        {tr('İstənilən WScroll profilinə takipçi, seçilən videosuna isə baxış və ya bəyənmə göndərib silə bilərsiniz.')}
                       </p>
                     </div>
                     <button
@@ -3523,13 +3553,13 @@ export function AdminModal({
                       className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      Yenilə
+                      {tr('Yenilə')}
                     </button>
                   </div>
 
                   {roAccounts.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 p-10 text-center text-xs text-slate-500 dark:border-slate-800">
-                      Hələ heç bir WScroll hesabı yaradılmayıb.
+                      {tr('Hələ heç bir WScroll hesabı yaradılmayıb.')}
                     </div>
                   ) : (
                     (() => {
@@ -3546,7 +3576,7 @@ export function AdminModal({
                           <div className="rounded-2xl border border-slate-200 p-4 space-y-4 dark:border-slate-800">
                             <div>
                               <label className="mb-1.5 block text-xs font-bold">
-                                1. WScroll Profilini seçin
+                                {tr('1. WScroll Profilini seçin')}
                               </label>
                               <select
                                 value={selectedAcc?.id || ''}
@@ -3560,7 +3590,11 @@ export function AdminModal({
                               >
                                 {roAccounts.map((acc) => (
                                   <option key={acc.id} value={acc.id}>
-                                    @{acc.handle} ({acc.displayName}) — {acc.followersCount} takipçi
+                                    {tr('@{handle} ({display}) — {count} takipçi', {
+                                      handle: acc.handle,
+                                      display: acc.displayName,
+                                      count: acc.followersCount,
+                                    })}
                                   </option>
                                 ))}
                               </select>
@@ -3584,11 +3618,13 @@ export function AdminModal({
                                       />
                                     </div>
                                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                      Takipçi: <span className="font-mono-num font-bold">{selectedAcc.followersCount}</span> · Video/Şəkil: {selectedAcc.postsCount}
+                                      {tr('Takipçi:')}{' '}
+                                      <span className="font-mono-num font-bold">{selectedAcc.followersCount}</span> ·{' '}
+                                      {tr('Video/Şəkil:')} {selectedAcc.postsCount}
                                     </div>
                                     {selectedAcc.linkedChatUsername && (
                                       <div className="text-[10px] text-blue-500">
-                                        Bağlı hesab: {selectedAcc.linkedChatUsername}
+                                        {tr('Bağlı hesab:')} {selectedAcc.linkedChatUsername}
                                       </div>
                                     )}
                                   </div>
@@ -3598,7 +3634,7 @@ export function AdminModal({
                                   onClick={() =>
                                     copyPassword(selectedAcc.id, selectedAcc.passwordPlain)
                                   }
-                                  title="WScroll şifrəsini kopyala"
+                                  title={tr('WScroll şifrəsini kopyala')}
                                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-slate-200/70 dark:border-slate-700 dark:hover:bg-slate-800"
                                 >
                                   {copiedUserId === selectedAcc.id ? (
@@ -3606,14 +3642,14 @@ export function AdminModal({
                                   ) : (
                                     <Copy className="h-3.5 w-3.5" />
                                   )}
-                                  Şifrə
+                                  {tr('Şifrə')}
                                 </button>
                               </div>
                             )}
 
                             <div>
                               <label className="mb-1.5 block text-xs font-bold">
-                                Takipçi sayı
+                                {tr('Takipçi sayı')}
                               </label>
                               <input
                                 type="number"
@@ -3632,7 +3668,7 @@ export function AdminModal({
                                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                               >
                                 <Plus className="h-3.5 w-3.5" />
-                                Takipçi göndər
+                                {tr('Takipçi göndər')}
                               </button>
                               <button
                                 type="button"
@@ -3641,7 +3677,7 @@ export function AdminModal({
                                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-600 py-2.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
                               >
                                 <Minus className="h-3.5 w-3.5" />
-                                Takipçi sil
+                                {tr('Takipçi sil')}
                               </button>
                             </div>
                           </div>
@@ -3650,11 +3686,13 @@ export function AdminModal({
                           <div className="rounded-2xl border border-slate-200 p-4 space-y-4 dark:border-slate-800">
                             <div>
                               <label className="mb-1.5 block text-xs font-bold">
-                                2. @{selectedAcc?.handle} profilinin videosunu / şəklini seçin
+                                {tr('2. @{handle} profilinin videosunu / şəklini seçin', {
+                                  handle: selectedAcc?.handle || '',
+                                })}
                               </label>
                               {accPosts.length === 0 ? (
                                 <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
-                                  Bu profilin hələ paylaşdığı video və ya şəkil yoxdur.
+                                  {tr('Bu profilin hələ paylaşdığı video və ya şəkil yoxdur.')}
                                 </div>
                               ) : (
                                 <select
@@ -3664,9 +3702,13 @@ export function AdminModal({
                                 >
                                   {accPosts.map((p, i) => (
                                     <option key={p.id} value={p.id}>
-                                      #{i + 1} [{p.mediaType === 'video' ? 'Video' : 'Şəkil'}]{' '}
-                                      {p.caption ? p.caption.slice(0, 36) : 'Başlıqsız paylaşım'} —{' '}
-                                      {p.viewsCount} baxış · {p.likesCount} bəyənmə
+                                      {tr('#{num} [{type}] {caption} — {views} baxış · {likes} bəyənmə', {
+                                        num: i + 1,
+                                        type: p.mediaType === 'video' ? tr('Video') : tr('Şəkil'),
+                                        caption: p.caption ? p.caption.slice(0, 36) : tr('Başlıqsız paylaşım'),
+                                        views: p.viewsCount,
+                                        likes: p.likesCount,
+                                      })}
                                     </option>
                                   ))}
                                 </select>
@@ -3690,16 +3732,16 @@ export function AdminModal({
                                 )}
                                 <div className="min-w-0 flex-1">
                                   <div className="truncate text-xs font-bold">
-                                    {activePost.caption || 'Başlıqsız paylaşım'}
+                                    {activePost.caption || tr('Başlıqsız paylaşım')}
                                   </div>
                                   <div className="mt-1 flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
                                     <span className="inline-flex items-center gap-1 font-mono-num">
                                       <Eye className="h-3.5 w-3.5 text-blue-500" />
-                                      {activePost.viewsCount} baxış
+                                      {tr('{count} baxış', { count: activePost.viewsCount })}
                                     </span>
                                     <span className="inline-flex items-center gap-1 font-mono-num">
                                       <Heart className="h-3.5 w-3.5 text-rose-500" />
-                                      {activePost.likesCount} bəyənmə
+                                      {tr('{count} bəyənmə', { count: activePost.likesCount })}
                                     </span>
                                   </div>
                                 </div>
@@ -3708,7 +3750,7 @@ export function AdminModal({
 
                             <div>
                               <label className="mb-1.5 block text-xs font-bold">
-                                Baxış / Bəyənmə sayı
+                                {tr('Baxış / Bəyənmə sayı')}
                               </label>
                               <input
                                 type="number"
@@ -3732,7 +3774,7 @@ export function AdminModal({
                                 className="inline-flex items-center justify-center gap-1 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
                               >
                                 <Eye className="h-3.5 w-3.5" />
-                                Baxış göndər
+                                {tr('Baxış göndər')}
                               </button>
                               <button
                                 type="button"
@@ -3743,7 +3785,7 @@ export function AdminModal({
                                 className="inline-flex items-center justify-center gap-1 rounded-xl border border-blue-300 bg-blue-50 py-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
                               >
                                 <Minus className="h-3.5 w-3.5" />
-                                Baxış sil
+                                {tr('Baxış sil')}
                               </button>
                               <button
                                 type="button"
@@ -3754,7 +3796,7 @@ export function AdminModal({
                                 className="inline-flex items-center justify-center gap-1 rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
                               >
                                 <Heart className="h-3.5 w-3.5" />
-                                Bəyənmə göndər
+                                {tr('Bəyənmə göndər')}
                               </button>
                               <button
                                 type="button"
@@ -3765,7 +3807,7 @@ export function AdminModal({
                                 className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-300 bg-rose-50 py-2.5 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
                               >
                                 <Minus className="h-3.5 w-3.5" />
-                                Bəyənmə sil
+                                {tr('Bəyənmə sil')}
                               </button>
                             </div>
                           </div>

@@ -234,5 +234,4 @@ export const PART5_WORKSPACE: Record<string, CatalogTranslations> = {
   'Ləğv et': C('İptal et', 'Cancel', 'Abbrechen', 'Отмена', 'Annuler', '取消', 'キャンセル', 'إلغاء'),
   'Bağla': C('Kapat', 'Close', 'Schließen', 'Закрыть', 'Fermer', '关闭', '閉じる', 'إغلاق'),
   'İcazə verilmədi': C('İzin verilmedi', 'Permission denied', 'Berechtigung verweigert', 'Доступ запрещён', 'Permission refusée', '权限被拒绝', '権限がありません', 'تم رفض الإذن'),
-  'Silinmədi': C('Silinemedi', 'Could not delete', 'Konnte nicht gelöscht werden', 'Не удалось удалить', 'Impossible de supprimer', '无法删除', '削除できませんでした', 'تعذر الحذف'),
 };

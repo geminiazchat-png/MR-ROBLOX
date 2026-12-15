@@ -38,6 +38,7 @@ import {
   formatCountdownMmSs,
   formatOtpExpiryClock,
   getOrCreateOtpDeviceId,
+  sendOrderReceiptEmail,
   sendRegistrationOtpEmail,
 } from '../emailOtp';
 import { consumeGoogleRedirectResult, pickGmailWithGoogle } from '../firebaseClient';
@@ -79,6 +80,7 @@ import {
   NOVA_TIME_MILESTONES,
   NovaPackId,
   NovaPurchaseRequestRecord,
+  OrderReceiptPayload,
   PlusPaymentMethod,
   PlusPlan,
   PlusRequestRecord,
@@ -87,6 +89,9 @@ import {
   PublicUser,
   ThemeMode,
   ThemeRequestRecord,
+  ULTRAPLUS_UNLOCKED_BORDERS,
+  ULTRAPLUS_UNLOCKED_COLOR_THEMES,
+  ULTRAPLUS_UNLOCKED_GAMING_THEMES,
   UserMe,
 } from '../types';
 import { Avatar } from './Avatar';
@@ -1099,13 +1104,18 @@ export function ProfileModal({
     setError('');
     setSuccess('');
     try {
-      const res = await apiFetch<{ ok: boolean; user: UserMe; spentNova: number }>(
-        '/api/nova/purchase',
-        {
-          method: 'POST',
-          body: JSON.stringify({ kind, itemId }),
-        },
-      );
+      const res = await apiFetch<{
+        ok: boolean;
+        user: UserMe;
+        spentNova: number;
+        orderReceipt?: OrderReceiptPayload | null;
+      }>('/api/nova/purchase', {
+        method: 'POST',
+        body: JSON.stringify({ kind, itemId }),
+      });
+      if (res.orderReceipt?.email) {
+        void sendOrderReceiptEmail(res.orderReceipt).catch(() => {});
+      }
       onUpdated(res.user);
       if (kind === 'theme') {
         setActiveMsgTheme(res.user.activeMsgTheme);
@@ -2648,7 +2658,7 @@ export function ProfileModal({
                         <li className="flex items-center gap-1.5">
                           <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                           <span className="font-semibold">
-                            {tr('Bütün mesaj rəngləri və canlı profil kənarlıqları dərhal açılır')}
+                            {tr('Hər növdən 2 özəl element: 2 mesaj rəngi, 2 mesaj teması və 2 canlı kənarlıq açılır')}
                           </span>
                         </li>
                       </ul>
@@ -2916,14 +2926,12 @@ export function ProfileModal({
               {MSG_COLOR_CATALOG.map((themeItem) => {
                 const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
                 const isPlusTheme = Boolean(themeItem.requiresPlus);
+                const isUltraColor = ULTRAPLUS_UNLOCKED_COLOR_THEMES.includes(themeItem.id);
                 const unlocked =
-                  myTier === 'ultraplus' ||
-                  (isPlusTheme
-                    ? myTier === 'plus' && me.unlockedThemes.includes(themeItem.id)
-                    : me.unlockedThemes.includes(themeItem.id));
+                  me.unlockedThemes.includes(themeItem.id) ||
+                  (myTier === 'ultraplus' && isUltraColor);
                 const canClaimWithPlus =
-                  (isPlusTheme && myTier === 'plus' && !unlocked) ||
-                  (myTier === 'ultraplus' && !me.unlockedThemes.includes(themeItem.id));
+                  isPlusTheme && myTier === 'plus' && !me.unlockedThemes.includes(themeItem.id);
                 const selected = activeMsgTheme === themeItem.id;
                 return (
                   <button
@@ -2940,19 +2948,23 @@ export function ProfileModal({
                       }
                       setError(
                         isPlusTheme
-                          ? tr('Bu rəngi açmaq üçün WChat Plus və ya UltraPlus əldə edin.')
-                          : tr('Bütün mesaj rənglərini açmaq üçün UltraPlus əldə edin.'),
+                          ? tr('Bu rəngi açmaq üçün WChat Plus əldə edin.')
+                          : isUltraColor
+                            ? tr('Bu rəngi açmaq üçün UltraPlus əldə edin.')
+                            : tr('UltraPlus ilə 2 mesaj rəngi (Aurora İşığı və Canlı Kosmos) açılır.'),
                       );
                       plusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
                     className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all ${
-                      !unlocked && !isPlusTheme
+                      !unlocked && isUltraColor
                         ? 'border-cyan-300/45 bg-slate-100/70 opacity-85 hover:border-cyan-400 dark:border-cyan-500/25 dark:bg-slate-900/60'
-                        : isPlusTheme && myTier === 'none'
-                          ? 'border-amber-300/60 bg-amber-50/40 hover:border-amber-400 dark:border-amber-500/30 dark:bg-amber-950/20'
-                          : selected
-                            ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
-                            : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+                        : !unlocked && !isPlusTheme
+                          ? 'border-slate-200/80 bg-slate-100/70 opacity-75 dark:border-slate-800 dark:bg-slate-900/50'
+                          : isPlusTheme && myTier === 'none'
+                            ? 'border-amber-300/60 bg-amber-50/40 hover:border-amber-400 dark:border-amber-500/30 dark:bg-amber-950/20'
+                            : selected
+                              ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
+                              : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
                     }`}
                   >
                     <div className="flex w-full items-center justify-between gap-1">
@@ -2963,7 +2975,7 @@ export function ProfileModal({
                         {isPlusTheme ? (
                           <PlusBadge sizeClass="h-3.5 w-3.5" />
                         ) : (
-                          !unlocked && <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
+                          isUltraColor && !unlocked && <UltraPlusBadge sizeClass="h-3.5 w-3.5" />
                         )}
                         <span className="truncate">{tr(themeItem.label)}</span>
                       </span>
@@ -2990,7 +3002,9 @@ export function ProfileModal({
                             : isPlusTheme && myTier === 'none'
                               ? tr('Plus tələb edir')
                               : !unlocked
-                                ? tr('UltraPlus ilə açılır')
+                                ? isUltraColor
+                                  ? tr('UltraPlus ilə açılır')
+                                  : tr('Kilidlidir')
                                 : tr(themeItem.preview)}
                       </div>
                     )}
@@ -3007,13 +3021,16 @@ export function ProfileModal({
                 {tr('Mesaj Temaları')}
               </span>
               <span className="text-[11px] text-slate-400">
-                {tr('Özəl dizayn çərçivələri (1.99 ₼ · 3.99 ₼)')}
+                {tr('Özəl dizayn çərçivələri (1.99 ₼ · 3.99 ₼ · UltraPlus ilə 2-si açıq)')}
               </span>
             </div>
 
             <div className="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
               {MSG_GAMING_THEME_CATALOG.map((gTheme) => {
-                const unlocked = me.unlockedThemes.includes(gTheme.id);
+                const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
+                const unlocked =
+                  me.unlockedThemes.includes(gTheme.id) ||
+                  (myTier === 'ultraplus' && ULTRAPLUS_UNLOCKED_GAMING_THEMES.includes(gTheme.id));
                 const pendingReq = pendingThemeReqs.find((r) => r.themeId === gTheme.id);
                 const selected = activeMsgTheme === gTheme.id;
                 const live = getLivePrice(`theme:${gTheme.id}`, gTheme.priceAzn);
@@ -3344,14 +3361,17 @@ export function ProfileModal({
                   </button>
                 )}
                 <span className="text-[11px] text-slate-400">
-                  {tr('Canlı avatar çərçivələri (5.99 · 8.99 · 11.99 ₼ · UltraPlus ilə hamısı açıq)')}
+                  {tr('Canlı avatar çərçivələri (5.99 · 8.99 · 11.99 ₼ · UltraPlus ilə 2 canlı kənarlıq açıq)')}
                 </span>
               </div>
             </div>
 
             <div className="grid gap-3 grid-cols-1 sm:grid-cols-2">
               {BORDER_CATALOG.map((bItem) => {
-                const unlocked = (me.unlockedBorders || []).includes(bItem.id);
+                const myTier: PlusTier = me.plusTier ?? (me.isPlus ? 'plus' : 'none');
+                const unlocked =
+                  (me.unlockedBorders || []).includes(bItem.id) ||
+                  (myTier === 'ultraplus' && ULTRAPLUS_UNLOCKED_BORDERS.includes(bItem.id));
                 const pendingReq = pendingBorderReqs.find((r) => r.borderId === bItem.id);
                 const selected = activeAvatarBorder === bItem.id;
                 const live = getLivePrice(`border:${bItem.id}`, bItem.priceAzn);

@@ -119,8 +119,12 @@ export async function apiFetch<T = unknown>(
     const errMsg = rawErr
       ? localizeServerMessage(rawErr, lang)
       : translateText('Xəta baş verdi ({status})', lang, { status: res.status });
-    const err = new Error(errMsg) as Error & { rawMessage?: string };
+    const err = new Error(errMsg) as Error & {
+      rawMessage?: string;
+      data?: Record<string, unknown>;
+    };
     if (rawErr) err.rawMessage = rawErr;
+    err.data = data;
     throw err;
   }
   return data as T;

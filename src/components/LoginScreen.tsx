@@ -145,6 +145,18 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [guestLoading, setGuestLoading] = useState(false);
   const [guestError, setGuestError] = useState('');
 
+  // 5th Failed Login -> Gmail Verification State
+  const [loginEmailVerifyRequired, setLoginEmailVerifyRequired] = useState(false);
+  const [loginVerifyEmail, setLoginVerifyEmail] = useState('');
+  const [loginOtpChallengeId, setLoginOtpChallengeId] = useState<string | null>(null);
+  const [loginOtpExpiresAt, setLoginOtpExpiresAt] = useState<number | null>(null);
+  const [loginOtpRemainingMs, setLoginOtpRemainingMs] = useState<number>(0);
+  const [loginOtpCode, setLoginOtpCode] = useState('');
+  const [loginOtpSending, setLoginOtpSending] = useState(false);
+  const [loginOtpVerifying, setLoginOtpVerifying] = useState(false);
+  const [loginVerifyError, setLoginVerifyError] = useState('');
+  const [loginVerifyInfo, setLoginVerifyInfo] = useState('');
+
   // OTP Registration State
   const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -245,6 +257,21 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     const timer = window.setInterval(tick, 500);
     return () => window.clearInterval(timer);
   }, [otpChallengeId, otpExpiresAt]);
+
+  // Live 15:00 countdown timer for 5th-attempt login Gmail OTP verification
+  useEffect(() => {
+    if (!loginOtpChallengeId || !loginOtpExpiresAt) {
+      setLoginOtpRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, loginOtpExpiresAt - Date.now());
+      setLoginOtpRemainingMs(left);
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [loginOtpChallengeId, loginOtpExpiresAt]);
 
   // Live 7:00 per-device cooldown countdown timer
   useEffect(() => {
@@ -423,6 +450,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           mode: loginMode,
           identifier,
           password,
+          deviceId: getOrCreateOtpDeviceId(),
           googleIdToken:
             loginMode === 'email' &&
             googleIdToken &&
@@ -432,13 +460,222 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           keepSignedIn,
         }),
       });
+      setLoginEmailVerifyRequired(false);
+      setLoginOtpChallengeId(null);
+      setLoginOtpExpiresAt(null);
+      setLoginOtpCode('');
       sessionStorage.setItem('rc_tab_alive', '1');
       sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
       onSuccess(res.user);
     } catch (err: unknown) {
+      const errObj = err as Error & { data?: Record<string, unknown> };
+      if (errObj?.data?.requiresEmailVerification) {
+        setLoginEmailVerifyRequired(true);
+        if (loginMode === 'email' && isValidComEmail(emailInput.trim())) {
+          setLoginVerifyEmail((prev) => prev || emailInput.trim().toLowerCase());
+        }
+      }
       setError(err instanceof Error ? err.message : tr('Giriş zamanı xəta baş verdi'));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleSendLoginOtp() {
+    setLoginVerifyError('');
+    setLoginVerifyInfo('');
+
+    if (/\s/.test(loginVerifyEmail)) {
+      setLoginVerifyError(tr('Gmail ünvanında boşluq (SPACE) ola bilməz.'));
+      return;
+    }
+    const cleanEmail = loginVerifyEmail.trim().toLowerCase();
+    if (!isValidComEmail(cleanEmail)) {
+      setLoginVerifyError(tr('Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com).'));
+      return;
+    }
+
+    if (otpCooldownRemainingMs > 0) {
+      setLoginVerifyError(
+        tr('Növbəti OTP kodu üçün {time} gözləyin.', {
+          time: formatCountdownMmSs(otpCooldownRemainingMs),
+        }),
+      );
+      return;
+    }
+
+    if (quota?.limitReached) {
+      setLoginVerifyError(tr('Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız'));
+      return;
+    }
+
+    setLoginOtpSending(true);
+    try {
+      const devId = getOrCreateOtpDeviceId();
+      const res = await fetch('/api/auth/login/otp-request', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'RobloxChat',
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          deviceId: devId,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        limitReached?: boolean;
+        cooldownActive?: boolean;
+        requestUnavailable?: boolean;
+        nextAllowedAt?: number;
+        cooldownRemainingMs?: number;
+        dateKey?: string;
+        count?: number;
+        limit?: number;
+        remaining?: number;
+        challengeId?: string;
+        passcode?: string;
+        expiresAt?: number;
+        timeText?: string;
+        error?: string;
+      };
+
+      if (!res.ok || payload.limitReached || payload.cooldownActive || payload.requestUnavailable) {
+        if (payload.cooldownActive) {
+          const until =
+            payload.nextAllowedAt || Date.now() + Math.max(0, payload.cooldownRemainingMs || 0);
+          setOtpCooldownUntil(until);
+          setOtpCooldownRemainingMs(Math.max(0, until - Date.now()));
+          setLoginVerifyError(
+            payload.error
+              ? localizeServerMessage(payload.error, lang)
+              : tr('Növbəti OTP kodu göndərmək üçün gözləmə müddəti hələ bitməyib'),
+          );
+          return;
+        }
+        if (payload.requestUnavailable) {
+          setLoginVerifyError(
+            payload.error
+              ? localizeServerMessage(payload.error, lang)
+              : tr('Hazırda kod göndərmək mümkün deyil. Zəhmət olmasa daha sonra cəhd edin.'),
+          );
+          return;
+        }
+        if (payload.limitReached) {
+          const blockedDate = payload.dateKey || quota?.dateKey || new Date().toISOString().slice(0, 10);
+          setQuota({
+            dateKey: blockedDate,
+            count: payload.count ?? 200,
+            limit: payload.limit ?? 200,
+            remaining: 0,
+            limitReached: true,
+          });
+          setLoginVerifyError(tr('Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız'));
+          return;
+        }
+        throw new Error(
+          payload.error
+            ? localizeServerMessage(payload.error, lang)
+            : tr('OTP kodu yaradıla bilmədi'),
+        );
+      }
+
+      if (!payload.challengeId || !payload.passcode || !payload.expiresAt) {
+        throw new Error(tr('OTP məlumatı tam alınmadı'));
+      }
+
+      await sendRegistrationOtpEmail({
+        email: cleanEmail,
+        passcode: payload.passcode,
+        expiresAt: payload.expiresAt,
+        fallbackTimeText: payload.timeText,
+      });
+
+      setQuota({
+        dateKey: payload.dateKey || '',
+        count: payload.count ?? 0,
+        limit: payload.limit ?? 200,
+        remaining: payload.remaining ?? 0,
+        limitReached: (payload.remaining ?? 0) <= 0,
+      });
+      if (payload.nextAllowedAt && payload.nextAllowedAt > Date.now()) {
+        setOtpCooldownUntil(payload.nextAllowedAt);
+        setOtpCooldownRemainingMs(
+          payload.cooldownRemainingMs ?? Math.max(0, payload.nextAllowedAt - Date.now()),
+        );
+      }
+      setLoginOtpChallengeId(payload.challengeId);
+      setLoginOtpExpiresAt(payload.expiresAt);
+      setLoginOtpRemainingMs(Math.max(0, payload.expiresAt - Date.now()));
+      setLoginOtpCode('');
+      setLoginVerifyInfo(
+        tr('{email} ünvanına 8 rəqəmli təsdiq kodu göndərildi (bitmə saatı: {clock}).', {
+          email: cleanEmail,
+          clock: formatOtpExpiryClock(payload.expiresAt),
+        }),
+      );
+    } catch (err: unknown) {
+      setLoginVerifyError(
+        err instanceof Error
+          ? err.message
+          : tr('OTP kodu göndərilə bilmədi. Gmail ünvanınızı yoxlayın.'),
+      );
+    } finally {
+      setLoginOtpSending(false);
+    }
+  }
+
+  async function handleVerifyLoginOtp() {
+    setLoginVerifyError('');
+
+    if (!loginOtpChallengeId || !loginOtpExpiresAt) {
+      setLoginVerifyError(tr('Əvvəlcə Gmail ünvanınıza OTP kodu göndərin.'));
+      return;
+    }
+
+    if (Date.now() > loginOtpExpiresAt || loginOtpRemainingMs <= 0) {
+      setLoginVerifyError(
+        tr('Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən OTP kodu göndərin.'),
+      );
+      return;
+    }
+
+    const cleanOtp = loginOtpCode.trim();
+    if (!/^\d{8}$/.test(cleanOtp)) {
+      setLoginVerifyError(tr('8 rəqəmli OTP təsdiq kodunu tam daxil edin.'));
+      return;
+    }
+
+    setLoginOtpVerifying(true);
+    try {
+      const res = await apiFetch<{ user: UserMe; sessionPersistent: boolean }>(
+        '/api/auth/login/otp-verify',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            email: loginVerifyEmail.trim().toLowerCase(),
+            challengeId: loginOtpChallengeId,
+            otpCode: cleanOtp,
+            keepSignedIn,
+            deviceId: getOrCreateOtpDeviceId(),
+          }),
+        },
+      );
+      setLoginEmailVerifyRequired(false);
+      setLoginOtpChallengeId(null);
+      setLoginOtpExpiresAt(null);
+      setLoginOtpCode('');
+      sessionStorage.setItem('rc_tab_alive', '1');
+      sessionStorage.removeItem(TEMP_PASSWORD_STORAGE_KEY);
+      onSuccess(res.user);
+    } catch (err: unknown) {
+      setLoginVerifyError(
+        err instanceof Error ? err.message : tr('OTP doğrulaması uğursuz oldu'),
+      );
+    } finally {
+      setLoginOtpVerifying(false);
     }
   }
 
@@ -1051,6 +1288,185 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                     className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                   >
                     {error}
+                  </motion.div>
+                )}
+
+                {loginEmailVerifyRequired && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs dark:border-amber-700/60 dark:bg-amber-950/35"
+                  >
+                    <div className="flex items-start gap-2 font-bold text-amber-800 dark:text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                      <span>
+                        {tr('5 dəfə istifadəçi adı və ya şifrə səhv daxil edildi. Hesaba giriş etmək üçün «Gmail-ə kod göndər» düyməsinə basıb hesabınızı doğrulayın.')}
+                      </span>
+                    </div>
+
+                    {!loginOtpChallengeId ? (
+                      <div className="space-y-2.5">
+                        <NoSpaceInput
+                          id="login-verify-email"
+                          label={t.gmailLabel}
+                          type="email"
+                          value={loginVerifyEmail}
+                          onChange={setLoginVerifyEmail}
+                          placeholder="xxxxxxxx@gmail.com"
+                          autoComplete="email"
+                          icon={<Mail className="h-4 w-4" />}
+                        />
+
+                        {loginVerifyError && (
+                          <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                            {loginVerifyError}
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={
+                            loginOtpSending ||
+                            Boolean(quota?.limitReached) ||
+                            otpCooldownRemainingMs > 0
+                          }
+                          onClick={handleSendLoginOtp}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-amber-700 disabled:opacity-60"
+                        >
+                          <Mail className="h-4 w-4" />
+                          <span>
+                            {loginOtpSending
+                              ? tr('Göndərilir...')
+                              : otpCooldownRemainingMs > 0
+                                ? tr('Növbəti kod üçün: {time}', {
+                                    time: formatCountdownMmSs(otpCooldownRemainingMs),
+                                  })
+                                : tr('Gmail-ə kod göndər')}
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-300/70 bg-blue-50/80 px-3 py-2 text-[11px] font-bold text-slate-800 dark:border-blue-500/40 dark:bg-blue-950/40 dark:text-slate-100">
+                          <span>
+                            {loginOtpRemainingMs <= 0
+                              ? tr('Kodun müddəti bitdi')
+                              : tr('OTP Doğrulama')}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white">
+                            <Clock className="h-3 w-3" />
+                            {formatCountdownMmSs(loginOtpRemainingMs)}
+                          </span>
+                        </div>
+
+                        {loginVerifyInfo && loginOtpRemainingMs > 0 && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300">
+                            {loginVerifyInfo}
+                          </div>
+                        )}
+
+                        <input
+                          id="login-verify-otp-code"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={8}
+                          autoComplete="one-time-code"
+                          disabled={loginOtpRemainingMs <= 0}
+                          value={loginOtpCode}
+                          onKeyDown={(e) => {
+                            if (e.key === ' ') e.preventDefault();
+                          }}
+                          onChange={(e) =>
+                            setLoginOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))
+                          }
+                          placeholder="00000000"
+                          className="w-full rounded-xl border border-slate-300 bg-white py-2.5 px-3 text-center font-mono-num text-base font-extrabold tracking-[0.26em] text-slate-900 caret-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:caret-white dark:placeholder:text-slate-500"
+                        />
+
+                        {loginVerifyError && (
+                          <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                            {loginVerifyError}
+                          </div>
+                        )}
+
+                        {loginOtpRemainingMs > 0 ? (
+                          <button
+                            type="button"
+                            disabled={loginOtpVerifying || loginOtpCode.length !== 8}
+                            onClick={handleVerifyLoginOtp}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            <span>
+                              {loginOtpVerifying
+                                ? tr('Yoxlanılır...')
+                                : tr('Kodu təsdiqlə və daxil ol')}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={
+                              loginOtpSending ||
+                              Boolean(quota?.limitReached) ||
+                              otpCooldownRemainingMs > 0
+                            }
+                            onClick={handleSendLoginOtp}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              className={`h-4 w-4 ${loginOtpSending ? 'animate-spin' : ''}`}
+                            />
+                            <span>
+                              {loginOtpSending
+                                ? tr('Göndərilir...')
+                                : otpCooldownRemainingMs > 0
+                                  ? tr('Gözləyin ({time})', {
+                                      time: formatCountdownMmSs(otpCooldownRemainingMs),
+                                    })
+                                  : tr('Gmail-ə kod göndər')}
+                            </span>
+                          </button>
+                        )}
+
+                        <div className="flex items-center justify-between text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLoginOtpChallengeId(null);
+                              setLoginOtpExpiresAt(null);
+                              setLoginOtpCode('');
+                              setLoginVerifyError('');
+                              setLoginVerifyInfo('');
+                            }}
+                            className="font-semibold text-slate-600 hover:underline dark:text-slate-300"
+                          >
+                            {tr('← Gmail-i dəyiş')}
+                          </button>
+                          {loginOtpRemainingMs > 0 && (
+                            <button
+                              type="button"
+                              disabled={
+                                loginOtpSending ||
+                                Boolean(quota?.limitReached) ||
+                                otpCooldownRemainingMs > 0
+                              }
+                              onClick={handleSendLoginOtp}
+                              className="font-mono-num font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                            >
+                              {loginOtpSending
+                                ? tr('Göndərilir...')
+                                : otpCooldownRemainingMs > 0
+                                  ? tr('Yenidən göndər ({time})', {
+                                      time: formatCountdownMmSs(otpCooldownRemainingMs),
+                                    })
+                                  : tr('Yenidən kod göndər')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </motion.div>
                 )}
 

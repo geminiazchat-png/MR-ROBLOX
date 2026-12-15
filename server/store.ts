@@ -207,6 +207,21 @@ export const BORDER_CATALOG: Record<
   level_up_live: { label: 'Level Up (Canlı)', priceAzn: 11.99 },
 };
 
+export const ULTRAPLUS_UNLOCKED_COLOR_THEMES: AllowedMsgTheme[] = [
+  'aurora',
+  'galaxy',
+];
+
+export const ULTRAPLUS_UNLOCKED_GAMING_THEMES: GamingMsgTheme[] = [
+  'cyber_mech',
+  'level_up',
+];
+
+export const ULTRAPLUS_UNLOCKED_BORDERS: LockedBorderId[] = [
+  'cyber_mech_live',
+  'level_up_live',
+];
+
 export interface UserBordersRecord {
   unlocked: LockedBorderId[];
   active: BorderId;
@@ -977,7 +992,7 @@ export function resolveUserBorders(
     ? rec.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
     : [];
   const unlocked = isUltraPlus
-    ? Array.from(new Set([...baseUnlocked, ...LOCKED_BORDER_IDS]))
+    ? Array.from(new Set([...baseUnlocked, ...ULTRAPLUS_UNLOCKED_BORDERS]))
     : baseUnlocked;
   const active: BorderId =
     rec?.active && rec.active !== 'none' && unlocked.includes(rec.active as LockedBorderId)
@@ -1012,7 +1027,13 @@ export function sanitizeUser(
   const isPlus = !isGuest && plusTier !== 'none';
   const isUltraPlus = !isGuest && plusTier === 'ultraplus';
   if (isUltraPlus) {
-    unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
+    unlocked = Array.from(
+      new Set([
+        ...unlocked,
+        ...ULTRAPLUS_UNLOCKED_COLOR_THEMES,
+        ...ULTRAPLUS_UNLOCKED_GAMING_THEMES,
+      ]),
+    );
   } else if (isGuest) {
     unlocked = [];
   }
@@ -1102,7 +1123,13 @@ export function getPublicUser(
   const isPlus = !isGuest && plusTier !== 'none';
   const isUltraPlus = !isGuest && plusTier === 'ultraplus';
   if (isUltraPlus) {
-    unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
+    unlocked = Array.from(
+      new Set([
+        ...unlocked,
+        ...ULTRAPLUS_UNLOCKED_COLOR_THEMES,
+        ...ULTRAPLUS_UNLOCKED_GAMING_THEMES,
+      ]),
+    );
   }
   const borderInfo = isGuest
     ? { unlocked: [] as LockedBorderId[], active: 'none' as BorderId }

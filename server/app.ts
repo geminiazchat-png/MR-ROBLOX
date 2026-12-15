@@ -62,6 +62,9 @@ import {
   ThemeRequestRecord,
   ULTRAPLUS_INTRO_PRICE_AZN,
   ULTRAPLUS_REGULAR_PRICE_AZN,
+  ULTRAPLUS_UNLOCKED_BORDERS,
+  ULTRAPLUS_UNLOCKED_COLOR_THEMES,
+  ULTRAPLUS_UNLOCKED_GAMING_THEMES,
   UserPlusRecord,
 } from './store.ts';
 import { sendPushToUsers } from './push.ts';
@@ -314,8 +317,170 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     Promise.resolve(p).catch(() => {});
   }
 
+  const FAILED_LOGIN_WINDOW_MS = 30 * 60_000;
+  const FAILED_LOGIN_THRESHOLD = 5;
+  const failedLoginMap = new Map<string, { count: number; updatedAt: number }>();
+
+  function getFailedLoginCount(keys: string[], now = Date.now()): number {
+    let maxCount = 0;
+    for (const k of keys) {
+      const rec = failedLoginMap.get(k);
+      if (!rec) continue;
+      if (now - rec.updatedAt > FAILED_LOGIN_WINDOW_MS) {
+        failedLoginMap.delete(k);
+        continue;
+      }
+      if (rec.count > maxCount) maxCount = rec.count;
+    }
+    return maxCount;
+  }
+
+  function recordFailedLoginAttempt(keys: string[], now = Date.now()): number {
+    const next = getFailedLoginCount(keys, now) + 1;
+    for (const k of keys) {
+      failedLoginMap.set(k, { count: next, updatedAt: now });
+    }
+    return next;
+  }
+
+  function clearFailedLoginAttempts(keys: string[]): void {
+    for (const k of keys) {
+      failedLoginMap.delete(k);
+    }
+  }
+
+  let plusExpirySweepPromise: Promise<Set<string>> | null = null;
+
+  async function cleanupExpiredPlusForUser(
+    userId: string,
+    prevRec: UserPlusRecord | undefined,
+    now: number,
+    options?: { provider?: 'admin' | 'stripe' | 'manual' | 'nova'; notifyUser?: boolean },
+  ): Promise<void> {
+    await store.setUserPlus(userId, {
+      active: false,
+      tier: undefined,
+      startedAt: prevRec?.startedAt || now,
+      expiresAt: prevRec ? Math.min(prevRec.expiresAt, now - 1000) : now - 1000,
+      monthsPurchased: prevRec?.monthsPurchased || 0,
+      ultraMonthsPurchased: prevRec?.ultraMonthsPurchased || 0,
+      provider: options?.provider || prevRec?.provider || 'manual',
+      lastPaidAzn: prevRec?.lastPaidAzn || 0,
+      updatedAt: now,
+    });
+    await store.updateUser(userId, {
+      unlocked_themes: '[]',
+      active_msg_theme: 'none',
+    });
+    await store.setUserBorders(userId, { unlocked: [], active: 'none' });
+
+    if (options?.notifyUser) {
+      const notifId = `notif-${crypto.randomUUID()}`;
+      const title = 'Abunəlik müddəti bitdi';
+      const body =
+        'WChat Plus / UltraPlus abunəliyinizin müddəti bitdiyi üçün əlavə tema, rəng və profil kənarlıqları sıfırlandı.';
+      await store
+        .createNotification({
+          id: notifId,
+          user_id: userId,
+          title,
+          body,
+          type: 'plus_expired',
+          is_read: 0,
+          created_at: now,
+        })
+        .catch(() => {});
+    }
+  }
+
+  function buildOrderReceipt(
+    rawOrderId: string,
+    email: string | undefined,
+    itemName: string,
+    priceAzn: number,
+  ) {
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!cleanEmail) return null;
+    const shortPart = rawOrderId.replace(/[^a-zA-Z0-9]/g, '').slice(-8).toUpperCase() || Date.now().toString(36).toUpperCase();
+    return {
+      orderId: `WC-${shortPart}`,
+      email: cleanEmail,
+      itemName,
+      price: Number.isFinite(priceAzn) ? Math.max(0, priceAzn).toFixed(2) : '0.00',
+    };
+  }
+
+  async function expireDuePlusSubscriptions(
+    initialPlusMap?: Record<string, UserPlusRecord>,
+  ): Promise<Set<string>> {
+    if (plusExpirySweepPromise) {
+      return plusExpirySweepPromise;
+    }
+    plusExpirySweepPromise = (async () => {
+      const cleanedIds = new Set<string>();
+      const now = Date.now();
+      const plusMap = initialPlusMap || (await store.getUserPlusMap());
+      const dueEntries = Object.entries(plusMap).filter(
+        ([, rec]) => Boolean(rec && rec.active && rec.expiresAt <= now),
+      );
+      if (dueEntries.length === 0) {
+        return cleanedIds;
+      }
+
+      for (const [uid, rec] of dueEntries) {
+        await cleanupExpiredPlusForUser(uid, rec, now, { notifyUser: true });
+        cleanedIds.add(uid);
+      }
+
+      if (cleanedIds.size > 0) {
+        const [badgesMap, freshPlusMap, lastSeenMap, biosMap, bordersMap, priceOverrides, emailsMap, novaMap, guestMap, novaSendDisabledMap] =
+          await Promise.all([
+            store.getUserBadgesMap(),
+            store.getUserPlusMap(),
+            store.getUserLastSeenMap(),
+            store.getUserBiosMap(),
+            store.getUserBordersMap(),
+            store.getPriceOverrides(),
+            store.getUserEmailsMap(),
+            store.getUserNovaMap(),
+            store.getGuestAccountsMap(),
+            store.getNovaSendDisabledMap(),
+          ]);
+        for (const uid of cleanedIds) {
+          const freshUser = await store.getUserById(uid).catch(() => null);
+          if (freshUser) {
+            const sanitized = sanitizeUser(
+              freshUser,
+              badgesMap,
+              freshPlusMap,
+              lastSeenMap,
+              biosMap,
+              bordersMap,
+              priceOverrides,
+              emailsMap,
+              novaMap,
+              guestMap,
+              novaSendDisabledMap,
+            );
+            bgBroadcast(realtime.sendToUser(uid, { type: 'me:updated', user: sanitized }));
+          }
+        }
+        bgBroadcast(broadcastDirectoryUpdate());
+        bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
+      }
+      return cleanedIds;
+    })().finally(() => {
+      plusExpirySweepPromise = null;
+    });
+    return plusExpirySweepPromise;
+  }
+
+  setInterval(() => {
+    expireDuePlusSubscriptions().catch(() => {});
+  }, 30_000);
+
   async function getUserEnrichmentMaps() {
-    const [
+    let [
       badgesMap,
       plusMap,
       lastSeenMap,
@@ -338,6 +503,21 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       store.getGuestAccountsMap(),
       store.getNovaSendDisabledMap(),
     ]);
+
+    const now = Date.now();
+    const hasExpiredActivePlus = Object.values(plusMap).some(
+      (rec) => Boolean(rec && rec.active && rec.expiresAt <= now),
+    );
+    if (hasExpiredActivePlus) {
+      const cleanedIds = await expireDuePlusSubscriptions(plusMap);
+      if (cleanedIds.size > 0) {
+        [plusMap, bordersMap] = await Promise.all([
+          store.getUserPlusMap(),
+          store.getUserBordersMap(),
+        ]);
+      }
+    }
+
     return {
       badgesMap,
       plusMap,
@@ -1162,6 +1342,20 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      const vKey = await store.getVaultKey();
+      const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
+      const loginNow = Date.now();
+      const currentFailedCount = getFailedLoginCount(deviceKeys, loginNow);
+      if (currentFailedCount >= FAILED_LOGIN_THRESHOLD) {
+        res.status(401).json({
+          requiresEmailVerification: true,
+          failedAttempts: currentFailedCount,
+          error:
+            '5 dəfə istifadəçi adı və ya şifrə səhv daxil edildi. Hesaba giriş etmək üçün «Gmail-ə kod göndər» düyməsinə basıb hesabınızı doğrulayın.',
+        });
+        return;
+      }
+
       let matchedUser: DbUser | undefined;
       if (mode === 'phone') {
         const candidates = await store.getUsersByPhone(identifier);
@@ -1196,7 +1390,18 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
 
       if (!matchedUser || (await isGuestAccount(matchedUser.id))) {
+        const nextFailedCount = recordFailedLoginAttempt(deviceKeys, loginNow);
+        if (nextFailedCount >= FAILED_LOGIN_THRESHOLD) {
+          res.status(401).json({
+            requiresEmailVerification: true,
+            failedAttempts: nextFailedCount,
+            error:
+              '5 dəfə istifadəçi adı və ya şifrə səhv daxil edildi. Hesaba giriş etmək üçün «Gmail-ə kod göndər» düyməsinə basıb hesabınızı doğrulayın.',
+          });
+          return;
+        }
         res.status(401).json({
+          failedAttempts: nextFailedCount,
           error:
             mode === 'phone'
               ? 'Əlaqə nömrəsi və ya şifrə yanlışdır'
@@ -1207,13 +1412,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
+      clearFailedLoginAttempts(deviceKeys);
       const persistent = keepSignedIn !== false;
       const token = crypto.randomBytes(32).toString('hex');
       const expiresAt = Date.now() + (persistent ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000);
       await store.createSession(token, matchedUser.id, expiresAt, persistent);
 
       setSessionCookie(req, res, token, persistent);
-      const loginNow = Date.now();
       markUserForeground(matchedUser.id, true, loginNow);
       const [prevLastSeenMap, existingReadMap] = await Promise.all([
         store.getUserLastSeenMap(),
@@ -1228,8 +1433,159 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         getUserEnrichmentMaps(),
         store.updateUserLastSeen(matchedUser.id, loginNow),
       ]);
+      const freshUser = (await store.getUserById(matchedUser.id)) || matchedUser;
       res.json({
-        user: sanitizeWithEnrich(matchedUser, enrich, lastSeenMap),
+        user: sanitizeWithEnrich(freshUser, enrich, lastSeenMap),
+        sessionPersistent: persistent,
+      });
+    }),
+  );
+
+  app.post(
+    '/api/auth/login/otp-request',
+    asyncRoute(async (req, res) => {
+      const { email } = req.body ?? {};
+      if (typeof email !== 'string' || !email.trim()) {
+        res.status(400).json({ error: 'Gmail ünvanını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(email)) {
+        res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidRegistrationEmail(cleanEmail)) {
+        res.status(400).json({ error: 'Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com)' });
+        return;
+      }
+
+      const [emailsMap, allUsers, vKey] = await Promise.all([
+        store.getUserEmailsMap(),
+        store.getAllUsers(),
+        store.getVaultKey(),
+      ]);
+      const matchingUid = Object.entries(emailsMap).find(
+        ([, em]) => typeof em === 'string' && em.trim().toLowerCase() === cleanEmail,
+      )?.[0];
+      const matchedUser = matchingUid ? allUsers.find((u) => u.id === matchingUid) : undefined;
+      if (!matchedUser || (await isGuestAccount(matchedUser.id))) {
+        res.status(404).json({ error: 'Bu Gmail ünvanına bağlı hesab tapılmadı' });
+        return;
+      }
+
+      await issueEmailOtpChallenge(`__login__:${matchedUser.id}`, cleanEmail, vKey, req, res);
+    }),
+  );
+
+  app.post(
+    '/api/auth/login/otp-verify',
+    asyncRoute(async (req, res) => {
+      const { email, challengeId, otpCode, keepSignedIn } = req.body ?? {};
+      if (typeof email !== 'string' || !email.trim()) {
+        res.status(400).json({ error: 'Gmail ünvanını daxil edin' });
+        return;
+      }
+      if (hasWhitespace(email)) {
+        res.status(400).json({ error: 'Gmail ünvanında boşluq (SPACE) ola bilməz' });
+        return;
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidRegistrationEmail(cleanEmail)) {
+        res.status(400).json({ error: 'Düzgün Gmail ünvanı daxil edin (məs: ad@gmail.com)' });
+        return;
+      }
+      if (typeof challengeId !== 'string' || !challengeId.trim()) {
+        res.status(400).json({ error: 'Əvvəlcə Gmail ünvanınıza OTP kodu göndərin' });
+        return;
+      }
+      const cleanOtp = typeof otpCode === 'string' ? otpCode.trim() : '';
+      if (!/^\d{8}$/.test(cleanOtp)) {
+        res.status(400).json({ error: '8 rəqəmli OTP təsdiq kodunu tam daxil edin' });
+        return;
+      }
+
+      const [emailsMap, allUsers, challenge, vKey] = await Promise.all([
+        store.getUserEmailsMap(),
+        store.getAllUsers(),
+        store.getOtpChallenge(challengeId.trim()),
+        store.getVaultKey(),
+      ]);
+      const matchingUid = Object.entries(emailsMap).find(
+        ([, em]) => typeof em === 'string' && em.trim().toLowerCase() === cleanEmail,
+      )?.[0];
+      const matchedUser = matchingUid ? allUsers.find((u) => u.id === matchingUid) : undefined;
+      if (!matchedUser || (await isGuestAccount(matchedUser.id))) {
+        res.status(404).json({ error: 'Bu Gmail ünvanına bağlı hesab tapılmadı' });
+        return;
+      }
+
+      const now = Date.now();
+      if (
+        !challenge ||
+        challenge.used ||
+        challenge.email !== cleanEmail ||
+        challenge.username !== `__login__:${matchedUser.id}`
+      ) {
+        res.status(400).json({
+          expired: true,
+          error: 'OTP sorğusu tapılmadı və ya etibarsızdır. Zəhmət olmasa yenidən kod göndərin.',
+        });
+        return;
+      }
+      if (now > challenge.expiresAt) {
+        res.status(400).json({
+          expired: true,
+          error: 'Kodun 15 dəqiqəlik müddəti bitdi (kod etibarsızdır). Zəhmət olmasa yenidən kod göndərin.',
+        });
+        return;
+      }
+      if (challenge.attempts >= 10) {
+        res.status(429).json({
+          expired: true,
+          error: 'Çox sayda səhv cəhd edildi. Zəhmət olmasa yeni OTP kodu göndərin.',
+        });
+        return;
+      }
+
+      const submittedHash = computeOtpCodeHash(challenge.id, cleanOtp, vKey);
+      if (!timingSafeTextEqual(submittedHash, challenge.codeHash)) {
+        await store.updateOtpChallenge({
+          ...challenge,
+          attempts: challenge.attempts + 1,
+        });
+        res.status(400).json({
+          error: 'Daxil etdiyiniz 8 rəqəmli OTP kodu yanlışdır. Zəhmət olmasa yenidən yoxlayın.',
+        });
+        return;
+      }
+
+      await store.updateOtpChallenge({ ...challenge, used: true });
+      const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
+      clearFailedLoginAttempts(deviceKeys);
+
+      const persistent = keepSignedIn !== false;
+      const token = crypto.randomBytes(32).toString('hex');
+      const expiresAt = now + (persistent ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000);
+      await store.createSession(token, matchedUser.id, expiresAt, persistent);
+      setSessionCookie(req, res, token, persistent);
+
+      markUserForeground(matchedUser.id, true, now);
+      const [prevLastSeenMap, existingReadMap] = await Promise.all([
+        store.getUserLastSeenMap(),
+        store.getRoomReadMap(matchedUser.id),
+      ]);
+      if (typeof existingReadMap.__baseline__ !== 'number') {
+        const prevSeen = prevLastSeenMap[matchedUser.id] || 0;
+        const baseline = prevSeen > 0 ? prevSeen : matchedUser.created_at || 0;
+        await store.markRoomRead(matchedUser.id, '__baseline__', baseline);
+      }
+      const [enrich, lastSeenMap] = await Promise.all([
+        getUserEnrichmentMaps(),
+        store.updateUserLastSeen(matchedUser.id, now),
+      ]);
+      const freshUser = (await store.getUserById(matchedUser.id)) || matchedUser;
+      res.json({
+        user: sanitizeWithEnrich(freshUser, enrich, lastSeenMap),
         sessionPersistent: persistent,
       });
     }),
@@ -1368,8 +1724,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
       const enrich = await getUserEnrichmentMaps();
+      const freshUser = (await store.getUserById(session.user.id)) || session.user;
       res.json({
-        user: sanitizeWithEnrich(session.user, enrich),
+        user: sanitizeWithEnrich(freshUser, enrich),
         sessionPersistent: session.isPersistent,
       });
     }),
@@ -1864,14 +2221,26 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         if (requestedTheme === 'none') {
           nextMsgTheme = 'none';
         } else if (GAMING_MSG_THEME_IDS.includes(requestedTheme as GamingMsgTheme)) {
-          if (unlocked.includes(requestedTheme)) {
+          if (
+            unlocked.includes(requestedTheme) ||
+            (userHasUltraPlus &&
+              ULTRAPLUS_UNLOCKED_GAMING_THEMES.includes(requestedTheme as GamingMsgTheme))
+          ) {
+            if (!unlocked.includes(requestedTheme)) {
+              unlocked = [...unlocked, requestedTheme];
+            }
             nextMsgTheme = requestedTheme;
           } else {
             res.status(403).json({ error: 'Bu mesaj teması sizin üçün kilidlidir' });
             return;
           }
-        } else if (userHasUltraPlus) {
-          unlocked = Array.from(new Set([...unlocked, ...COLOR_MSG_THEME_IDS]));
+        } else if (
+          userHasUltraPlus &&
+          ULTRAPLUS_UNLOCKED_COLOR_THEMES.includes(requestedTheme)
+        ) {
+          if (!unlocked.includes(requestedTheme)) {
+            unlocked = [...unlocked, requestedTheme];
+          }
           nextMsgTheme = requestedTheme;
         } else if (PLUS_ONLY_MSG_THEME_IDS.includes(requestedTheme)) {
           if (!userHasPlus) {
@@ -2593,11 +2962,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const userHasUltraPlus = userPlusTier === 'ultraplus';
       const curTheme = authUser.active_msg_theme;
       const isGamingTheme = GAMING_MSG_THEME_IDS.includes(curTheme as GamingMsgTheme);
+      const isUltraColor = ULTRAPLUS_UNLOCKED_COLOR_THEMES.includes(curTheme);
+      const isUltraGaming = ULTRAPLUS_UNLOCKED_GAMING_THEMES.includes(
+        curTheme as GamingMsgTheme,
+      );
       const canUseTheme =
         curTheme !== 'none' &&
         (isGamingTheme
-          ? unlocked.includes(curTheme)
-          : userHasUltraPlus ||
+          ? unlocked.includes(curTheme) || (userHasUltraPlus && isUltraGaming)
+          : (userHasUltraPlus && isUltraColor) ||
             (unlocked.includes(curTheme) &&
               (!PLUS_ONLY_MSG_THEME_IDS.includes(curTheme) || userHasPlus)));
       const activeTheme = canUseTheme ? curTheme : 'none';
@@ -4700,7 +5073,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     };
     await store.setUserPlus(userId, nextRec);
 
-    // Auto-unlock Plus themes (or ALL color themes for UltraPlus)
+    // Auto-unlock Plus themes (2 colors) or UltraPlus perks (2 colors + 2 gaming themes + 2 borders)
     const u = await store.getUserById(userId);
     if (u) {
       let unlocked: string[] = [];
@@ -4710,10 +5083,24 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         unlocked = [];
       }
       const themesToGrant =
-        effectiveTier === 'ultraplus' ? COLOR_MSG_THEME_IDS : PLUS_ONLY_MSG_THEME_IDS;
+        effectiveTier === 'ultraplus'
+          ? [...ULTRAPLUS_UNLOCKED_COLOR_THEMES, ...ULTRAPLUS_UNLOCKED_GAMING_THEMES]
+          : PLUS_ONLY_MSG_THEME_IDS;
       const nextUnlocked = Array.from(new Set([...unlocked, ...themesToGrant]));
       if (nextUnlocked.length !== unlocked.length) {
         await store.updateUser(userId, { unlocked_themes: JSON.stringify(nextUnlocked) });
+      }
+      if (effectiveTier === 'ultraplus') {
+        const bordersMap = await store.getUserBordersMap();
+        const prevBorders = bordersMap[userId];
+        const prevUnlocked = Array.isArray(prevBorders?.unlocked)
+          ? prevBorders.unlocked.filter((b): b is LockedBorderId => LOCKED_BORDER_IDS.includes(b))
+          : [];
+        const nextBorders = Array.from(new Set([...prevUnlocked, ...ULTRAPLUS_UNLOCKED_BORDERS]));
+        await store.setUserBorders(userId, {
+          unlocked: nextBorders,
+          active: prevBorders?.active || 'none',
+        });
       }
     }
     return nextRec;
@@ -4781,7 +5168,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       }
       if (tier === 'plus' && !PLUS_ONLY_MSG_THEME_IDS.includes(themeId as AllowedMsgTheme)) {
         res.status(403).json({
-          error: 'Bütün mesaj rənglərini açmaq üçün UltraPlus lazımdır',
+          error: 'Bu mesaj rəngini açmaq üçün WChat Plus özəl rənglərindən seçin',
+        });
+        return;
+      }
+      if (
+        tier === 'ultraplus' &&
+        !ULTRAPLUS_UNLOCKED_COLOR_THEMES.includes(themeId as AllowedMsgTheme)
+      ) {
+        res.status(403).json({
+          error: 'UltraPlus ilə 2 mesaj rəngi (Aurora İşığı və Canlı Kosmos) açılır',
         });
         return;
       }
@@ -4973,10 +5369,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         enrich.emailsMap,
         enrich.novaMap,
       );
+      const orderReceipt = buildOrderReceipt(
+        sessionId,
+        enrich.emailsMap[authUser.id],
+        plan === 'ultraplus' ? 'WChat UltraPlus (1 Aylıq)' : 'WChat Plus (1 Aylıq)',
+        paidAzn,
+      );
       bgBroadcast(broadcastDirectoryUpdate());
       bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
       bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
-      res.json({ ok: true, user: sanitized, cashbackNova });
+      res.json({ ok: true, user: sanitized, cashbackNova, orderReceipt });
     }),
   );
 
@@ -5112,7 +5514,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       const body =
         decision === 'approved'
           ? plan === 'ultraplus'
-            ? `Təbriklər! Yoxlama tamamlandı — WChat UltraPlus abunəliyiniz və bütün mesaj rəngləri aktiv edildi.${novaSuffix}`
+            ? `Təbriklər! Yoxlama tamamlandı — WChat UltraPlus abunəliyiniz və hər növdən 2 özəl element (2 mesaj rəngi, 2 mesaj teması, 2 canlı kənarlıq) aktiv edildi.${novaSuffix}`
             : `Təbriklər! Yoxlama tamamlandı — WChat Plus abunəliyiniz və 2 özəl mesaj rəngi aktiv edildi.${novaSuffix}`
           : 'Ödəniş yoxlaması təsdiqlənmədi.';
       await store.createNotification({
@@ -5158,7 +5560,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         );
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       }
-      res.json({ ok: true, decision });
+      const orderReceipt =
+        decision === 'approved'
+          ? buildOrderReceipt(
+              pr.id,
+              enrich.emailsMap[pr.userId],
+              plan === 'ultraplus' ? 'WChat UltraPlus (1 Aylıq)' : 'WChat Plus (1 Aylıq)',
+              pr.priceAzn,
+            )
+          : null;
+      res.json({ ok: true, decision, orderReceipt });
     }),
   );
 
@@ -5191,20 +5602,10 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         await grantPlusMonthsForUser(targetId, months, 'admin', pricing.priceAzn, tier);
       } else {
         const now = Date.now();
-        await store.setUserPlus(targetId, {
-          active: false,
-          tier: undefined,
-          startedAt: prev?.startedAt || now,
-          expiresAt: now - 1000,
-          monthsPurchased: prev?.monthsPurchased || 0,
-          ultraMonthsPurchased: prev?.ultraMonthsPurchased || 0,
+        await cleanupExpiredPlusForUser(targetId, prev, now, {
           provider: 'admin',
-          lastPaidAzn: prev?.lastPaidAzn || 0,
-          updatedAt: now,
+          notifyUser: false,
         });
-        if (PLUS_ONLY_MSG_THEME_IDS.includes(target.active_msg_theme)) {
-          await store.updateUser(targetId, { active_msg_theme: 'none' });
-        }
       }
 
       const [freshUser, enrich] = await Promise.all([
@@ -5264,7 +5665,12 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
       } catch {
         unlocked = [];
       }
-      if (unlocked.includes(themeId)) {
+      const plusMap = await store.getUserPlusMap();
+      const userHasUltraPlus = getUserPlusTier(plusMap[authUser.id]) === 'ultraplus';
+      if (
+        unlocked.includes(themeId) ||
+        (userHasUltraPlus && ULTRAPLUS_UNLOCKED_GAMING_THEMES.includes(themeId))
+      ) {
         res.status(409).json({ error: 'Bu mesaj teması artıq sizdə açıqdır' });
         return;
       }
@@ -5447,7 +5853,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           }),
         );
       }
-      res.json({ ok: true, decision });
+      const orderReceipt =
+        decision === 'approved'
+          ? buildOrderReceipt(
+              tr.id,
+              enrich.emailsMap[tr.userId],
+              `${tr.themeLabel} (Mesaj Teması)`,
+              tr.priceAzn,
+            )
+          : null;
+      res.json({ ok: true, decision, orderReceipt });
     }),
   );
 
@@ -5814,7 +6229,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         );
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
       }
-      res.json({ ok: true, decision, request: br });
+      const orderReceipt =
+        decision === 'approved'
+          ? buildOrderReceipt(
+              br.id,
+              enrich.emailsMap[br.userId],
+              `${br.borderLabel} (Profil Kənarlığı)`,
+              br.priceAzn,
+            )
+          : null;
+      res.json({ ok: true, decision, request: br, orderReceipt });
     }),
   );
 
@@ -5924,10 +6348,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           getUserEnrichmentMaps(),
         ]);
         const sanitized = sanitizeWithEnrich(freshUser || authUser, enrich);
+        const orderReceipt = buildOrderReceipt(
+          `NV${now.toString(36)}`,
+          enrich.emailsMap[authUser.id],
+          `${plan === 'ultraplus' ? 'WChat UltraPlus (1 Aylıq)' : 'WChat Plus (1 Aylıq)'} · ${novaCost} NOVA`,
+          pricing.priceAzn,
+        );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
-        res.json({ ok: true, user: sanitized, spentNova: novaCost });
+        res.json({ ok: true, user: sanitized, spentNova: novaCost, orderReceipt });
         return;
       }
 
@@ -5943,7 +6373,11 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         } catch {
           unlocked = [];
         }
-        if (unlocked.includes(themeId)) {
+        const userHasUltraPlus = getUserPlusTier(plusMap[authUser.id], now) === 'ultraplus';
+        if (
+          unlocked.includes(themeId) ||
+          (userHasUltraPlus && ULTRAPLUS_UNLOCKED_GAMING_THEMES.includes(themeId))
+        ) {
           res.status(409).json({ error: 'Bu mesaj teması artıq sizdə açıqdır' });
           return;
         }
@@ -5974,10 +6408,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         });
         const enrich = await getUserEnrichmentMaps();
         const sanitized = sanitizeWithEnrich(updated, enrich);
+        const orderReceipt = buildOrderReceipt(
+          `NV${now.toString(36)}`,
+          enrich.emailsMap[authUser.id],
+          `${themeMeta.label} (Mesaj Teması · ${novaCost} NOVA)`,
+          effectivePrice,
+        );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
-        res.json({ ok: true, user: sanitized, spentNova: novaCost });
+        res.json({ ok: true, user: sanitized, spentNova: novaCost, orderReceipt });
         return;
       }
 
@@ -6027,10 +6467,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           getUserEnrichmentMaps(),
         ]);
         const sanitized = sanitizeWithEnrich(freshUser || authUser, enrich);
+        const orderReceipt = buildOrderReceipt(
+          `NV${now.toString(36)}`,
+          enrich.emailsMap[authUser.id],
+          `${borderMeta.label} (Profil Kənarlığı · ${novaCost} NOVA)`,
+          effectivePrice,
+        );
         bgBroadcast(broadcastDirectoryUpdate());
         bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
         bgBroadcast(realtime.broadcastAll({ type: 'roscroll:updated' }));
-        res.json({ ok: true, user: sanitized, spentNova: novaCost });
+        res.json({ ok: true, user: sanitized, spentNova: novaCost, orderReceipt });
         return;
       }
 
@@ -6385,7 +6831,16 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           }),
         );
       }
-      res.json({ ok: true, decision, request: nr });
+      const orderReceipt =
+        decision === 'approved'
+          ? buildOrderReceipt(
+              nr.id,
+              enrich.emailsMap[nr.userId],
+              `${nr.novaAmount} NOVA Paketi`,
+              nr.priceAzn,
+            )
+          : null;
+      res.json({ ok: true, decision, request: nr, orderReceipt });
     }),
   );
 

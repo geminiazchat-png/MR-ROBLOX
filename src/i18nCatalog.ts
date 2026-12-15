@@ -230,11 +230,11 @@ export function localizeServerMessage(rawText: string, lang: SiteLanguage): stri
   // Dynamic: Təbriklər! Yoxlama tamamlandı — WChat (UltraPlus|Plus)...
   {
     const m = trimmed.match(
-      /^Təbriklər! Yoxlama tamamlandı — WChat (UltraPlus|Plus) (abunəliyiniz və bütün mesaj rəngləri|abunəliyiniz və 2 özəl mesaj rəngi) aktiv edildi\.(?: \(\+(\d+) NOVA qazandınız!\))?$/,
+      /^Təbriklər! Yoxlama tamamlandı — WChat (UltraPlus|Plus) (abunəliyiniz və bütün mesaj rəngləri|abunəliyiniz və hər növdən 2 özəl element \(2 mesaj rəngi, 2 mesaj teması, 2 canlı kənarlıq\)|abunəliyiniz və 2 özəl mesaj rəngi) aktiv edildi\.(?: \(\+(\d+) NOVA qazandınız!\))?$/,
     );
     if (m) {
       const isUltra = m[1] === 'UltraPlus';
-      const bonus = m[2];
+      const bonus = m[3];
       const suffix = bonus
         ? tMap(
             lang,
@@ -255,14 +255,14 @@ export function localizeServerMessage(rawText: string, lang: SiteLanguage): stri
         ? tMap(
             lang,
             {
-              tr: 'Tebrikler! İnceleme tamamlandı — WChat UltraPlus aboneliğiniz ve tüm mesaj renkleri aktifleştirildi.',
-              en: 'Congratulations! Verification complete — your WChat UltraPlus subscription and all message colors are now active.',
-              de: 'Glückwunsch! Prüfung abgeschlossen — WChat UltraPlus und alle Nachrichtenfarben sind aktiv.',
-              ru: 'Поздравляем! Проверка завершена — подписка WChat UltraPlus и все цвета сообщений активированы.',
-              fr: 'Félicitations ! Votre abonnement WChat UltraPlus et toutes les couleurs sont activés.',
-              zh: '恭喜！审核完成 — 您的 WChat UltraPlus 订阅和全部消息颜色已启用。',
-              ja: 'おめでとうございます！確認が完了し、WChat UltraPlus とすべてのメッセージカラーが有効になりました。',
-              ar: 'تهانينا! اكتمل التحقق — تم تفعيل اشتراك WChat UltraPlus وجميع ألوان الرسائل.',
+              tr: 'Tebrikler! İnceleme tamamlandı — WChat UltraPlus aboneliğiniz ve her türden 2 özel öğe (2 mesaj rengi, 2 mesaj teması, 2 canlı çerçeve) aktifleştirildi.',
+              en: 'Congratulations! Verification complete — your WChat UltraPlus subscription and 2 exclusive items from each category (2 message colors, 2 themes, 2 live borders) are now active.',
+              de: 'Glückwunsch! Prüfung abgeschlossen — WChat UltraPlus und je 2 exklusive Extras pro Kategorie (2 Farben, 2 Themes, 2 Live-Rahmen) sind aktiv.',
+              ru: 'Поздравляем! Проверка завершена — подписка WChat UltraPlus и по 2 особых элемента каждой категории (2 цвета, 2 темы, 2 живые рамки) активированы.',
+              fr: 'Félicitations ! Votre abonnement WChat UltraPlus et 2 éléments exclusifs de chaque catégorie (2 couleurs, 2 thèmes, 2 bordures animées) sont activés.',
+              zh: '恭喜！审核完成 — 您的 WChat UltraPlus 订阅及每类 2 项专属内容（2 种消息颜色、2 款消息主题、2 款动态边框）已激活。',
+              ja: 'おめでとうございます！確認が完了し、WChat UltraPlus と各カテゴリ2種の限定アイテム（カラー2種・テーマ2種・ライブ枠2種）が有効になりました。',
+              ar: 'تهانينا! اكتمل التحقق — تم تفعيل اشتراك WChat UltraPlus وعنصرين حصريين من كل فئة (لونان للرسائل، سمتان، وإطاران حيان).',
             },
             trimmed,
           )

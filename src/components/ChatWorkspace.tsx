@@ -84,11 +84,13 @@ import {
   MessageDeliveryState,
   MessageReplyMeta,
   MSG_THEME_CATALOG,
+  OrderReceiptPayload,
   PricingMap,
   PublicUser,
   RoomReceipts,
   UserMe,
 } from '../types';
+import { sendOrderReceiptEmail } from '../emailOtp';
 import { peekGoogleRedirectContext, signOutGoogle } from '../firebaseClient';
 import {
   LanguageSwitcher,
@@ -749,11 +751,19 @@ export function ChatWorkspace({
       if (stripeSession) {
         url.searchParams.delete('plus_stripe_session');
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-        apiFetch<{ ok: boolean; user: UserMe }>('/api/plus/confirm-stripe', {
+        apiFetch<{
+          ok: boolean;
+          user: UserMe;
+          alreadyProcessed?: boolean;
+          orderReceipt?: OrderReceiptPayload | null;
+        }>('/api/plus/confirm-stripe', {
           method: 'POST',
           body: JSON.stringify({ sessionId: stripeSession }),
         })
           .then((res) => {
+            if (res.orderReceipt?.email && !res.alreadyProcessed) {
+              void sendOrderReceiptEmail(res.orderReceipt).catch(() => {});
+            }
             setMe(res.user);
             meRef.current = res.user;
             onMeChangeRef.current(res.user);
