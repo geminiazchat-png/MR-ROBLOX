@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
+import { formatPhoneMask } from '../api';
 import { useTr } from '../i18n';
 import { PHONE_COUNTRIES } from '../types';
 import { CountryFlag } from './CountryFlag';
@@ -39,12 +40,13 @@ export function PhoneCountryInput({
   value,
   onChange,
   disabled = false,
-  placeholder = 'xxxxxxxx',
+  placeholder = 'xx-xxx-xx-xx',
   helperText,
   autoComplete = 'tel',
 }: PhoneCountryInputProps) {
   const tr = useTr();
   const { dialCode, local } = splitPhoneCountry(value);
+  const maskedLocal = formatPhoneMask(local);
   const selectedCountry =
     PHONE_COUNTRIES.find((c) => c.dialCode === dialCode) || PHONE_COUNTRIES[0];
   const [open, setOpen] = useState(false);
@@ -71,18 +73,18 @@ export function PhoneCountryInput({
   }, [open]);
 
   function handleCodeChange(nextDial: string) {
-    const cleanLocal = local.replace(/\s+/g, '');
+    const cleanLocal = formatPhoneMask(local);
     onChange(cleanLocal ? `${nextDial}${cleanLocal}` : '');
     setOpen(false);
   }
 
   function handleLocalChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const stripped = e.target.value.replace(/\s+/g, '');
-    if (!stripped) {
+    const nextMasked = formatPhoneMask(e.target.value, maskedLocal);
+    if (!nextMasked) {
       onChange('');
       return;
     }
-    onChange(`${dialCode}${stripped}`);
+    onChange(`${dialCode}${nextMasked}`);
   }
 
   return (
@@ -148,8 +150,10 @@ export function PhoneCountryInput({
         <input
           id={id}
           type="tel"
+          inputMode="numeric"
+          maxLength={12}
           disabled={disabled}
-          value={local}
+          value={maskedLocal}
           placeholder={placeholder}
           autoComplete={autoComplete}
           onKeyDown={(e) => {
@@ -161,12 +165,14 @@ export function PhoneCountryInput({
             const pasted = e.clipboardData.getData('text').replace(/\s+/g, '');
             const matched = SORTED_COUNTRIES.find((c) => pasted.startsWith(c.dialCode));
             if (matched) {
-              onChange(pasted);
+              const rest = formatPhoneMask(pasted.slice(matched.dialCode.length));
+              onChange(rest ? `${matched.dialCode}${rest}` : '');
             } else {
-              onChange(pasted ? `${dialCode}${pasted.replace(/^\+/, '')}` : '');
+              const rest = formatPhoneMask(pasted.replace(/^\+/, ''));
+              onChange(rest ? `${dialCode}${rest}` : '');
             }
           }}
-          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-colors focus:border-blue-600 focus:bg-white disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-white dark:focus:border-blue-500 dark:focus:bg-slate-900"
+          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono-num text-base sm:text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-colors focus:border-blue-600 focus:bg-white disabled:opacity-60 dark:border-slate-800 dark:bg-slate-900 dark:text-white dark:focus:border-blue-500 dark:focus:bg-slate-900"
         />
       </div>
       {helperText && (

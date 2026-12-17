@@ -761,3 +761,42 @@ export interface OrderReceiptPayload {
   price: string | number;
 }
 
+export type PromoDurationUnit = 'second' | 'minute' | 'hour' | 'day';
+
+export type TaskTargetType = 'user' | 'community';
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  description: string;
+  durationText: string;
+  rewardNova: number;
+  imageUrl: string;
+  actionUrl: string;
+  taskType: TaskTargetType;
+  robloxTargetId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TasksOverviewResponse {
+  tasks: TaskItem[];
+  dailyLimit: number;
+  completedTodayCount: number;
+  remainingToday: number;
+  limitReached: boolean;
+  completedTaskIds: string[];
+  dateKey: string;
+  resetsAtLabel: string;
+}
+
+export interface CompleteTaskResponse {
+  ok: boolean;
+  verified: boolean;
+  status: 'approved' | 'rejected';
+  rewardNova?: number;
+  error?: string;
+  robloxUserId?: string;
+  taskState?: TasksOverviewResponse;
+  user?: UserMe;
+}

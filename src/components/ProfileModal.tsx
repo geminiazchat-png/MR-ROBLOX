@@ -5,6 +5,7 @@ import {
   BellRing,
   Camera,
   Check,
+  ClipboardList,
   Clock,
   Copy,
   CreditCard,
@@ -87,6 +88,7 @@ import {
   PlusTier,
   PricingMap,
   PublicUser,
+  TasksOverviewResponse,
   ThemeMode,
   ThemeRequestRecord,
   ULTRAPLUS_UNLOCKED_BORDERS,
@@ -99,6 +101,7 @@ import { TEMP_PASSWORD_STORAGE_KEY } from './LoginScreen';
 import { MessageThemeFrame } from './MessageThemeFrame';
 import { NoSpaceInput } from './NoSpaceInput';
 import { PhoneCountryInput } from './PhoneCountryInput';
+import { TasksModal } from './TasksModal';
 import {
   NovaIcon,
   PlusBadge,
@@ -248,6 +251,10 @@ export function ProfileModal({
   const [novaPayBusy, setNovaPayBusy] = useState(false);
   const novaCheckoutRef = useRef<HTMLDivElement>(null);
 
+  // Görevlər (Tasks) Modal State
+  const [showTasksModal, setShowTasksModal] = useState(false);
+  const [tasksOverview, setTasksOverview] = useState<TasksOverviewResponse | null>(null);
+
   // Secret Promo Code & Friend NOVA Transfer State
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoBusy, setPromoBusy] = useState(false);
@@ -356,6 +363,10 @@ export function ProfileModal({
   }, [me.activeAvatarBorder]);
 
   useEffect(() => {
+    setPhone(me.phone);
+  }, [me.phone]);
+
+  useEffect(() => {
     const emailFormatOk = isValidComEmail(email.trim());
     const emailVerifiedReady =
       emailFormatOk &&
@@ -407,6 +418,10 @@ export function ProfileModal({
 
     apiFetch<{ pendingRequests: NovaPurchaseRequestRecord[] }>('/api/nova/status')
       .then((res) => setPendingNovaReqs(res.pendingRequests || []))
+      .catch(() => {});
+
+    apiFetch<TasksOverviewResponse>('/api/tasks')
+      .then((res) => setTasksOverview(res))
       .catch(() => {});
 
     if (!initialPricing || Object.keys(initialPricing).length === 0) {
@@ -1292,6 +1307,40 @@ export function ProfileModal({
           </div>
         )}
 
+        {!me.isGuest && (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/45 bg-gradient-to-r from-amber-500/12 via-orange-500/10 to-violet-500/10 px-4 py-3 dark:border-amber-400/35">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-white/85 text-amber-600 shadow-sm dark:bg-slate-900/85 dark:text-amber-300">
+                <ClipboardList className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold text-slate-900 dark:text-white">
+                  <span>{tr('Görevlər')}</span>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                    <NovaIcon sizeClass="h-3 w-3" />
+                    {tasksOverview
+                      ? `${tasksOverview.completedTodayCount}/${tasksOverview.dailyLimit}`
+                      : '0/2'}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-[11px] text-slate-600 dark:text-slate-300">
+                  {tasksOverview?.limitReached
+                    ? tr('Bugünkü limit dolub · 00:00-dan sonra yenilənir')
+                    : tr('Görevləri yerinə yetirin və əlavə NOVA qazanın')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTasksModal(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3.5 py-2 text-xs font-extrabold text-white shadow-sm transition hover:brightness-105"
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              <span>{tr('Görevlər')}</span>
+            </button>
+          </div>
+        )}
+
         <form onSubmit={handleSave} className="mt-5 space-y-5">
           {/* Avatar Section */}
           <div className="flex flex-wrap items-center gap-4">
@@ -1495,7 +1544,7 @@ export function ProfileModal({
                   value={phone}
                   onChange={setPhone}
                   disabled={!phoneEditable}
-                  placeholder="xxxxxxxx"
+                  placeholder="xx-xxx-xx-xx"
                 />
                 {me.role !== 'admin' && me.canChangePhone && me.phone && (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-xs text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
@@ -3742,6 +3791,16 @@ export function ProfileModal({
           )}
         </form>
       </motion.div>
+
+      {showTasksModal && !me.isGuest && (
+        <TasksModal
+          me={me}
+          initialState={tasksOverview}
+          onClose={() => setShowTasksModal(false)}
+          onUserUpdated={onUpdated}
+          onStateUpdated={setTasksOverview}
+        />
+      )}
     </div>
   );
 }

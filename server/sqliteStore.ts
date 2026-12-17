@@ -35,10 +35,15 @@ import {
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  TasksConfigRecord,
   ThemeRequestRecord,
   UserBordersRecord,
   UserNovaRecord,
   UserPlusRecord,
+  UserTaskProgressRecord,
+  buildDefaultTasksConfig,
+  buildTasksOverviewState,
+  normalizeTasksConfig,
 } from './store.ts';
 
 export function createSqliteStore(): ChatStore {
@@ -2394,5 +2399,145 @@ export function createSqliteStore(): ChatStore {
     async updateOtpChallenge(record) {
       await this.saveOtpChallenge(record);
     },
+
+    async getTasksConfig() {
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('tasks_config_v1') as { value: string } | undefined;
+      if (!row?.value) {
+        const seeded = buildDefaultTasksConfig();
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'tasks_config_v1',
+          JSON.stringify(seeded),
+        );
+        return seeded;
+      }
+      try {
+        return normalizeTasksConfig(JSON.parse(row.value));
+      } catch {
+        return buildDefaultTasksConfig();
+      }
+    },
+
+    async saveTasksConfig(config) {
+      const normalized = normalizeTasksConfig(config);
+      db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+        'tasks_config_v1',
+        JSON.stringify(normalized),
+      );
+      return normalized;
+    },
+
+    async getUserTaskOverview(userId, now = Date.now()) {
+      const config = await this.getTasksConfig();
+      const row = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get('user_task_progress_v1') as { value: string } | undefined;
+      let progressMap: Record<string, UserTaskProgressRecord> = {};
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            progressMap = parsed as Record<string, UserTaskProgressRecord>;
+          }
+        } catch {
+          progressMap = {};
+        }
+      }
+      return buildTasksOverviewState(config, progressMap[userId], now);
+    },
+
+    async completeUserTask(userId, taskId, now = Date.now()) {
+      const config = await this.getTasksConfig();
+      const task = config.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        return { ok: false, reason: 'not_found' as const };
+      }
+      const todayKey = getBakuDateKey(now);
+      const runTx = db.transaction(() => {
+        const pRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('user_task_progress_v1') as { value: string } | undefined;
+        let progressMap: Record<string, UserTaskProgressRecord> = {};
+        if (pRow?.value) {
+          try {
+            const parsed = JSON.parse(pRow.value);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              progressMap = parsed as Record<string, UserTaskProgressRecord>;
+            }
+          } catch {
+            progressMap = {};
+          }
+        }
+        const prev = progressMap[userId];
+        const prevCompletedIds = Array.isArray(prev?.completedTaskIds)
+          ? prev.completedTaskIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        if (prevCompletedIds.includes(taskId)) {
+          return {
+            ok: false as const,
+            reason: 'already_completed' as const,
+            state: buildTasksOverviewState(config, prev, now),
+          };
+        }
+        const completedToday =
+          prev && prev.dateKey === todayKey
+            ? Math.max(0, Math.floor(Number(prev.completedTodayCount || 0)))
+            : 0;
+        if (completedToday >= config.dailyLimit) {
+          return {
+            ok: false as const,
+            reason: 'daily_limit_reached' as const,
+            state: buildTasksOverviewState(config, prev, now),
+          };
+        }
+
+        const nextProgress: UserTaskProgressRecord = {
+          dateKey: todayKey,
+          completedTodayCount: completedToday + 1,
+          completedTaskIds: [...prevCompletedIds, taskId],
+          updatedAt: now,
+        };
+        progressMap[userId] = nextProgress;
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'user_task_progress_v1',
+          JSON.stringify(progressMap),
+        );
+
+        const nRow = db
+          .prepare('SELECT value FROM app_settings WHERE key = ?')
+          .get('user_nova_v1') as { value: string } | undefined;
+        let novaMap: Record<string, UserNovaRecord> = {};
+        if (nRow?.value) {
+          try {
+            const parsed = JSON.parse(nRow.value);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              novaMap = parsed as Record<string, UserNovaRecord>;
+            }
+          } catch {
+            novaMap = {};
+          }
+        }
+        const curNova = novaMap[userId] || createEmptyNovaRecord(now);
+        const rewardNova = Math.max(1, Math.floor(Number(task.rewardNova || 1)));
+        novaMap[userId] = {
+          ...curNova,
+          balance: Math.max(0, Math.floor(Number(curNova.balance || 0))) + rewardNova,
+          updatedAt: now,
+        };
+        db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(
+          'user_nova_v1',
+          JSON.stringify(novaMap),
+        );
+
+        return {
+          ok: true as const,
+          rewardNova,
+          state: buildTasksOverviewState(config, nextProgress, now),
+        };
+      });
+      return runTx();
+    },
   };
 }
+

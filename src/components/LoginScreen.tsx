@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertTriangle,
@@ -61,6 +61,9 @@ interface OtpQuotaResponse {
   limitReached: boolean;
   nextAllowedAt?: number;
   cooldownRemainingMs?: number;
+  loginLockActive?: boolean;
+  loginNextAllowedAt?: number;
+  loginCooldownRemainingMs?: number;
 }
 
 interface RegistrationStatusResponse {
@@ -151,11 +154,16 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [loginOtpChallengeId, setLoginOtpChallengeId] = useState<string | null>(null);
   const [loginOtpExpiresAt, setLoginOtpExpiresAt] = useState<number | null>(null);
   const [loginOtpRemainingMs, setLoginOtpRemainingMs] = useState<number>(0);
+  const [loginOtpCooldownUntil, setLoginOtpCooldownUntil] = useState<number>(0);
+  const [loginOtpCooldownRemainingMs, setLoginOtpCooldownRemainingMs] = useState<number>(0);
   const [loginOtpCode, setLoginOtpCode] = useState('');
   const [loginOtpSending, setLoginOtpSending] = useState(false);
   const [loginOtpVerifying, setLoginOtpVerifying] = useState(false);
+  const [loginPickingGoogle, setLoginPickingGoogle] = useState(false);
   const [loginVerifyError, setLoginVerifyError] = useState('');
   const [loginVerifyInfo, setLoginVerifyInfo] = useState('');
+  const loginOtpInputRef = useRef<HTMLInputElement | null>(null);
+  const loginVerifyBoxRef = useRef<HTMLDivElement | null>(null);
 
   // OTP Registration State
   const [regUsername, setRegUsername] = useState('');
@@ -205,6 +213,21 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       } else {
         setOtpCooldownUntil(0);
         setOtpCooldownRemainingMs(0);
+      }
+
+      if (q.loginLockActive) {
+        setLoginEmailVerifyRequired(true);
+      }
+      const loginCooldownMs = Math.max(
+        0,
+        q.loginCooldownRemainingMs ?? (q.loginNextAllowedAt ? q.loginNextAllowedAt - Date.now() : 0),
+      );
+      if (loginCooldownMs > 0) {
+        setLoginOtpCooldownUntil(q.loginNextAllowedAt || Date.now() + loginCooldownMs);
+        setLoginOtpCooldownRemainingMs(loginCooldownMs);
+      } else {
+        setLoginOtpCooldownUntil(0);
+        setLoginOtpCooldownRemainingMs(0);
       }
 
       const draft = readOtpDraft();
@@ -290,6 +313,24 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     const timer = window.setInterval(tick, 500);
     return () => window.clearInterval(timer);
   }, [otpCooldownUntil]);
+
+  // Live 30s login-unlock resend cooldown timer
+  useEffect(() => {
+    if (!loginOtpCooldownUntil || loginOtpCooldownUntil <= Date.now()) {
+      setLoginOtpCooldownRemainingMs(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, loginOtpCooldownUntil - Date.now());
+      setLoginOtpCooldownRemainingMs(left);
+      if (left <= 0) {
+        setLoginOtpCooldownUntil(0);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [loginOtpCooldownUntil]);
 
   useEffect(() => {
     if (!savedReq) {
@@ -400,6 +441,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       setAuthTab('login');
       setLoginMode('email');
       setEmailInput(picked.email);
+      setLoginVerifyEmail((prev) => prev || picked.email);
       setGooglePickedEmail(picked.email);
       setGoogleIdToken(picked.idToken);
     });
@@ -417,12 +459,31 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         return;
       }
       setEmailInput(picked.email);
+      setLoginVerifyEmail((prev) => prev || picked.email);
       setGooglePickedEmail(picked.email);
       setGoogleIdToken(picked.idToken);
       setPickingGoogle(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : tr('Google hesabı seçilə bilmədi'));
       setPickingGoogle(false);
+    }
+  }
+
+  async function handlePickGoogleForLoginVerify() {
+    setLoginVerifyError('');
+    setLoginPickingGoogle(true);
+    try {
+      const picked = await pickGmailWithGoogle('login');
+      if ('redirected' in picked) {
+        return;
+      }
+      setLoginVerifyEmail(picked.email);
+      setLoginPickingGoogle(false);
+    } catch (err: unknown) {
+      setLoginVerifyError(
+        err instanceof Error ? err.message : tr('Google hesabı seçilə bilmədi'),
+      );
+      setLoginPickingGoogle(false);
     }
   }
 
@@ -474,8 +535,13 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         if (loginMode === 'email' && isValidComEmail(emailInput.trim())) {
           setLoginVerifyEmail((prev) => prev || emailInput.trim().toLowerCase());
         }
+        setError('');
+        window.setTimeout(() => {
+          loginVerifyBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 80);
+      } else {
+        setError(err instanceof Error ? err.message : tr('Giriş zamanı xəta baş verdi'));
       }
-      setError(err instanceof Error ? err.message : tr('Giriş zamanı xəta baş verdi'));
     } finally {
       setLoading(false);
     }
@@ -495,10 +561,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       return;
     }
 
-    if (otpCooldownRemainingMs > 0) {
+    if (loginOtpCooldownRemainingMs > 0) {
       setLoginVerifyError(
         tr('Növbəti OTP kodu üçün {time} gözləyin.', {
-          time: formatCountdownMmSs(otpCooldownRemainingMs),
+          time: formatCountdownMmSs(loginOtpCooldownRemainingMs),
         }),
       );
       return;
@@ -546,8 +612,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         if (payload.cooldownActive) {
           const until =
             payload.nextAllowedAt || Date.now() + Math.max(0, payload.cooldownRemainingMs || 0);
-          setOtpCooldownUntil(until);
-          setOtpCooldownRemainingMs(Math.max(0, until - Date.now()));
+          setLoginOtpCooldownUntil(until);
+          setLoginOtpCooldownRemainingMs(Math.max(0, until - Date.now()));
           setLoginVerifyError(
             payload.error
               ? localizeServerMessage(payload.error, lang)
@@ -601,8 +667,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         limitReached: (payload.remaining ?? 0) <= 0,
       });
       if (payload.nextAllowedAt && payload.nextAllowedAt > Date.now()) {
-        setOtpCooldownUntil(payload.nextAllowedAt);
-        setOtpCooldownRemainingMs(
+        setLoginOtpCooldownUntil(payload.nextAllowedAt);
+        setLoginOtpCooldownRemainingMs(
           payload.cooldownRemainingMs ?? Math.max(0, payload.nextAllowedAt - Date.now()),
         );
       }
@@ -616,6 +682,9 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           clock: formatOtpExpiryClock(payload.expiresAt),
         }),
       );
+      window.setTimeout(() => {
+        loginOtpInputRef.current?.focus();
+      }, 60);
     } catch (err: unknown) {
       setLoginVerifyError(
         err instanceof Error
@@ -1189,7 +1258,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                         label={t.phoneLabel}
                         value={phoneInput}
                         onChange={setPhoneInput}
-                        placeholder="xxxxxxxx"
+                        placeholder="xx-xxx-xx-xx"
                         autoComplete="tel"
                       />
                       <NoSpaceInput
@@ -1281,192 +1350,13 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   </div>
                 </label>
 
-                {error && (
+                {error && !loginEmailVerifyRequired && (
                   <motion.div
                     initial={{ opacity: 0, y: -4 }}
                     animate={{ opacity: 1, y: 0 }}
                     className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
                   >
                     {error}
-                  </motion.div>
-                )}
-
-                {loginEmailVerifyRequired && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs dark:border-amber-700/60 dark:bg-amber-950/35"
-                  >
-                    <div className="flex items-start gap-2 font-bold text-amber-800 dark:text-amber-200">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-                      <span>
-                        {tr('5 dəfə istifadəçi adı və ya şifrə səhv daxil edildi. Hesaba giriş etmək üçün «Gmail-ə kod göndər» düyməsinə basıb hesabınızı doğrulayın.')}
-                      </span>
-                    </div>
-
-                    {!loginOtpChallengeId ? (
-                      <div className="space-y-2.5">
-                        <NoSpaceInput
-                          id="login-verify-email"
-                          label={t.gmailLabel}
-                          type="email"
-                          value={loginVerifyEmail}
-                          onChange={setLoginVerifyEmail}
-                          placeholder="xxxxxxxx@gmail.com"
-                          autoComplete="email"
-                          icon={<Mail className="h-4 w-4" />}
-                        />
-
-                        {loginVerifyError && (
-                          <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                            {loginVerifyError}
-                          </div>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={
-                            loginOtpSending ||
-                            Boolean(quota?.limitReached) ||
-                            otpCooldownRemainingMs > 0
-                          }
-                          onClick={handleSendLoginOtp}
-                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-amber-700 disabled:opacity-60"
-                        >
-                          <Mail className="h-4 w-4" />
-                          <span>
-                            {loginOtpSending
-                              ? tr('Göndərilir...')
-                              : otpCooldownRemainingMs > 0
-                                ? tr('Növbəti kod üçün: {time}', {
-                                    time: formatCountdownMmSs(otpCooldownRemainingMs),
-                                  })
-                                : tr('Gmail-ə kod göndər')}
-                          </span>
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-300/70 bg-blue-50/80 px-3 py-2 text-[11px] font-bold text-slate-800 dark:border-blue-500/40 dark:bg-blue-950/40 dark:text-slate-100">
-                          <span>
-                            {loginOtpRemainingMs <= 0
-                              ? tr('Kodun müddəti bitdi')
-                              : tr('OTP Doğrulama')}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white">
-                            <Clock className="h-3 w-3" />
-                            {formatCountdownMmSs(loginOtpRemainingMs)}
-                          </span>
-                        </div>
-
-                        {loginVerifyInfo && loginOtpRemainingMs > 0 && (
-                          <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300">
-                            {loginVerifyInfo}
-                          </div>
-                        )}
-
-                        <input
-                          id="login-verify-otp-code"
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={8}
-                          autoComplete="one-time-code"
-                          disabled={loginOtpRemainingMs <= 0}
-                          value={loginOtpCode}
-                          onKeyDown={(e) => {
-                            if (e.key === ' ') e.preventDefault();
-                          }}
-                          onChange={(e) =>
-                            setLoginOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))
-                          }
-                          placeholder="00000000"
-                          className="w-full rounded-xl border border-slate-300 bg-white py-2.5 px-3 text-center font-mono-num text-base font-extrabold tracking-[0.26em] text-slate-900 caret-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:caret-white dark:placeholder:text-slate-500"
-                        />
-
-                        {loginVerifyError && (
-                          <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                            {loginVerifyError}
-                          </div>
-                        )}
-
-                        {loginOtpRemainingMs > 0 ? (
-                          <button
-                            type="button"
-                            disabled={loginOtpVerifying || loginOtpCode.length !== 8}
-                            onClick={handleVerifyLoginOtp}
-                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
-                          >
-                            <CheckCircle2 className="h-4 w-4" />
-                            <span>
-                              {loginOtpVerifying
-                                ? tr('Yoxlanılır...')
-                                : tr('Kodu təsdiqlə və daxil ol')}
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={
-                              loginOtpSending ||
-                              Boolean(quota?.limitReached) ||
-                              otpCooldownRemainingMs > 0
-                            }
-                            onClick={handleSendLoginOtp}
-                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-60"
-                          >
-                            <RefreshCw
-                              className={`h-4 w-4 ${loginOtpSending ? 'animate-spin' : ''}`}
-                            />
-                            <span>
-                              {loginOtpSending
-                                ? tr('Göndərilir...')
-                                : otpCooldownRemainingMs > 0
-                                  ? tr('Gözləyin ({time})', {
-                                      time: formatCountdownMmSs(otpCooldownRemainingMs),
-                                    })
-                                  : tr('Gmail-ə kod göndər')}
-                            </span>
-                          </button>
-                        )}
-
-                        <div className="flex items-center justify-between text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLoginOtpChallengeId(null);
-                              setLoginOtpExpiresAt(null);
-                              setLoginOtpCode('');
-                              setLoginVerifyError('');
-                              setLoginVerifyInfo('');
-                            }}
-                            className="font-semibold text-slate-600 hover:underline dark:text-slate-300"
-                          >
-                            {tr('← Gmail-i dəyiş')}
-                          </button>
-                          {loginOtpRemainingMs > 0 && (
-                            <button
-                              type="button"
-                              disabled={
-                                loginOtpSending ||
-                                Boolean(quota?.limitReached) ||
-                                otpCooldownRemainingMs > 0
-                              }
-                              onClick={handleSendLoginOtp}
-                              className="font-mono-num font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
-                            >
-                              {loginOtpSending
-                                ? tr('Göndərilir...')
-                                : otpCooldownRemainingMs > 0
-                                  ? tr('Yenidən göndər ({time})', {
-                                      time: formatCountdownMmSs(otpCooldownRemainingMs),
-                                    })
-                                  : tr('Yenidən kod göndər')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
                   </motion.div>
                 )}
 
@@ -1481,6 +1371,159 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   <ArrowRight className="h-4 w-4" />
                 </motion.button>
               </form>
+
+              {loginEmailVerifyRequired && (
+                <motion.div
+                  ref={loginVerifyBoxRef}
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="mt-4 space-y-3 rounded-2xl border border-amber-300 bg-amber-50/95 p-4 text-xs shadow-sm dark:border-amber-700/70 dark:bg-amber-950/45"
+                >
+                  <div className="flex items-start gap-2 font-bold text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                    <span>
+                      {tr('5 dəfə istifadəçi adı və ya şifrə səhv daxil edildi. Hesaba giriş etmək üçün «Gmail-ə kod göndər» düyməsinə basıb hesabınızı doğrulayın.')}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={loginPickingGoogle}
+                      onClick={handlePickGoogleForLoginVerify}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-xs transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:hover:bg-slate-800"
+                    >
+                      <GoogleLogo className="h-4 w-4 shrink-0" />
+                      <span>{loginPickingGoogle ? t.pickingGoogleBtn : t.pickGoogleBtn}</span>
+                    </button>
+
+                    <div
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSendLoginOtp();
+                        }
+                      }}
+                    >
+                      <NoSpaceInput
+                        id="login-verify-email"
+                        label={t.gmailLabel}
+                        type="email"
+                        value={loginVerifyEmail}
+                        onChange={setLoginVerifyEmail}
+                        placeholder="xxxxxxxx@gmail.com"
+                        autoComplete="email"
+                        icon={<Mail className="h-4 w-4" />}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={
+                        loginOtpSending ||
+                        Boolean(quota?.limitReached) ||
+                        loginOtpCooldownRemainingMs > 0
+                      }
+                      onClick={handleSendLoginOtp}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-amber-700 disabled:opacity-60"
+                    >
+                      <Mail className="h-4 w-4" />
+                      <span>
+                        {loginOtpSending
+                          ? tr('Göndərilir...')
+                          : loginOtpCooldownRemainingMs > 0
+                            ? tr('Növbəti kod üçün: {time}', {
+                                time: formatCountdownMmSs(loginOtpCooldownRemainingMs),
+                              })
+                            : loginOtpChallengeId
+                              ? tr('Yenidən kod göndər')
+                              : tr('Gmail-ə kod göndər')}
+                      </span>
+                    </button>
+
+                    {loginOtpChallengeId && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-blue-300/70 bg-blue-50/85 px-3 py-2 text-[11px] font-bold text-slate-800 dark:border-blue-500/40 dark:bg-blue-950/40 dark:text-slate-100">
+                        <span>
+                          {loginOtpRemainingMs <= 0
+                            ? tr('Kodun müddəti bitdi')
+                            : tr('OTP Doğrulama')}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-0.5 font-mono-num text-[11px] font-extrabold text-white">
+                          <Clock className="h-3 w-3" />
+                          {formatCountdownMmSs(loginOtpRemainingMs)}
+                        </span>
+                      </div>
+                    )}
+
+                    {loginVerifyInfo && (!loginOtpChallengeId || loginOtpRemainingMs > 0) && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] font-semibold text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/35 dark:text-emerald-300">
+                        {loginVerifyInfo}
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5 pt-0.5">
+                      <label
+                        htmlFor="login-verify-otp-code"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        {tr('8 rəqəmli OTP kodu')}
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          ref={loginOtpInputRef}
+                          id="login-verify-otp-code"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={8}
+                          autoComplete="one-time-code"
+                          disabled={Boolean(loginOtpChallengeId) && loginOtpRemainingMs <= 0}
+                          value={loginOtpCode}
+                          onKeyDown={(e) => {
+                            if (e.key === ' ') {
+                              e.preventDefault();
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleVerifyLoginOtp();
+                            }
+                          }}
+                          onChange={(e) =>
+                            setLoginOtpCode(e.target.value.replace(/\D/g, '').slice(0, 8))
+                          }
+                          placeholder="00000000"
+                          className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-center font-mono-num text-base font-extrabold tracking-[0.26em] text-slate-900 caret-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:caret-white dark:placeholder:text-slate-500"
+                        />
+                      </div>
+                    </div>
+
+                    {loginVerifyError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                        {loginVerifyError}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={
+                        loginOtpVerifying ||
+                        !loginOtpChallengeId ||
+                        loginOtpRemainingMs <= 0 ||
+                        loginOtpCode.length !== 8
+                      }
+                      onClick={handleVerifyLoginOtp}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>
+                        {loginOtpVerifying
+                          ? tr('Yoxlanılır...')
+                          : tr('Kodu təsdiqlə və daxil ol')}
+                      </span>
+                    </button>
+                  </div>
+                </motion.div>
+              )}
             </>
           ) : authTab === 'register' ? (
             <>

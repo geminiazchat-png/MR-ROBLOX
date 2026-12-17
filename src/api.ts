@@ -5,6 +5,7 @@ import {
   localizeServerMessage,
   translateText,
 } from './i18n';
+import { PHONE_COUNTRIES } from './types';
 
 export const ASSETS = {
   logo: '/wchat-logo.png',
@@ -292,6 +293,23 @@ export function formatPhoneMask(raw: string, prevValue = ''): string {
   if (digits.length < 7) return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-${digits.slice(5)}`;
   if (digits.length === 7) return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-${digits.slice(5, 7)}-`;
   return `${digits.slice(0, 2)}-${digits.slice(2, 5)}-${digits.slice(5, 7)}-${digits.slice(7, 9)}`;
+}
+
+const SORTED_DIAL_CODES = [...PHONE_COUNTRIES].sort(
+  (a, b) => b.dialCode.length - a.dialCode.length,
+);
+
+export function formatPhoneDisplay(raw: string): string {
+  const clean = String(raw || '').replace(/\s+/g, '');
+  if (!clean) return '';
+  for (const c of SORTED_DIAL_CODES) {
+    if (clean.startsWith(c.dialCode)) {
+      const localMasked = formatPhoneMask(clean.slice(c.dialCode.length)).replace(/-+$/, '');
+      return localMasked ? `${c.dialCode} ${localMasked}` : c.dialCode;
+    }
+  }
+  const masked = formatPhoneMask(clean).replace(/-+$/, '');
+  return masked || clean;
 }
 
 export function formatTime(ts: number): string {

@@ -11,6 +11,7 @@ import {
   normalizeUsernameForLookup,
   verifyPassword,
 } from './crypto.ts';
+import { verifyRobloxTaskCompletion } from './robloxVerify.ts';
 import {
   ALL_BORDER_IDS,
   ALL_MSG_THEME_IDS,
@@ -59,6 +60,8 @@ import {
   RoScrollPostRow,
   sanitizeBadgeList,
   sanitizeUser,
+  DEFAULT_TASK_IMAGE_URL,
+  TaskItem,
   ThemeRequestRecord,
   ULTRAPLUS_INTRO_PRICE_AZN,
   ULTRAPLUS_REGULAR_PRICE_AZN,
@@ -161,6 +164,7 @@ function clearSessionCookie(req: express.Request, res: express.Response) {
 function isValidMediaUrl(url: unknown): url is string {
   if (typeof url !== 'string' || !url) return false;
   if (
+    url === '/wchat-logo.png' ||
     url.startsWith('/uploads/') ||
     url.startsWith('/src/assets/images/') ||
     url.startsWith('/assets/')
@@ -346,7 +350,35 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
   function clearFailedLoginAttempts(keys: string[]): void {
     for (const k of keys) {
       failedLoginMap.delete(k);
+      loginOtpCooldownMap.delete(k);
     }
+  }
+
+  const LOGIN_OTP_COOLDOWN_MS = 30_000;
+  const loginOtpCooldownMap = new Map<string, number>();
+
+  function getLoginOtpCooldown(keys: string[], now = Date.now()): { nextAllowedAt: number; cooldownRemainingMs: number } {
+    let nextAllowedAt = 0;
+    for (const k of keys) {
+      const until = loginOtpCooldownMap.get(k) || 0;
+      if (until > now && until > nextAllowedAt) {
+        nextAllowedAt = until;
+      } else if (until > 0 && until <= now) {
+        loginOtpCooldownMap.delete(k);
+      }
+    }
+    return {
+      nextAllowedAt,
+      cooldownRemainingMs: Math.max(0, nextAllowedAt - now),
+    };
+  }
+
+  function recordLoginOtpCooldown(keys: string[], now = Date.now()): { nextAllowedAt: number; cooldownRemainingMs: number } {
+    const nextAllowedAt = now + LOGIN_OTP_COOLDOWN_MS;
+    for (const k of keys) {
+      loginOtpCooldownMap.set(k, nextAllowedAt);
+    }
+    return { nextAllowedAt, cooldownRemainingMs: LOGIN_OTP_COOLDOWN_MS };
   }
 
   let plusExpirySweepPromise: Promise<Set<string>> | null = null;
@@ -929,6 +961,8 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getOtpDailyQuota(now),
         store.getOtpDeviceCooldown(deviceKeys, now),
       ]);
+      const loginLockActive = getFailedLoginCount(deviceKeys, now) >= FAILED_LOGIN_THRESHOLD;
+      const loginCooldown = getLoginOtpCooldown(deviceKeys, now);
       res.json({
         dateKey: quota.dateKey,
         count: quota.count,
@@ -937,6 +971,9 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         limitReached: quota.remaining <= 0,
         nextAllowedAt: cooldown.nextAllowedAt,
         cooldownRemainingMs: cooldown.cooldownRemainingMs,
+        loginLockActive,
+        loginNextAllowedAt: loginCooldown.nextAllowedAt,
+        loginCooldownRemainingMs: loginCooldown.cooldownRemainingMs,
       });
     }),
   );
@@ -1473,7 +1510,89 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         return;
       }
 
-      await issueEmailOtpChallenge(`__login__:${matchedUser.id}`, cleanEmail, vKey, req, res);
+      const now = Date.now();
+      const deviceKeys = resolveOtpDeviceKeys(req, res, vKey);
+      const loginCooldown = getLoginOtpCooldown(deviceKeys, now);
+      if (loginCooldown.cooldownRemainingMs > 0) {
+        res.status(429).json({
+          cooldownActive: true,
+          nextAllowedAt: loginCooldown.nextAllowedAt,
+          cooldownRemainingMs: loginCooldown.cooldownRemainingMs,
+          error: 'Növbəti OTP kodu göndərmək üçün gözləmə müddəti hələ bitməyib',
+        });
+        return;
+      }
+
+      const quota = await store.getOtpDailyQuota(now);
+      if (quota.remaining <= 0) {
+        res.status(429).json({
+          limitReached: true,
+          dateKey: quota.dateKey,
+          count: quota.count,
+          limit: quota.limit,
+          remaining: 0,
+          error: 'Bu gün limit bittiği için yarın OTP doğrulamayı yapmalısınız',
+        });
+        return;
+      }
+
+      let passcode = '';
+      let issuedDigest = '';
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const candidate = String(crypto.randomInt(10_000_000, 100_000_000));
+        const digest = computeIssuedOtpDigest(candidate, vKey);
+        if (!(await store.isOtpCodeIssued(digest))) {
+          passcode = candidate;
+          issuedDigest = digest;
+          break;
+        }
+      }
+      if (!passcode) {
+        passcode = String(crypto.randomInt(10_000_000, 100_000_000));
+        issuedDigest = computeIssuedOtpDigest(passcode, vKey);
+      }
+      await store.recordOtpCodeIssued(issuedDigest);
+
+      const challengeId = `otp-${crypto.randomUUID()}`;
+      const expiresAt = now + OTP_EXPIRY_MS;
+      const challenge: OtpChallengeRecord = {
+        id: challengeId,
+        username: `__login__:${matchedUser.id}`,
+        email: cleanEmail,
+        codeHash: computeOtpCodeHash(challengeId, passcode, vKey),
+        expiresAt,
+        createdAt: now,
+        attempts: 0,
+        used: false,
+      };
+      await store.saveOtpChallenge(challenge);
+      const nextCooldown = recordLoginOtpCooldown(deviceKeys, now);
+
+      let timeText = '';
+      try {
+        timeText = new Intl.DateTimeFormat('az-AZ', {
+          timeZone: 'Asia/Baku',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).format(new Date(expiresAt));
+      } catch {
+        timeText = new Date(expiresAt).toISOString().slice(11, 16);
+      }
+
+      res.json({
+        ok: true,
+        challengeId,
+        passcode,
+        expiresAt,
+        timeText,
+        dateKey: quota.dateKey,
+        count: quota.count,
+        limit: OTP_DAILY_LIMIT,
+        remaining: quota.remaining,
+        nextAllowedAt: nextCooldown.nextAllowedAt,
+        cooldownRemainingMs: nextCooldown.cooldownRemainingMs,
+      });
     }),
   );
 
@@ -3194,6 +3313,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         groups,
         phoneRequests,
         roscroll,
+        tasksConfig,
       ] = await Promise.all([
         store.getVaultKey(),
         store.getAllUsers(),
@@ -3206,6 +3326,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         store.getAllGroups(),
         store.getAllPhoneRequestsWithUsers(),
         buildAdminRoScrollOverview(),
+        store.getTasksConfig(),
       ]);
       const users = usersRaw.map((u) => ({
         ...sanitizeWithEnrich(u, enrich),
@@ -3239,6 +3360,7 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
         })),
         pricing: buildPricingSnapshot(enrich.priceOverrides, now),
         roscroll,
+        tasksConfig,
       });
     }),
   );
@@ -5962,7 +6084,13 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           res.status(400).json({ error: 'Müddət minimum 1 olmalıdır' });
           return;
         }
-        const unitMs = durationUnit === 'day' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000;
+        const resolveUnitMs = (u: unknown) => {
+          if (u === 'second') return 1000;
+          if (u === 'minute') return 60 * 1000;
+          if (u === 'day') return 24 * 60 * 60 * 1000;
+          return 60 * 60 * 1000;
+        };
+        const unitMs = resolveUnitMs(durationUnit);
         nextPromoPrice = Number(pNum.toFixed(2));
         nextPromoExpiresAt = now + Math.round(durVal * unitMs);
       }
@@ -5997,7 +6125,15 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           res.status(400).json({ error: 'Müddət minimum 1 olmalıdır' });
           return;
         }
-        const unitMs = (novaDurationUnit ?? durationUnit) === 'day' ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000;
+        const rawUnit = novaDurationUnit ?? durationUnit;
+        const unitMs =
+          rawUnit === 'second'
+            ? 1000
+            : rawUnit === 'minute'
+              ? 60 * 1000
+              : rawUnit === 'day'
+                ? 24 * 60 * 60 * 1000
+                : 60 * 60 * 1000;
         nextPromoNova = pnNum;
         nextPromoNovaExpiresAt = now + Math.round(durVal * unitMs);
       }
@@ -6987,6 +7123,329 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
           createdAt: now,
         },
       });
+    }),
+  );
+
+  // --- GÖREVLƏR (TASKS) FOR EARNING NOVA + ADMIN TASK MANAGEMENT ---
+  app.get(
+    '/api/tasks',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
+      const state = await store.getUserTaskOverview(authUser.id, Date.now());
+      res.json(state);
+    }),
+  );
+
+  app.post(
+    '/api/tasks/:id/complete',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
+      const taskId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!taskId) {
+        res.status(400).json({ error: 'Görev seçilməyib' });
+        return;
+      }
+
+      const now = Date.now();
+      const overviewBefore = await store.getUserTaskOverview(authUser.id, now);
+      const task = overviewBefore.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        res.status(404).json({ error: 'Görev tapılmadı' });
+        return;
+      }
+      if (overviewBefore.completedTaskIds.includes(taskId)) {
+        res.status(409).json({
+          error: 'Bu görevi artıq tamamlamısınız.',
+          taskState: overviewBefore,
+        });
+        return;
+      }
+      if (overviewBefore.limitReached) {
+        res.status(429).json({
+          error: 'Gündəlik görev limitiniz dolub. Növbəti görevlər gecə saat 00:00-dan sonra açılacaq.',
+          taskState: overviewBefore,
+        });
+        return;
+      }
+
+      const robloxUsername =
+        typeof req.body?.robloxUsername === 'string' ? req.body.robloxUsername.trim() : '';
+      const verifyResult = await verifyRobloxTaskCompletion({
+        robloxUsername,
+        taskType: task.taskType === 'community' ? 'community' : 'user',
+        robloxTargetId: task.robloxTargetId,
+      });
+
+      if (!verifyResult.verified) {
+        res.json({
+          ok: false,
+          verified: false,
+          status: 'rejected',
+          error: verifyResult.message,
+          robloxUserId: verifyResult.robloxUserId,
+          taskState: overviewBefore,
+        });
+        return;
+      }
+
+      const result = await store.completeUserTask(authUser.id, taskId, Date.now());
+      if (!result.ok) {
+        if (result.reason === 'not_found') {
+          res.status(404).json({ error: 'Görev tapılmadı' });
+          return;
+        }
+        if (result.reason === 'already_completed') {
+          res.status(409).json({
+            error: 'Bu görevi artıq tamamlamısınız.',
+            taskState: result.state,
+          });
+          return;
+        }
+        if (result.reason === 'daily_limit_reached') {
+          res.status(429).json({
+            error: 'Gündəlik görev limitiniz dolub. Növbəti görevlər gecə saat 00:00-dan sonra açılacaq.',
+            taskState: result.state,
+          });
+          return;
+        }
+        res.status(400).json({ error: 'Görev tamamlana bilmədi' });
+        return;
+      }
+
+      const enrich = await getUserEnrichmentMaps();
+      const sanitized = sanitizeWithEnrich(authUser, enrich);
+      bgBroadcast(broadcastDirectoryUpdate());
+      bgBroadcast(realtime.sendToUser(authUser.id, { type: 'me:updated', user: sanitized }));
+
+      res.json({
+        ok: true,
+        verified: true,
+        status: 'approved',
+        rewardNova: result.rewardNova ?? 0,
+        robloxUserId: verifyResult.robloxUserId,
+        taskState: result.state,
+        user: sanitized,
+      });
+    }),
+  );
+
+  app.get(
+    '/api/admin/tasks',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (_req, res) => {
+      const tasksConfig = await store.getTasksConfig();
+      res.json({ tasksConfig });
+    }),
+  );
+
+  app.post(
+    '/api/admin/tasks/settings',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const rawLimit = Number(req.body?.dailyLimit);
+      if (!Number.isFinite(rawLimit) || rawLimit < 1 || rawLimit > 50) {
+        res.status(400).json({ error: 'Gündəlik görev limiti 1 ilə 50 arasında olmalıdır' });
+        return;
+      }
+      const prev = await store.getTasksConfig();
+      const next = await store.saveTasksConfig({
+        ...prev,
+        dailyLimit: Math.floor(rawLimit),
+        updatedAt: Date.now(),
+      });
+      bgBroadcast(realtime.broadcastAll({ type: 'tasks:updated' }));
+      res.json({ ok: true, tasksConfig: next });
+    }),
+  );
+
+  app.post(
+    '/api/admin/tasks',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const description =
+        typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+      const durationText =
+        typeof req.body?.durationText === 'string' ? req.body.durationText.trim() : '';
+      const rawActionUrl =
+        typeof req.body?.actionUrl === 'string' ? req.body.actionUrl.trim() : '';
+      const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+      const rewardNova = Math.floor(Number(req.body?.rewardNova));
+      const taskType = req.body?.taskType === 'community' ? 'community' : 'user';
+      const robloxTargetId =
+        typeof req.body?.robloxTargetId === 'string'
+          ? req.body.robloxTargetId.replace(/\D/g, '').trim()
+          : '';
+
+      if (!title || title.length > 140) {
+        res.status(400).json({ error: 'Görev başlığı 1–140 simvol olmalıdır' });
+        return;
+      }
+      if (!Number.isFinite(rewardNova) || rewardNova < 1 || rewardNova > 10000) {
+        res.status(400).json({ error: 'Veriləcək NOVA miqdarı ən azı 1 olmalıdır' });
+        return;
+      }
+      if (!robloxTargetId || !/^\d{1,20}$/.test(robloxTargetId)) {
+        res.status(400).json({
+          error:
+            taskType === 'community'
+              ? 'Roblox topluluq ID-sini düzgün daxil edin (yalnız rəqəmlər).'
+              : 'Roblox istifadəçi ID-sini düzgün daxil edin (yalnız rəqəmlər).',
+        });
+        return;
+      }
+
+      const defaultDirectUrl =
+        taskType === 'community'
+          ? `https://www.roblox.com/communities/${robloxTargetId}`
+          : `https://www.roblox.com/users/${robloxTargetId}/profile`;
+      const safeImageUrl =
+        imageUrl && isValidMediaUrl(imageUrl) ? imageUrl : DEFAULT_TASK_IMAGE_URL;
+
+      const now = Date.now();
+      const newTask: TaskItem = {
+        id: `task-${crypto.randomUUID().slice(0, 12)}`,
+        title,
+        description: description.slice(0, 400),
+        durationText: (durationText || '3-5 dəqiqə').slice(0, 60),
+        rewardNova,
+        imageUrl: safeImageUrl,
+        actionUrl: (rawActionUrl || defaultDirectUrl).slice(0, 500),
+        taskType,
+        robloxTargetId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const prev = await store.getTasksConfig();
+      const next = await store.saveTasksConfig({
+        ...prev,
+        tasks: [newTask, ...prev.tasks],
+        updatedAt: now,
+      });
+      bgBroadcast(realtime.broadcastAll({ type: 'tasks:updated' }));
+      res.status(201).json({ ok: true, task: newTask, tasksConfig: next });
+    }),
+  );
+
+  app.put(
+    '/api/admin/tasks/:id',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const taskId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const prev = await store.getTasksConfig();
+      const idx = prev.tasks.findIndex((t) => t.id === taskId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Görev tapılmadı' });
+        return;
+      }
+      const existing = prev.tasks[idx];
+      const title =
+        typeof req.body?.title === 'string' ? req.body.title.trim() : existing.title;
+      const description =
+        typeof req.body?.description === 'string'
+          ? req.body.description.trim()
+          : existing.description;
+      const durationText =
+        typeof req.body?.durationText === 'string'
+          ? req.body.durationText.trim()
+          : existing.durationText;
+      const actionUrl =
+        typeof req.body?.actionUrl === 'string'
+          ? req.body.actionUrl.trim()
+          : existing.actionUrl;
+      const rawImageUrl =
+        typeof req.body?.imageUrl === 'string' && req.body.imageUrl.trim()
+          ? req.body.imageUrl.trim()
+          : existing.imageUrl;
+      const imageUrl = isValidMediaUrl(rawImageUrl) ? rawImageUrl : existing.imageUrl;
+      const rewardNova =
+        req.body?.rewardNova !== undefined
+          ? Math.floor(Number(req.body.rewardNova))
+          : existing.rewardNova;
+      const taskType =
+        req.body?.taskType === 'community' || req.body?.taskType === 'user'
+          ? req.body.taskType
+          : existing.taskType || 'user';
+      const robloxTargetId =
+        req.body?.robloxTargetId !== undefined
+          ? String(req.body.robloxTargetId).replace(/\D/g, '').trim()
+          : existing.robloxTargetId;
+
+      if (!title || title.length > 140) {
+        res.status(400).json({ error: 'Görev başlığı 1–140 simvol olmalıdır' });
+        return;
+      }
+      if (!Number.isFinite(rewardNova) || rewardNova < 1 || rewardNova > 10000) {
+        res.status(400).json({ error: 'Veriləcək NOVA miqdarı ən azı 1 olmalıdır' });
+        return;
+      }
+      if (!robloxTargetId || !/^\d{1,20}$/.test(robloxTargetId)) {
+        res.status(400).json({
+          error:
+            taskType === 'community'
+              ? 'Roblox topluluq ID-sini düzgün daxil edin (yalnız rəqəmlər).'
+              : 'Roblox istifadəçi ID-sini düzgün daxil edin (yalnız rəqəmlər).',
+        });
+        return;
+      }
+
+      const defaultDirectUrl =
+        taskType === 'community'
+          ? `https://www.roblox.com/communities/${robloxTargetId}`
+          : `https://www.roblox.com/users/${robloxTargetId}/profile`;
+
+      const now = Date.now();
+      const updatedTask: TaskItem = {
+        ...existing,
+        title,
+        description: description.slice(0, 400),
+        durationText: (durationText || '3-5 dəqiqə').slice(0, 60),
+        rewardNova,
+        imageUrl,
+        actionUrl: (actionUrl || defaultDirectUrl).slice(0, 500),
+        taskType,
+        robloxTargetId,
+        updatedAt: now,
+      };
+      const nextTasks = [...prev.tasks];
+      nextTasks[idx] = updatedTask;
+      const next = await store.saveTasksConfig({
+        ...prev,
+        tasks: nextTasks,
+        updatedAt: now,
+      });
+      bgBroadcast(realtime.broadcastAll({ type: 'tasks:updated' }));
+      res.json({ ok: true, task: updatedTask, tasksConfig: next });
+    }),
+  );
+
+  app.delete(
+    '/api/admin/tasks/:id',
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      const taskId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const prev = await store.getTasksConfig();
+      const nextTasks = prev.tasks.filter((t) => t.id !== taskId);
+      if (nextTasks.length === prev.tasks.length) {
+        res.status(404).json({ error: 'Görev tapılmadı' });
+        return;
+      }
+      const next = await store.saveTasksConfig({
+        ...prev,
+        tasks: nextTasks,
+        updatedAt: Date.now(),
+      });
+      bgBroadcast(realtime.broadcastAll({ type: 'tasks:updated' }));
+      res.json({ ok: true, tasksConfig: next });
     }),
   );
 

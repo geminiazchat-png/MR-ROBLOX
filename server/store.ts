@@ -707,6 +707,20 @@ export interface ChatStore {
   getOtpChallenge(id: string): Promise<OtpChallengeRecord | null>;
   saveOtpChallenge(record: OtpChallengeRecord): Promise<void>;
   updateOtpChallenge(record: OtpChallengeRecord): Promise<void>;
+
+  getTasksConfig(): Promise<TasksConfigRecord>;
+  saveTasksConfig(config: TasksConfigRecord): Promise<TasksConfigRecord>;
+  getUserTaskOverview(userId: string, now?: number): Promise<TasksOverviewState>;
+  completeUserTask(
+    userId: string,
+    taskId: string,
+    now?: number,
+  ): Promise<{
+    ok: boolean;
+    reason?: 'not_found' | 'already_completed' | 'daily_limit_reached';
+    rewardNova?: number;
+    state?: TasksOverviewState;
+  }>;
 }
 
 export const NOVA_TIME_MILESTONES = [
@@ -1154,6 +1168,235 @@ export function getPublicUser(
 
 export function makeDmRoomKey(userA: string, userB: string): string {
   return userA < userB ? `dm:${userA}:${userB}` : `dm:${userB}:${userA}`;
+}
+
+export type TaskTargetType = 'user' | 'community';
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  description: string;
+  durationText: string;
+  rewardNova: number;
+  imageUrl: string;
+  actionUrl: string;
+  taskType: TaskTargetType;
+  robloxTargetId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TasksConfigRecord {
+  dailyLimit: number;
+  tasks: TaskItem[];
+  updatedAt: number;
+}
+
+export interface UserTaskProgressRecord {
+  dateKey: string;
+  completedTodayCount: number;
+  completedTaskIds: string[];
+  updatedAt: number;
+}
+
+export interface TasksOverviewState {
+  tasks: TaskItem[];
+  dailyLimit: number;
+  completedTodayCount: number;
+  remainingToday: number;
+  limitReached: boolean;
+  completedTaskIds: string[];
+  dateKey: string;
+  resetsAtLabel: string;
+}
+
+export const DEFAULT_TASKS_DAILY_LIMIT = 2;
+
+export const DEFAULT_TASK_IMAGE_URL = '/src/assets/images/task_nova_crystal_1797434836023.jpg';
+
+const DEFAULT_TASK_META_BY_ID: Record<
+  string,
+  { taskType: TaskTargetType; robloxTargetId: string; directUrl: string }
+> = {
+  'task-roblox-mv-tofiq': {
+    taskType: 'user',
+    robloxTargetId: '9397068844',
+    directUrl: 'https://www.roblox.com/users/9397068844/profile',
+  },
+  'task-roblox-mv-studio': {
+    taskType: 'community',
+    robloxTargetId: '98248069',
+    directUrl: 'https://www.roblox.com/communities/98248069/M-V-Studio',
+  },
+  'task-roblox-mv-ferhadd': {
+    taskType: 'user',
+    robloxTargetId: '10640558688',
+    directUrl: 'https://www.roblox.com/users/10640558688/profile',
+  },
+  'task-roblox-mr-rivalspro222': {
+    taskType: 'user',
+    robloxTargetId: '10866531718',
+    directUrl: 'https://www.roblox.com/users/10866531718/profile',
+  },
+  'task-roblox-qepi28': {
+    taskType: 'user',
+    robloxTargetId: '3719747878',
+    directUrl: 'https://www.roblox.com/users/3719747878/profile',
+  },
+};
+
+export function buildDefaultTasksConfig(now = 1765800000000): TasksConfigRecord {
+  return {
+    dailyLimit: DEFAULT_TASKS_DAILY_LIMIT,
+    updatedAt: now,
+    tasks: [
+      {
+        id: 'task-roblox-mv-tofiq',
+        title: 'Roblox-da mv_tofiq istifadəçisini təqib et',
+        description:
+          'Roblox hesabınızla mv_tofiq istifadəçisini tapıb təqib (Follow) edin və 5 NOVA qazanın.',
+        durationText: '2-3 dəqiqə',
+        rewardNova: 5,
+        imageUrl: '/src/assets/images/task_roblox_follow_blue_1797434835553.jpg',
+        actionUrl: 'https://www.roblox.com/users/9397068844/profile',
+        taskType: 'user',
+        robloxTargetId: '9397068844',
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'task-roblox-mv-studio',
+        title: 'Roblox-da M.V. Studio community-sini təqib et',
+        description:
+          'Roblox-da M.V. Studio community səhifəsini açın, təqib edin / qoşulun və 10 NOVA qazanın.',
+        durationText: '3-5 dəqiqə',
+        rewardNova: 10,
+        imageUrl: '/src/assets/images/task_mv_studio_badge_1797434835436.jpg',
+        actionUrl: 'https://www.roblox.com/communities/98248069/M-V-Studio',
+        taskType: 'community',
+        robloxTargetId: '98248069',
+        createdAt: now + 1,
+        updatedAt: now + 1,
+      },
+      {
+        id: 'task-roblox-mv-ferhadd',
+        title: 'Roblox-da mv_ferhadd istifadəçisini təqib et',
+        description:
+          'Roblox-da mv_ferhadd istifadəçisini tapıb təqib (Follow) edin və 5 NOVA qazanın.',
+        durationText: '2-3 dəqiqə',
+        rewardNova: 5,
+        imageUrl: '/src/assets/images/task_creator_quest_1797434836754.jpg',
+        actionUrl: 'https://www.roblox.com/users/10640558688/profile',
+        taskType: 'user',
+        robloxTargetId: '10640558688',
+        createdAt: now + 2,
+        updatedAt: now + 2,
+      },
+      {
+        id: 'task-roblox-mr-rivalspro222',
+        title: 'Roblox-da MR_RivalsPro222 istifadəçisini təqib et',
+        description:
+          'Roblox-da MR_RivalsPro222 istifadəçisini tapıb təqib (Follow) edin və 5 NOVA qazanın.',
+        durationText: '2-3 dəqiqə',
+        rewardNova: 5,
+        imageUrl: '/src/assets/images/task_rivals_gaming_1797434835600.jpg',
+        actionUrl: 'https://www.roblox.com/users/10866531718/profile',
+        taskType: 'user',
+        robloxTargetId: '10866531718',
+        createdAt: now + 3,
+        updatedAt: now + 3,
+      },
+      {
+        id: 'task-roblox-qepi28',
+        title: 'Roblox-da Qepi28 istifadəçisini təqib et',
+        description:
+          'Roblox-da Qepi28 istifadəçisini tapıb təqib (Follow) edin və 5 NOVA qazanın.',
+        durationText: '2-3 dəqiqə',
+        rewardNova: 5,
+        imageUrl: '/src/assets/images/task_community_crown_1797434835508.jpg',
+        actionUrl: 'https://www.roblox.com/users/3719747878/profile',
+        taskType: 'user',
+        robloxTargetId: '3719747878',
+        createdAt: now + 4,
+        updatedAt: now + 4,
+      },
+    ],
+  };
+}
+
+export function normalizeTasksConfig(raw: unknown): TasksConfigRecord {
+  const fallback = buildDefaultTasksConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fallback;
+  }
+  const obj = raw as Partial<TasksConfigRecord>;
+  const dailyLimit =
+    typeof obj.dailyLimit === 'number' && Number.isFinite(obj.dailyLimit)
+      ? Math.max(1, Math.min(50, Math.floor(obj.dailyLimit)))
+      : DEFAULT_TASKS_DAILY_LIMIT;
+  const tasks: TaskItem[] = Array.isArray(obj.tasks)
+    ? obj.tasks
+        .filter((t): t is TaskItem => Boolean(t && typeof t === 'object' && typeof t.id === 'string'))
+        .map((t) => {
+          const id = String(t.id);
+          const defaultMeta = DEFAULT_TASK_META_BY_ID[id];
+          const taskType: TaskTargetType =
+            t.taskType === 'community' || t.taskType === 'user'
+              ? t.taskType
+              : defaultMeta?.taskType || 'user';
+          const rawTargetId = String(t.robloxTargetId || '').replace(/\D/g, '');
+          const robloxTargetId = rawTargetId || defaultMeta?.robloxTargetId || '';
+          const rawActionUrl = String(t.actionUrl || '').trim();
+          const actionUrl =
+            defaultMeta && (!rawActionUrl || rawActionUrl.includes('/search/'))
+              ? defaultMeta.directUrl
+              : rawActionUrl;
+          return {
+            id,
+            title: String(t.title || '').trim() || 'Görev',
+            description: String(t.description || '').trim(),
+            durationText: String(t.durationText || '3-5 dəqiqə').trim() || '3-5 dəqiqə',
+            rewardNova: Math.max(1, Math.floor(Number(t.rewardNova || 1))),
+            imageUrl: String(t.imageUrl || DEFAULT_TASK_IMAGE_URL).trim() || DEFAULT_TASK_IMAGE_URL,
+            actionUrl,
+            taskType,
+            robloxTargetId,
+            createdAt: Number(t.createdAt || Date.now()),
+            updatedAt: Number(t.updatedAt || Date.now()),
+          };
+        })
+    : fallback.tasks;
+  return {
+    dailyLimit,
+    tasks,
+    updatedAt: Number(obj.updatedAt || Date.now()),
+  };
+}
+
+export function buildTasksOverviewState(
+  config: TasksConfigRecord,
+  progress: UserTaskProgressRecord | undefined,
+  now = Date.now(),
+): TasksOverviewState {
+  const dateKey = getBakuDateKey(now);
+  const completedTodayCount =
+    progress && progress.dateKey === dateKey
+      ? Math.max(0, Math.floor(Number(progress.completedTodayCount || 0)))
+      : 0;
+  const completedTaskIds = Array.isArray(progress?.completedTaskIds)
+    ? progress.completedTaskIds.filter((x): x is string => typeof x === 'string')
+    : [];
+  const remainingToday = Math.max(0, config.dailyLimit - completedTodayCount);
+  return {
+    tasks: config.tasks,
+    dailyLimit: config.dailyLimit,
+    completedTodayCount,
+    remainingToday,
+    limitReached: completedTodayCount >= config.dailyLimit,
+    completedTaskIds,
+    dateKey,
+    resetsAtLabel: '00:00',
+  };
 }
 
 

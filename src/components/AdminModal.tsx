@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Check,
   Clapperboard,
+  ClipboardList,
   Clock,
   Copy,
   Edit3,
@@ -32,7 +33,8 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { ASSETS, apiFetch, uploadMediaFile } from '../api';
+import { ASSETS, apiFetch, formatPhoneDisplay, uploadMediaFile } from '../api';
+import { TASK_PRESET_IMAGES } from '../taskAssets';
 import {
   AdminActiveCallRecord,
   AdminRoScrollAccount,
@@ -53,14 +55,18 @@ import {
   PlusPlan,
   PlusRequestRecord,
   PricingMap,
+  PromoDurationUnit,
   RegistrationRequestRecord,
   RoScrollPost,
+  TaskItem,
+  TaskTargetType,
   ThemeRequestRecord,
   UserMe,
 } from '../types';
 import { sendOrderReceiptEmail } from '../emailOtp';
 import { Avatar } from './Avatar';
 import { NoSpaceInput } from './NoSpaceInput';
+import { PhoneCountryInput } from './PhoneCountryInput';
 import {
   NovaIcon,
   PlusBadge,
@@ -92,6 +98,7 @@ type AdminTab =
   | 'announcement'
   | 'requests'
   | 'pricing'
+  | 'tasks'
   | 'calls'
   | 'roscroll';
 
@@ -186,12 +193,28 @@ export function AdminModal({
   const [pricePermanentInput, setPricePermanentInput] = useState('');
   const [pricePromoInput, setPricePromoInput] = useState('');
   const [priceDurationValue, setPriceDurationValue] = useState('24');
-  const [priceDurationUnit, setPriceDurationUnit] = useState<'hour' | 'day'>('hour');
+  const [priceDurationUnit, setPriceDurationUnit] = useState<PromoDurationUnit>('hour');
   const [pricePermanentNovaInput, setPricePermanentNovaInput] = useState('');
   const [pricePromoNovaInput, setPricePromoNovaInput] = useState('');
   const [priceNovaDurationValue, setPriceNovaDurationValue] = useState('24');
-  const [priceNovaDurationUnit, setPriceNovaDurationUnit] = useState<'hour' | 'day'>('hour');
+  const [priceNovaDurationUnit, setPriceNovaDurationUnit] = useState<PromoDurationUnit>('hour');
   const [priceSaving, setPriceSaving] = useState(false);
+
+  // Tasks (Görevlər) Admin State
+  const [tasksList, setTasksList] = useState<TaskItem[]>([]);
+  const [tasksDailyLimitInput, setTasksDailyLimitInput] = useState('2');
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [taskTitleInput, setTaskTitleInput] = useState('');
+  const [taskDescInput, setTaskDescInput] = useState('');
+  const [taskDurationInput, setTaskDurationInput] = useState('3-5 dəqiqə');
+  const [taskRewardInput, setTaskRewardInput] = useState('5');
+  const [taskActionUrlInput, setTaskActionUrlInput] = useState('');
+  const [taskTypeInput, setTaskTypeInput] = useState<TaskTargetType>('user');
+  const [taskTargetIdInput, setTaskTargetIdInput] = useState('');
+  const [taskImageInput, setTaskImageInput] = useState(TASK_PRESET_IMAGES[0].url);
+  const [taskImageUploading, setTaskImageUploading] = useState(false);
+  const [taskBusy, setTaskBusy] = useState(false);
+  const taskImageFileRef = useRef<HTMLInputElement>(null);
 
   async function loadOverview(silent = false) {
     if (!silent && users.length === 0) {
@@ -213,6 +236,10 @@ export function AdminModal({
           accounts: AdminRoScrollAccount[];
           posts: RoScrollPost[];
         };
+        tasksConfig?: {
+          dailyLimit: number;
+          tasks: TaskItem[];
+        };
       }>('/api/admin/overview');
       setUsers(data.users);
       setGroups(data.groups);
@@ -225,6 +252,10 @@ export function AdminModal({
       setRegistrationRequests(data.registrationRequests || []);
       if (data.pricing) {
         setPricingMap(data.pricing);
+      }
+      if (data.tasksConfig) {
+        setTasksList(data.tasksConfig.tasks || []);
+        setTasksDailyLimitInput(String(data.tasksConfig.dailyLimit ?? 2));
       }
       if (data.roscroll) {
         const accounts = data.roscroll.accounts || [];
@@ -1190,6 +1221,177 @@ export function AdminModal({
     }
   }
 
+  function startCreateTask() {
+    setEditingTaskId(null);
+    setTaskTitleInput('');
+    setTaskDescInput('');
+    setTaskDurationInput('3-5 dəqiqə');
+    setTaskRewardInput('5');
+    setTaskActionUrlInput('');
+    setTaskTypeInput('user');
+    setTaskTargetIdInput('');
+    setTaskImageInput(TASK_PRESET_IMAGES[0].url);
+  }
+
+  function startEditTask(task: TaskItem) {
+    setEditingTaskId(task.id);
+    setTaskTitleInput(task.title);
+    setTaskDescInput(task.description);
+    setTaskDurationInput(task.durationText);
+    setTaskRewardInput(String(task.rewardNova));
+    setTaskActionUrlInput(task.actionUrl || '');
+    setTaskTypeInput(task.taskType === 'community' ? 'community' : 'user');
+    setTaskTargetIdInput(task.robloxTargetId || '');
+    setTaskImageInput(task.imageUrl || TASK_PRESET_IMAGES[0].url);
+  }
+
+  async function handleTaskImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setTaskImageUploading(true);
+    setErrorMsg('');
+    try {
+      const res = await uploadMediaFile(file, file.name);
+      if (res.mediaType !== 'image') {
+        setErrorMsg(tr('Zəhmət olmasa yalnız şəkil faylı seçin.'));
+        return;
+      }
+      setTaskImageInput(res.url);
+      flashStatus(tr('Qalereyadan şəkil yükləndi!'));
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Şəkil yüklənə bilmədi'),
+      );
+    } finally {
+      setTaskImageUploading(false);
+    }
+  }
+
+  async function handleSaveTaskDailyLimit(e: React.FormEvent) {
+    e.preventDefault();
+    const limit = Math.floor(Number(tasksDailyLimitInput));
+    if (!Number.isFinite(limit) || limit < 1 || limit > 50) {
+      setErrorMsg(tr('Gündəlik görev limiti 1 ilə 50 arasında olmalıdır'));
+      return;
+    }
+    setTaskBusy(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        tasksConfig: { dailyLimit: number; tasks: TaskItem[] };
+      }>('/api/admin/tasks/settings', {
+        method: 'POST',
+        body: JSON.stringify({ dailyLimit: limit }),
+      });
+      if (res.tasksConfig) {
+        setTasksList(res.tasksConfig.tasks || []);
+        setTasksDailyLimitInput(String(res.tasksConfig.dailyLimit));
+      }
+      onDataChanged();
+      flashStatus(tr('Gündəlik görev limiti yeniləndi!'));
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Limit yenilənə bilmədi'),
+      );
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function handleSaveTask(e: React.FormEvent) {
+    e.preventDefault();
+    const title = taskTitleInput.trim();
+    const rewardNova = Math.floor(Number(taskRewardInput));
+    const cleanTargetId = taskTargetIdInput.replace(/\D/g, '').trim();
+    if (!title) {
+      setErrorMsg(tr('Görev başlığını daxil edin.'));
+      return;
+    }
+    if (!Number.isFinite(rewardNova) || rewardNova < 1) {
+      setErrorMsg(tr('Veriləcək NOVA miqdarı ən azı 1 olmalıdır'));
+      return;
+    }
+    if (!cleanTargetId) {
+      setErrorMsg(
+        taskTypeInput === 'community'
+          ? tr('Roblox topluluq ID-sini düzgün daxil edin (yalnız rəqəmlər).')
+          : tr('Roblox istifadəçi ID-sini düzgün daxil edin (yalnız rəqəmlər).'),
+      );
+      return;
+    }
+    setTaskBusy(true);
+    setErrorMsg('');
+    try {
+      const payload = {
+        title,
+        description: taskDescInput.trim(),
+        durationText: taskDurationInput.trim() || '3-5 dəqiqə',
+        rewardNova,
+        actionUrl: taskActionUrlInput.trim(),
+        imageUrl: taskImageInput || TASK_PRESET_IMAGES[0].url,
+        taskType: taskTypeInput,
+        robloxTargetId: cleanTargetId,
+      };
+      const res = await apiFetch<{
+        ok: boolean;
+        tasksConfig: { dailyLimit: number; tasks: TaskItem[] };
+      }>(editingTaskId ? `/api/admin/tasks/${encodeURIComponent(editingTaskId)}` : '/api/admin/tasks', {
+        method: editingTaskId ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (res.tasksConfig) {
+        setTasksList(res.tasksConfig.tasks || []);
+      }
+      const wasEditing = Boolean(editingTaskId);
+      startCreateTask();
+      onDataChanged();
+      flashStatus(wasEditing ? tr('Görev yeniləndi!') : tr('Yeni görev yaradıldı!'));
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Görev saxlanıla bilmədi'),
+      );
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function handleDeleteTask(taskId: string) {
+    setTaskBusy(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        tasksConfig: { dailyLimit: number; tasks: TaskItem[] };
+      }>(`/api/admin/tasks/${encodeURIComponent(taskId)}`, {
+        method: 'DELETE',
+      });
+      if (res.tasksConfig) {
+        setTasksList(res.tasksConfig.tasks || []);
+      }
+      if (editingTaskId === taskId) {
+        startCreateTask();
+      }
+      onDataChanged();
+      flashStatus(tr('Görev silindi.'));
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? localizeServerMessage(err.message, lang)
+          : tr('Görev silinə bilmədi'),
+      );
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
   async function kickFromCall(targetUserId: string, call: AdminActiveCallRecord) {
     try {
       await apiFetch('/api/admin/calls/kick', {
@@ -1484,6 +1686,22 @@ export function AdminModal({
           <button
             type="button"
             onClick={() => {
+              setTab('tasks');
+              loadOverview(true);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
+              tab === 'tasks'
+                ? 'bg-white text-amber-600 shadow-sm dark:bg-slate-800 dark:text-amber-400'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+            }`}
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            {tr('Görevlər')} ({tasksList.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setTab('calls');
               loadOverview(true);
             }}
@@ -1568,11 +1786,11 @@ export function AdminModal({
                           value={editPassword}
                           onChange={setEditPassword}
                         />
-                        <NoSpaceInput
+                        <PhoneCountryInput
                           label={tr('Əlaqə nömrəsi')}
-                          type="tel"
                           value={editPhone}
                           onChange={setEditPhone}
+                          placeholder="xx-xxx-xx-xx"
                         />
                         <div>
                           <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1667,7 +1885,11 @@ export function AdminModal({
                               </td>
                               <td className="px-4 py-3 font-mono-num text-slate-700 dark:text-slate-300">
                                 <div>
-                                  {u.phone ? u.phone : <span className="text-slate-400">{tr('Qeyd edilməyib')}</span>}
+                                  {u.phone ? (
+                                    formatPhoneDisplay(u.phone)
+                                  ) : (
+                                    <span className="text-slate-400">{tr('Qeyd edilməyib')}</span>
+                                  )}
                                 </div>
                                 {u.email && (
                                   <div className="mt-0.5 text-[10px] text-blue-600 dark:text-blue-400">
@@ -2279,12 +2501,11 @@ export function AdminModal({
                     onChange={setNewPassword}
                     placeholder={tr('Minimum 4 simvol, boşluqsuz')}
                   />
-                  <NoSpaceInput
+                  <PhoneCountryInput
                     label={tr('Əlaqə nömrəsi (istəyə bağlı)')}
-                    type="tel"
                     value={newPhone}
                     onChange={setNewPhone}
-                    placeholder={tr('İstəsəniz boş buraxa bilərsiniz')}
+                    placeholder="xx-xxx-xx-xx"
                   />
 
                   <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
@@ -3069,7 +3290,8 @@ export function AdminModal({
                           <div>
                             <div className="text-sm font-bold">{r.username}</div>
                             <div className="mt-0.5 text-xs text-slate-500">
-                              {tr('Hazırkı nömrə:')} <span className="font-mono-num">{r.phone}</span> ·{' '}
+                              {tr('Hazırkı nömrə:')}{' '}
+                              <span className="font-mono-num">{formatPhoneDisplay(r.phone)}</span> ·{' '}
                               {new Date(r.createdAt).toLocaleString(locale)}
                             </div>
                           </div>
@@ -3121,7 +3343,7 @@ export function AdminModal({
                       {tr('Dinamik Qiymət və Kampaniya İdarəetməsi')}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {tr('Plus, UltraPlus, NOVA paketləri, Mesaj Temaları və Profil Kənarlıqlarının qiymətlərini daimi və ya müvəqqəti (saat/gün) endirimlə dəyişin.')}
+                      {tr('Plus, UltraPlus, NOVA paketləri, Mesaj Temaları və Profil Kənarlıqlarının qiymətlərini daimi və ya müvəqqəti (saniyə/dəqiqə/saat/gün) endirimlə dəyişin.')}
                     </p>
                   </div>
 
@@ -3189,10 +3411,12 @@ export function AdminModal({
                             <select
                               value={priceDurationUnit}
                               onChange={(e) =>
-                                setPriceDurationUnit(e.target.value as 'hour' | 'day')
+                                setPriceDurationUnit(e.target.value as PromoDurationUnit)
                               }
                               className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold outline-none dark:border-slate-700 dark:bg-slate-950"
                             >
+                              <option value="second">{tr('Saniyə')}</option>
+                              <option value="minute">{tr('Dəqiqə')}</option>
                               <option value="hour">{tr('Saat')}</option>
                               <option value="day">{tr('Gün')}</option>
                             </select>
@@ -3273,10 +3497,12 @@ export function AdminModal({
                               <select
                                 value={priceNovaDurationUnit}
                                 onChange={(e) =>
-                                  setPriceNovaDurationUnit(e.target.value as 'hour' | 'day')
+                                  setPriceNovaDurationUnit(e.target.value as PromoDurationUnit)
                                 }
                                 className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold outline-none dark:border-slate-700 dark:bg-slate-950"
                               >
+                                <option value="second">{tr('Saniyə')}</option>
+                                <option value="minute">{tr('Dəqiqə')}</option>
                                 <option value="hour">{tr('Saat')}</option>
                                 <option value="day">{tr('Gün')}</option>
                               </select>
@@ -3353,6 +3579,7 @@ export function AdminModal({
                                       month: '2-digit',
                                       hour: '2-digit',
                                       minute: '2-digit',
+                                      second: '2-digit',
                                     })}
                                   </div>
                                 )}
@@ -3364,6 +3591,7 @@ export function AdminModal({
                                       month: '2-digit',
                                       hour: '2-digit',
                                       minute: '2-digit',
+                                      second: '2-digit',
                                     })}
                                   </div>
                                 )}
@@ -3403,6 +3631,385 @@ export function AdminModal({
                       </div>
                     );
                   })}
+                </motion.div>
+              )}
+              {tab === 'tasks' && (
+                <motion.div
+                  key="tab-tasks"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  className="space-y-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-sm font-bold">
+                        {tr('Görevlər və Günlük Limit İdarəsi')}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {tr('İstifadəçilərin NOVA qazanması üçün görevləri redaktə edin, silin, yenisini yaradın və günlük limiti təyin edin.')}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Daily Limit Settings */}
+                  <form
+                    onSubmit={handleSaveTaskDailyLimit}
+                    className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-900/50"
+                  >
+                    <div className="min-w-[180px] flex-1">
+                      <label
+                        htmlFor="admin-tasks-daily-limit"
+                        className="mb-1 block text-xs font-bold text-slate-700 dark:text-slate-200"
+                      >
+                        {tr('Günlük görev limiti (saat 00:00-dan sonra yenilənir)')}
+                      </label>
+                      <input
+                        id="admin-tasks-daily-limit"
+                        type="number"
+                        min={1}
+                        max={50}
+                        required
+                        value={tasksDailyLimitInput}
+                        onChange={(e) => setTasksDailyLimitInput(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono-num text-xs font-bold outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={taskBusy}
+                      className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      {tr('Limiti saxla')}
+                    </button>
+                  </form>
+
+                  {/* Create / Edit Task Form */}
+                  <form
+                    onSubmit={handleSaveTask}
+                    className="space-y-4 rounded-2xl border border-amber-300/60 bg-amber-50/40 p-4 dark:border-amber-700/40 dark:bg-amber-950/15"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-xs font-extrabold text-slate-900 dark:text-white">
+                        {editingTaskId ? tr('Görevi redaktə et') : tr('Yeni görev yarat')}
+                      </span>
+                      {editingTaskId && (
+                        <button
+                          type="button"
+                          onClick={startCreateTask}
+                          className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                        >
+                          {tr('Ləğv et')}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {tr('Görev növü')} *
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setTaskTypeInput('user')}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                              taskTypeInput === 'user'
+                                ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                            }`}
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                            <span>{tr('İstifadəçi')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTaskTypeInput('community')}
+                            className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                              taskTypeInput === 'community'
+                                ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+                            }`}
+                          >
+                            <Users className="h-3.5 w-3.5" />
+                            <span>{tr('Topluluq')}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {taskTypeInput === 'community'
+                            ? tr('Roblox Topluluq ID-si')
+                            : tr('Roblox İstifadəçi ID-si')}{' '}
+                          *
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          maxLength={20}
+                          value={taskTargetIdInput}
+                          onChange={(e) =>
+                            setTaskTargetIdInput(e.target.value.replace(/\D/g, '').slice(0, 20))
+                          }
+                          placeholder={taskTypeInput === 'community' ? '98248069' : '9397068844'}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono-num text-xs font-bold outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                          {taskTypeInput === 'community'
+                            ? tr('Qrup üzvlüyü Roblox ID üzrə canlı yoxlanılır.')
+                            : tr('Təqib (followings) yoxlaması bu Roblox ID üzrə aparılır.')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {tr('Görev başlığı / mətni')} *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={140}
+                          value={taskTitleInput}
+                          onChange={(e) => setTaskTitleInput(e.target.value)}
+                          placeholder={tr('Məs: Roblox-da mv_tofiq istifadəçisini təqib et')}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            {tr('Veriləcək NOVA')} *
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={10000}
+                            required
+                            value={taskRewardInput}
+                            onChange={(e) => setTaskRewardInput(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono-num text-xs font-bold outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            {tr('Təxmini vaxt')}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={60}
+                            value={taskDurationInput}
+                            onChange={(e) => setTaskDurationInput(e.target.value)}
+                            placeholder="3-5 dəqiqə"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {tr('Görev təsviri')}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={400}
+                          value={taskDescInput}
+                          onChange={(e) => setTaskDescInput(e.target.value)}
+                          placeholder={tr('Qısa açıqlama yazın...')}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {tr('Görev linki (istəyə bağlı)')}
+                        </label>
+                        <input
+                          type="url"
+                          maxLength={500}
+                          value={taskActionUrlInput}
+                          onChange={(e) => setTaskActionUrlInput(e.target.value)}
+                          placeholder="https://www.roblox.com/..."
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Preset Ready Images Picker + Gallery Upload */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {tr('Görev şəkli (Hazır şəkillər və ya Qalereya)')}
+                        </label>
+                        <input
+                          ref={taskImageFileRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={handleTaskImageUpload}
+                        />
+                        <button
+                          type="button"
+                          disabled={taskImageUploading}
+                          onClick={() => taskImageFileRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 shadow-xs transition hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5 text-amber-500" />
+                          <span>
+                            {taskImageUploading
+                              ? tr('Şəkil yüklənir...')
+                              : tr('Qalereyadan şəkil seç')}
+                          </span>
+                        </button>
+                      </div>
+
+                      {!TASK_PRESET_IMAGES.some((p) => p.url === taskImageInput) && taskImageInput && (
+                        <div className="flex items-center gap-3 rounded-xl border border-amber-400/60 bg-amber-500/10 p-2">
+                          <img
+                            src={taskImageInput}
+                            alt={tr('Qalereyadan seçilmiş şəkil')}
+                            className="h-12 w-16 shrink-0 rounded-lg border border-amber-400/40 object-cover"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                              {tr('Qalereyadan seçilmiş şəkil')}
+                            </div>
+                            <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                              {taskImageInput}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {TASK_PRESET_IMAGES.map((preset) => {
+                          const selected = taskImageInput === preset.url;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => setTaskImageInput(preset.url)}
+                              className={`flex items-center gap-2 rounded-xl border p-1.5 text-left transition ${
+                                selected
+                                  ? 'border-amber-500 bg-amber-500/15 ring-2 ring-amber-400/40'
+                                  : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-700 dark:bg-slate-900'
+                              }`}
+                            >
+                              <img
+                                src={preset.url}
+                                alt={preset.label}
+                                className="h-9 w-11 shrink-0 rounded-lg object-cover"
+                              />
+                              <span className="truncate text-[10px] font-bold text-slate-700 dark:text-slate-200">
+                                {tr(preset.label)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={taskBusy || taskImageUploading}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:brightness-105 disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {editingTaskId ? tr('Dəyişiklikləri saxla') : tr('Yeni görev əlavə et')}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Existing Tasks List */}
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                      {tr('Mövcud Görevlər')} ({tasksList.length})
+                    </h4>
+                    {tasksList.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500 dark:border-slate-800">
+                        {tr('Hələ görev yoxdur.')}
+                      </div>
+                    ) : (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {tasksList.map((tItem) => (
+                          <div
+                            key={tItem.id}
+                            className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900/70"
+                          >
+                            <img
+                              src={tItem.imageUrl}
+                              alt={tItem.title}
+                              className="h-16 w-20 shrink-0 rounded-xl border border-slate-200 object-cover dark:border-slate-800"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
+                                  {tr(tItem.title)}
+                                </div>
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                                  <NovaIcon sizeClass="h-3 w-3" />+{tItem.rewardNova}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                    tItem.taskType === 'community'
+                                      ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                                      : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                  }`}
+                                >
+                                  {tItem.taskType === 'community'
+                                    ? tr('Topluluq')
+                                    : tr('İstifadəçi')}
+                                  {' · ID: '}
+                                  <span className="font-mono-num">
+                                    {tItem.robloxTargetId || '-'}
+                                  </span>
+                                </span>
+                              </div>
+                              {tItem.description && (
+                                <p className="line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {tr(tItem.description)}
+                                </p>
+                              )}
+                              <div className="flex items-center justify-between gap-2 pt-1">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500">
+                                  <Clock className="h-3 w-3 text-blue-500" />
+                                  {tr(tItem.durationText)}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditTask(tItem)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                    {tr('Dəyiş')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={taskBusy}
+                                    onClick={() => handleDeleteTask(tItem.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-bold text-red-600 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    {tr('Sil')}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </motion.div>
               )}
               {tab === 'calls' && (

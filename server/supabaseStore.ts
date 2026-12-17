@@ -39,10 +39,15 @@ import {
   RoScrollAccountRow,
   RoScrollCommentRow,
   RoScrollPostRow,
+  TasksConfigRecord,
   ThemeRequestRecord,
   UserBordersRecord,
   UserNovaRecord,
   UserPlusRecord,
+  UserTaskProgressRecord,
+  buildDefaultTasksConfig,
+  buildTasksOverviewState,
+  normalizeTasksConfig,
 } from './store.ts';
 
 const MEDIA_BUCKET = 'roblox-chat-media';
@@ -2899,5 +2904,129 @@ export function createSupabaseStore(supabase: SupabaseClient): ChatStore {
     async updateOtpChallenge(record) {
       await this.saveOtpChallenge(record);
     },
+
+    async getTasksConfig() {
+      const raw = await getAppSettingRaw('tasks_config_v1');
+      if (!raw) {
+        const seeded = buildDefaultTasksConfig();
+        await setAppSettingRaw('tasks_config_v1', JSON.stringify(seeded));
+        return seeded;
+      }
+      try {
+        return normalizeTasksConfig(JSON.parse(raw));
+      } catch {
+        return buildDefaultTasksConfig();
+      }
+    },
+
+    async saveTasksConfig(config) {
+      const normalized = normalizeTasksConfig(config);
+      await setAppSettingRaw('tasks_config_v1', JSON.stringify(normalized));
+      return normalized;
+    },
+
+    async getUserTaskOverview(userId, now = Date.now()) {
+      const [config, rawProgress] = await Promise.all([
+        this.getTasksConfig(),
+        getAppSettingRaw('user_task_progress_v1'),
+      ]);
+      let progressMap: Record<string, UserTaskProgressRecord> = {};
+      if (rawProgress) {
+        try {
+          const parsed = JSON.parse(rawProgress);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            progressMap = parsed as Record<string, UserTaskProgressRecord>;
+          }
+        } catch {
+          progressMap = {};
+        }
+      }
+      return buildTasksOverviewState(config, progressMap[userId], now);
+    },
+
+    async completeUserTask(userId, taskId, now = Date.now()) {
+      const config = await this.getTasksConfig();
+      const task = config.tasks.find((t) => t.id === taskId);
+      if (!task) {
+        return { ok: false, reason: 'not_found' as const };
+      }
+      const todayKey = getBakuDateKey(now);
+      const [rawProgress, rawNova] = await Promise.all([
+        getAppSettingRaw('user_task_progress_v1'),
+        getAppSettingRaw('user_nova_v1'),
+      ]);
+      let progressMap: Record<string, UserTaskProgressRecord> = {};
+      if (rawProgress) {
+        try {
+          const parsed = JSON.parse(rawProgress);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            progressMap = parsed as Record<string, UserTaskProgressRecord>;
+          }
+        } catch {
+          progressMap = {};
+        }
+      }
+      const prev = progressMap[userId];
+      const prevCompletedIds = Array.isArray(prev?.completedTaskIds)
+        ? prev.completedTaskIds.filter((x): x is string => typeof x === 'string')
+        : [];
+      if (prevCompletedIds.includes(taskId)) {
+        return {
+          ok: false,
+          reason: 'already_completed' as const,
+          state: buildTasksOverviewState(config, prev, now),
+        };
+      }
+      const completedToday =
+        prev && prev.dateKey === todayKey
+          ? Math.max(0, Math.floor(Number(prev.completedTodayCount || 0)))
+          : 0;
+      if (completedToday >= config.dailyLimit) {
+        return {
+          ok: false,
+          reason: 'daily_limit_reached' as const,
+          state: buildTasksOverviewState(config, prev, now),
+        };
+      }
+
+      const nextProgress: UserTaskProgressRecord = {
+        dateKey: todayKey,
+        completedTodayCount: completedToday + 1,
+        completedTaskIds: [...prevCompletedIds, taskId],
+        updatedAt: now,
+      };
+      progressMap[userId] = nextProgress;
+
+      let novaMap: Record<string, UserNovaRecord> = {};
+      if (rawNova) {
+        try {
+          const parsed = JSON.parse(rawNova);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            novaMap = parsed as Record<string, UserNovaRecord>;
+          }
+        } catch {
+          novaMap = {};
+        }
+      }
+      const curNova = novaMap[userId] || createEmptyNovaRecord(now);
+      const rewardNova = Math.max(1, Math.floor(Number(task.rewardNova || 1)));
+      novaMap[userId] = {
+        ...curNova,
+        balance: Math.max(0, Math.floor(Number(curNova.balance || 0))) + rewardNova,
+        updatedAt: now,
+      };
+
+      await Promise.all([
+        setAppSettingRaw('user_task_progress_v1', JSON.stringify(progressMap)),
+        setAppSettingRaw('user_nova_v1', JSON.stringify(novaMap)),
+      ]);
+
+      return {
+        ok: true,
+        rewardNova,
+        state: buildTasksOverviewState(config, nextProgress, now),
+      };
+    },
   };
 }
+
