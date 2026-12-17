@@ -13,9 +13,17 @@ export interface RobloxVerifyResult {
   message: string;
 }
 
+export const DEFAULT_PRIMARY_ROBLOX_USER_ID = '9397068844';
+
 const ROBLOX_USERNAME_REGEX = /^[a-zA-Z0-9_]{2,32}$/;
 const NUMERIC_ID_REGEX = /^\d{1,20}$/;
 const REQUEST_TIMEOUT_MS = 4500;
+
+function getRobloxCookieHeader(): string | null {
+  const raw = (process.env.ROBLOX_COOKIE || '').trim().replace(/^["']|["']$/g, '');
+  if (!raw) return null;
+  return `.ROBLOSECURITY=${raw}`;
+}
 
 export async function resolveRobloxUserIdByUsername(
   usernameInput: string,
@@ -84,6 +92,17 @@ async function checkUserFollowings(
   robloxUserId: string,
   targetUserId: string,
 ): Promise<RobloxVerifyResult> {
+  const cookieHeader = getRobloxCookieHeader();
+  if (!cookieHeader) {
+    return {
+      verified: false,
+      robloxUserId,
+      reason: 'followings_unavailable',
+      message:
+        'ROBLOX_COOKIE serverdə təyin edilməyib (Settings -> Secrets və ya Vercel Environment Variables bölməsinə əlavə edin).',
+    };
+  }
+
   let cursor = '';
   const maxPages = 3;
 
@@ -96,7 +115,10 @@ async function checkUserFollowings(
     try {
       const res = await fetch(url, {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          Cookie: cookieHeader,
+        },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
 
@@ -105,7 +127,8 @@ async function checkUserFollowings(
           verified: false,
           robloxUserId,
           reason: 'followings_unavailable',
-          message: 'Roblox təqib siyahısı məxfilik və ya API məhdudiyyəti səbəbindən açıq deyil.',
+          message:
+            'Roblox təqib siyahısı sorğusu rədd edildi (ROBLOX_COOKIE dəyərinin etibarlılığını yoxlayın).',
         };
       }
 

@@ -11,7 +11,10 @@ import {
   normalizeUsernameForLookup,
   verifyPassword,
 } from './crypto.ts';
-import { verifyRobloxTaskCompletion } from './robloxVerify.ts';
+import {
+  DEFAULT_PRIMARY_ROBLOX_USER_ID,
+  verifyRobloxTaskCompletion,
+} from './robloxVerify.ts';
 import {
   ALL_BORDER_IDS,
   ALL_MSG_THEME_IDS,
@@ -7126,7 +7129,48 @@ export function createApp(store: ChatStore, realtime: RealtimeEmitter): express.
     }),
   );
 
-  // --- GÖREVLƏR (TASKS) FOR EARNING NOVA + ADMIN TASK MANAGEMENT ---
+  // --- ROBLOX FOLLOW CHECK (/api/check-follow) + GÖREVLƏR (TASKS) ---
+  app.post(
+    '/api/check-follow',
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const authUser = (req as express.Request & { authUser: DbUser }).authUser;
+      if (await rejectIfGuest(authUser.id, res)) return;
+
+      const robloxUsername =
+        typeof req.body?.robloxUsername === 'string'
+          ? req.body.robloxUsername.trim()
+          : typeof req.body?.username === 'string'
+            ? req.body.username.trim()
+            : '';
+      const rawTargetId =
+        typeof req.body?.targetUserId === 'string'
+          ? req.body.targetUserId.replace(/\D/g, '').trim()
+          : typeof req.body?.targetId === 'string'
+            ? req.body.targetId.replace(/\D/g, '').trim()
+            : DEFAULT_PRIMARY_ROBLOX_USER_ID;
+      const targetUserId = rawTargetId || DEFAULT_PRIMARY_ROBLOX_USER_ID;
+
+      const verifyResult = await verifyRobloxTaskCompletion({
+        robloxUsername,
+        taskType: 'user',
+        robloxTargetId: targetUserId,
+      });
+
+      res.json({
+        ok: verifyResult.verified,
+        verified: verifyResult.verified,
+        following: verifyResult.verified,
+        status: verifyResult.verified ? 'approved' : 'rejected',
+        robloxUserId: verifyResult.robloxUserId ?? null,
+        resolvedUsername: verifyResult.resolvedUsername ?? null,
+        targetUserId,
+        message: verifyResult.message,
+        error: verifyResult.verified ? undefined : verifyResult.message,
+      });
+    }),
+  );
+
   app.get(
     '/api/tasks',
     requireAuth,
